@@ -389,19 +389,21 @@
                     tbody.innerHTML = '<tr id="rev_empty_batches_row"><td colspan="6" class="px-4 py-5 text-center text-slate-400">Belum ada batch terdaftar di lokasi ini. Klik <strong>+ Tambah Batch</strong> untuk menambahkan batch baru.</td></tr>';
                 } else {
                     tbody.innerHTML = batches.map(b => {
-                        const defaultNew = b.current_qty < 0 ? 0 : b.current_qty;
+                        const isMinusAuto = Boolean(b.is_minus_auto);
+                        const defaultNew = (isMinusAuto || b.current_qty < 0) ? 0 : b.current_qty;
                         return `
-                            <tr data-batch-id="${b.batch_id}" data-current-qty="${b.current_qty}">
+                            <tr data-batch-id="${b.batch_id}" data-current-qty="${b.current_qty}" data-is-minus-auto="${isMinusAuto ? '1' : '0'}">
                                 <td class="px-4 py-3 font-bold text-slate-800">
                                     ${escapeHtml(b.name)}
+                                    ${isMinusAuto ? '<span class="ml-1.5 px-1.5 py-0.5 text-[10px] rounded bg-amber-100 text-amber-800 font-bold">VIRTUAL (MAKS 0)</span>' : ''}
                                     ${b.is_negative ? '<span class="ml-1.5 px-1.5 py-0.5 text-[10px] rounded bg-rose-100 text-rose-700 font-bold">MINUS</span>' : ''}
                                 </td>
                                 <td class="px-4 py-3 text-slate-600">${escapeHtml(b.expired_date)}</td>
                                 <td class="px-4 py-3 text-slate-500">${escapeHtml(b.etalase_name || '-')}</td>
                                 <td class="px-4 py-3 text-right font-bold ${b.current_qty < 0 ? 'text-rose-600' : 'text-slate-700'}">${fmtNum(b.current_qty)}</td>
                                 <td class="px-4 py-3 text-right">
-                                    <input type="number" min="0" step="1" value="${defaultNew}"
-                                        class="rev-batch-input w-28 text-right font-bold rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-indigo-500">
+                                    <input type="number" min="0" ${isMinusAuto ? 'max="0" readonly' : ''} step="1" value="${defaultNew}"
+                                        class="rev-batch-input w-28 text-right font-bold rounded-lg border ${isMinusAuto ? 'border-amber-200 bg-slate-100 text-slate-500 cursor-not-allowed' : 'border-slate-300'} px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-indigo-500">
                                 </td>
                                 <td class="px-4 py-3 text-right font-bold rev-batch-diff text-slate-600">0</td>
                             </tr>
@@ -443,7 +445,7 @@
                     <td class="px-4 py-2.5">${etalaseControl}</td>
                     <td class="px-4 py-2.5 text-right font-bold text-slate-500">0</td>
                     <td class="px-4 py-2.5 text-right">
-                        <input type="number" min="0" step="1" value="0"
+                        <input type="number" min="1" step="1" value="1"
                             class="rev-batch-input w-28 text-right font-bold rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-200">
                     </td>
                     <td class="px-4 py-2.5 text-right">
@@ -481,7 +483,11 @@
                 rows.forEach(tr => {
                     const curr = Number(tr.dataset.currentQty) || 0;
                     const input = tr.querySelector('.rev-batch-input');
-                    const val = Math.max(0, parseInt(input?.value || '0', 10) || 0);
+                    let val = Math.max(0, parseInt(input?.value || '0', 10) || 0);
+                    if (tr.dataset.isMinusAuto === '1' && val > 0) {
+                        val = 0;
+                        if (input) input.value = 0;
+                    }
                     newDbTotal += val;
 
                     const diff = val - curr;
@@ -513,16 +519,62 @@
             document.getElementById('btn_sync_to_ledger').addEventListener('click', function() {
                 if (!currentData) return;
                 const targetTotal = Math.max(0, Number(currentData.summary.ledger_balance) || 0);
-                const rows = Array.from(document.querySelectorAll('#rev_batches_tbody tr[data-batch-id], #rev_batches_tbody tr[data-is-new-batch="1"]'));
-                if (rows.length === 0) return;
+                const allRows = Array.from(document.querySelectorAll('#rev_batches_tbody tr[data-batch-id], #rev_batches_tbody tr[data-is-new-batch="1"]'));
+                if (allRows.length === 0) return;
 
-                rows.forEach((tr, idx) => {
-                    const inp = tr.querySelector('.rev-batch-input');
-                    if (inp) {
-                        inp.value = idx === 0 ? targetTotal : 0;
+                // Batch virtual MINUS-AUTO wajib tetap 0
+                allRows.forEach(tr => {
+                    if (tr.dataset.isMinusAuto === '1') {
+                        const inp = tr.querySelector('.rev-batch-input');
+                        if (inp) inp.value = 0;
                     }
                 });
+
+                const physicalRows = allRows.filter(tr => tr.dataset.isMinusAuto !== '1');
+                if (physicalRows.length === 0) {
+                    if (targetTotal > 0) {
+                        iziToast.warning({
+                            title: 'Perlu Batch Fisik',
+                            message: 'Hanya ada batch virtual MINUS-AUTO. Klik "+ Tambah Batch" untuk menempatkan stok pada batch ber-ED asli.',
+                            position: 'topRight'
+                        });
+                    }
+                    recalculateSimulation();
+                    return;
+                }
+
+                // Pertahankan sebaran stok non-negatif batch fisik yang ada, lalu sesuaikan selisihnya saja.
+                const values = physicalRows.map(tr => {
+                    if (tr.dataset.isNewBatch === '1') {
+                        const inpVal = parseInt(tr.querySelector('.rev-batch-input')?.value || '0', 10) || 0;
+                        return Math.max(0, inpVal);
+                    }
+                    return Math.max(0, parseInt(tr.dataset.currentQty || '0', 10) || 0);
+                });
+
+                const currentSum = values.reduce((acc, v) => acc + v, 0);
+                if (currentSum < targetTotal) {
+                    values[0] += (targetTotal - currentSum);
+                } else if (currentSum > targetTotal) {
+                    let excess = currentSum - targetTotal;
+                    for (let i = 0; i < values.length && excess > 0; i++) {
+                        const reduce = Math.min(values[i], excess);
+                        values[i] -= reduce;
+                        excess -= reduce;
+                    }
+                }
+
+                physicalRows.forEach((tr, idx) => {
+                    const inp = tr.querySelector('.rev-batch-input');
+                    if (inp) inp.value = values[idx];
+                });
+
                 recalculateSimulation();
+                iziToast.info({
+                    title: 'Diselaraskan',
+                    message: 'Stok batch diselaraskan ke Saldo Kartu Stok tanpa mengisi MINUS-AUTO. Periksa detail ED tiap batch sebelum menyimpan.',
+                    position: 'topRight'
+                });
             });
 
             document.getElementById('btn_submit_revision').addEventListener('click', function() {
@@ -534,10 +586,18 @@
                     return;
                 }
 
-                const batchesPayload = existingRows.map(tr => ({
-                    batch_id: Number(tr.dataset.batchId),
-                    new_qty: Math.max(0, parseInt(tr.querySelector('.rev-batch-input')?.value || '0', 10) || 0),
-                }));
+                const batchesPayload = [];
+                for (const tr of existingRows) {
+                    const newQty = Math.max(0, parseInt(tr.querySelector('.rev-batch-input')?.value || '0', 10) || 0);
+                    if (tr.dataset.isMinusAuto === '1' && newQty > 0) {
+                        iziToast.warning({ title: 'Perhatian', message: 'Batch virtual MINUS-AUTO hanya boleh bernilai 0.', position: 'topRight' });
+                        return;
+                    }
+                    batchesPayload.push({
+                        batch_id: Number(tr.dataset.batchId),
+                        new_qty: tr.dataset.isMinusAuto === '1' ? 0 : newQty,
+                    });
+                }
 
                 const newBatchesPayload = [];
                 for (const tr of newRows) {
@@ -547,12 +607,23 @@
                         tr.querySelector('.rev-new-name')?.focus();
                         return;
                     }
+                    if (name.toUpperCase() === 'MINUS-AUTO') {
+                        iziToast.warning({ title: 'Perhatian', message: 'Nama batch MINUS-AUTO adalah batch virtual sistem.', position: 'topRight' });
+                        tr.querySelector('.rev-new-name')?.focus();
+                        return;
+                    }
+                    const newQty = parseInt(tr.querySelector('.rev-batch-input')?.value || '0', 10) || 0;
+                    if (newQty < 1) {
+                        iziToast.warning({ title: 'Perhatian', message: `Stok batch baru "${name}" minimal 1.`, position: 'topRight' });
+                        tr.querySelector('.rev-batch-input')?.focus();
+                        return;
+                    }
                     const etalaseEl = tr.querySelector('.rev-new-etalase');
                     newBatchesPayload.push({
                         name,
                         expired_date: tr.querySelector('.rev-new-ed')?.value || null,
                         etalases_id: etalaseEl ? Number(etalaseEl.value) : null,
-                        new_qty: Math.max(0, parseInt(tr.querySelector('.rev-batch-input')?.value || '0', 10) || 0),
+                        new_qty: newQty,
                     });
                 }
 
@@ -564,6 +635,8 @@
                     target_mode: currentData.summary.target_mode,
                     reason: document.getElementById('rev_reason').value,
                     notes: document.getElementById('rev_notes').value,
+                    expected_db_stock: Number(currentData.summary.db_stock),
+                    expected_ledger_balance: Number(currentData.summary.ledger_balance),
                     batches: batchesPayload,
                     new_batches: newBatchesPayload,
                 }, {
@@ -578,6 +651,9 @@
                     }
                 }).catch(err => {
                     iziToast.error({ title: 'Gagal', message: err.response?.data?.message || 'Gagal menyimpan revisi stok.', position: 'topRight' });
+                    if (err.response?.status === 409 && currentData?.medicine?.id) {
+                        inspectMedicine(currentData.medicine.id);
+                    }
                 }).finally(() => {
                     btn.disabled = false;
                 });

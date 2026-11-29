@@ -12,8 +12,11 @@ use App\Models\MedicineTransferItems;
 use App\Models\Pharmacies;
 use App\Models\StockRevision;
 use App\Models\User;
+use App\Services\ConsignmentService;
+use App\Services\Finance\NeracaReportService;
 use App\Services\StockLedgerService;
 use App\Support\PermissionCatalog;
+use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -34,6 +37,12 @@ class StockRevisionAndLedgerConsistencyTest extends TestCase
         DB::purge('sqlite');
         DB::reconnect('sqlite');
 
+        // SQLite lacks MySQL's CONCAT() used by StockLedgerService::effectiveDateSql()
+        DB::connection('sqlite')->getPdo()->sqliteCreateFunction(
+            'CONCAT',
+            static fn (...$parts) => implode('', array_map(static fn ($v) => (string) $v, $parts))
+        );
+
         Schema::dropAllTables();
 
         Schema::create('pharmacies', function (Blueprint $table) {
@@ -49,6 +58,27 @@ class StockRevisionAndLedgerConsistencyTest extends TestCase
             $table->string('email')->nullable();
             $table->string('password')->nullable();
             $table->unsignedBigInteger('pharmacy_id')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('shift', function (Blueprint $table) {
+            $table->id();
+            $table->string('code')->nullable();
+            $table->string('name')->nullable();
+            $table->string('shift_in')->nullable();
+            $table->string('shift_out')->nullable();
+            $table->integer('total_retur')->default(0);
+            $table->integer('status')->default(1);
+            $table->timestamps();
+        });
+
+        Schema::create('shift_logs', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->unsignedBigInteger('shift_id')->nullable();
+            $table->dateTime('clock_in')->nullable();
+            $table->dateTime('clock_out')->nullable();
+            $table->string('status')->nullable();
             $table->timestamps();
         });
 
@@ -90,7 +120,9 @@ class StockRevisionAndLedgerConsistencyTest extends TestCase
             $table->string('unit')->default('TAB');
             $table->string('packaging')->nullable();
             $table->integer('content')->default(1);
+            $table->double('raw_price')->default(0);
             $table->double('stock')->default(0);
+            $table->integer('status')->default(1);
             $table->string('barcode')->nullable();
             $table->timestamps();
             $table->softDeletes();
@@ -140,7 +172,38 @@ class StockRevisionAndLedgerConsistencyTest extends TestCase
 
         Schema::create('receiving', function (Blueprint $table) {
             $table->id();
+            $table->string('code')->nullable();
             $table->unsignedBigInteger('pharmacy_id')->nullable();
+            $table->integer('status')->default(1);
+            $table->timestamps();
+        });
+
+        Schema::create('receiving_details', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('receiving_id');
+            $table->string('invoice_number')->nullable();
+            $table->date('invoice_date')->nullable();
+            $table->string('invoice_payment')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('order_items', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('order_id')->nullable();
+            $table->unsignedBigInteger('medicine_id')->nullable();
+            $table->double('quantity')->default(0);
+            $table->integer('pack')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('receiving_items', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('receiving_details_id');
+            $table->unsignedBigInteger('order_items_id')->nullable();
+            $table->unsignedBigInteger('batches_id')->nullable();
+            $table->double('qty_received')->default(0);
+            $table->double('qty')->default(0);
+            $table->double('total')->default(0);
             $table->integer('status')->default(1);
             $table->timestamps();
         });
@@ -658,5 +721,532 @@ class StockRevisionAndLedgerConsistencyTest extends TestCase
         $this->assertFalse($hoRole->fresh()->hasPermissionTo('supplies.revision'));
         $this->assertFalse($gudangRole->fresh()->hasPermissionTo('supplies.revision'));
         $this->assertFalse($kasirRole->fresh()->hasPermissionTo('supplies.revision'));
+    }
+
+    public function test_inspect_orders_minus_auto_and_null_ed_last_and_blocks_positive_qty_on_minus_auto(): void
+    {
+        $user = User::create(['id' => 21, 'name' => 'GM', 'pharmacy_id' => 3]);
+        $role = Role::create(['name' => 'General Manager', 'guard_name' => 'web']);
+        $perm = Permission::create(['name' => 'supplies.revision', 'guard_name' => 'web']);
+        $role->givePermissionTo($perm);
+        $user->assignRole($role);
+        Auth::login($user);
+        session(['active_pharmacy_id' => 3]);
+
+        Etalases::create(['id' => 1, 'name' => 'ETALASE A', 'pharmacy_id' => 3, 'status' => 1]);
+        $med = Medicines::create(['code' => 'MINAUTO01', 'name' => 'OBAT MINUS AUTO', 'unit' => 'TAB', 'stock' => 5]);
+
+        $minusBatch = Batches::create([
+            'medicine_id'  => $med->id,
+            'pharmacy_id'  => 3,
+            'name'         => 'MINUS-AUTO',
+            'expired_date' => null,
+            'stock'        => 0,
+            'status'       => 0,
+        ]);
+        $nullEdBatch = Batches::create([
+            'medicine_id'  => $med->id,
+            'pharmacy_id'  => 3,
+            'name'         => 'NO-ED-BATCH',
+            'expired_date' => null,
+            'stock'        => 0,
+        ]);
+        $realBatch = Batches::create([
+            'medicine_id'  => $med->id,
+            'pharmacy_id'  => 3,
+            'name'         => 'REAL-2027',
+            'expired_date' => '2027-03-01',
+            'stock'        => 0,
+        ]);
+
+        MedicineTransferItems::create([
+            'batches_id' => $minusBatch->id,
+            'etalases_id' => 1,
+            'qty' => -5,
+            'status' => 1,
+        ]);
+        MedicineTransferItems::create([
+            'batches_id' => $realBatch->id,
+            'etalases_id' => 1,
+            'qty' => 10,
+            'status' => 1,
+        ]);
+
+        $controller = app(StockRevisionController::class);
+        $inspectRes = $controller->inspectMedicine(
+            Request::create('/stock-revision/medicine/' . $med->id, 'GET', ['target_mode' => 'pelayanan']),
+            $med->id
+        );
+        $payload = $inspectRes->getData(true);
+
+        $names = array_column($payload['batches'], 'name');
+        $this->assertSame(['REAL-2027', 'NO-ED-BATCH', 'MINUS-AUTO'], $names);
+        $this->assertTrue($payload['batches'][2]['is_minus_auto']);
+        $this->assertFalse($payload['batches'][0]['is_minus_auto']);
+
+        // Tolak pengisian qty > 0 ke batch MINUS-AUTO
+        $badReq = Request::create('/stock-revision', 'POST', [
+            'medicine_id' => $med->id,
+            'target_mode' => 'pelayanan',
+            'reason' => 'Koreksi batch minus / selisih stok DB',
+            'batches' => [
+                ['batch_id' => $minusBatch->id, 'new_qty' => 10],
+                ['batch_id' => $realBatch->id, 'new_qty' => 0],
+            ],
+        ]);
+        $badReq->headers->set('Accept', 'application/json');
+        $badRes = $controller->store($badReq);
+        $this->assertSame(422, $badRes->getStatusCode());
+
+        // Tolak membuat batch baru bernama MINUS-AUTO
+        $badNewReq = Request::create('/stock-revision', 'POST', [
+            'medicine_id' => $med->id,
+            'target_mode' => 'pelayanan',
+            'reason' => 'Penyesuaian stok fisik rak',
+            'new_batches' => [
+                ['name' => 'minus-auto', 'new_qty' => 5],
+            ],
+        ]);
+        $badNewReq->headers->set('Accept', 'application/json');
+        $this->assertSame(422, $controller->store($badNewReq)->getStatusCode());
+
+        // Meng-nol-kan MINUS-AUTO dari -5 menjadi 0 diizinkan
+        $okReq = Request::create('/stock-revision', 'POST', [
+            'medicine_id' => $med->id,
+            'target_mode' => 'pelayanan',
+            'reason' => 'Koreksi batch minus / selisih stok DB',
+            'batches' => [
+                ['batch_id' => $realBatch->id, 'new_qty' => 10],
+                ['batch_id' => $minusBatch->id, 'new_qty' => 0],
+            ],
+        ]);
+        $okReq->headers->set('Accept', 'application/json');
+        $okRes = $controller->store($okReq);
+        $this->assertSame(200, $okRes->getStatusCode());
+        $this->assertEquals(0.0, (float) MedicineTransferItems::where('batches_id', $minusBatch->id)->value('qty'));
+        $this->assertEquals(10.0, (float) MedicineTransferItems::where('batches_id', $realBatch->id)->value('qty'));
+    }
+
+    public function test_store_rejects_stale_snapshot_with_409_when_stock_changed_concurrently(): void
+    {
+        $user = User::create(['id' => 22, 'name' => 'GM', 'pharmacy_id' => 3]);
+        $role = Role::create(['name' => 'General Manager', 'guard_name' => 'web']);
+        $perm = Permission::create(['name' => 'supplies.revision', 'guard_name' => 'web']);
+        $role->givePermissionTo($perm);
+        $user->assignRole($role);
+        Auth::login($user);
+        session(['active_pharmacy_id' => 3]);
+
+        Etalases::create(['id' => 1, 'name' => 'ETALASE A', 'pharmacy_id' => 3, 'status' => 1]);
+        $med = Medicines::create(['code' => 'RACE01', 'name' => 'OBAT CONCURRENCY', 'unit' => 'TAB', 'stock' => 8]);
+        $batch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 3,
+            'name' => 'B-RACE',
+            'expired_date' => '2027-06-01',
+            'stock' => 0,
+        ]);
+        MedicineTransferItems::create([
+            'batches_id' => $batch->id,
+            'etalases_id' => 1,
+            'qty' => 8, // Kasir baru saja menjual 2 dari snapshot awal 10
+            'status' => 1,
+        ]);
+        ItemsLog::create([
+            'transaction_code' => 'SO-26110002',
+            'code' => '2611LOG-0001',
+            'type' => 'SO-SALDO-AWAL',
+            'medicine_id' => $med->id,
+            'qty' => 0,
+            'qty_before' => 10,
+            'qty_after' => 10,
+            'total' => 0,
+            'date' => '2026-11-01 23:59:59',
+            'status' => 5,
+            'batches_id' => $batch->id,
+        ]);
+        ItemsLog::create([
+            'transaction_code' => 'POS-001',
+            'code' => '2611LOG-0002',
+            'type' => 'UP',
+            'medicine_id' => $med->id,
+            'qty' => 2,
+            'qty_before' => 10,
+            'qty_after' => 8,
+            'date' => '2026-11-10 12:00:00',
+            'status' => 1,
+            'batches_id' => $batch->id,
+        ]);
+
+        $controller = app(StockRevisionController::class);
+        $req = Request::create('/stock-revision', 'POST', [
+            'medicine_id' => $med->id,
+            'target_mode' => 'pelayanan',
+            'reason' => 'Penyesuaian stok fisik rak',
+            'expected_db_stock' => 10,
+            'expected_ledger_balance' => 10,
+            'batches' => [
+                ['batch_id' => $batch->id, 'new_qty' => 10],
+            ],
+        ]);
+        $req->headers->set('Accept', 'application/json');
+
+        $res = $controller->store($req);
+        $this->assertSame(409, $res->getStatusCode());
+        $this->assertEquals(8.0, (float) MedicineTransferItems::where('batches_id', $batch->id)->value('qty'));
+        $this->assertSame(0, ItemsLog::where('type', 'REVISI STOK')->count());
+    }
+
+    public function test_mixed_consignment_and_regular_revision_splits_items_log_for_neraca_accuracy(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-11-30 14:00:00'));
+        try {
+            $user = User::create(['id' => 23, 'name' => 'GM', 'pharmacy_id' => 3]);
+            $role = Role::create(['name' => 'General Manager', 'guard_name' => 'web']);
+            $perm = Permission::create(['name' => 'supplies.revision', 'guard_name' => 'web']);
+            $role->givePermissionTo($perm);
+            $user->assignRole($role);
+            Auth::login($user);
+            session(['active_pharmacy_id' => 3]);
+
+            Etalases::create(['id' => 1, 'name' => 'ETALASE A', 'pharmacy_id' => 3, 'status' => 1]);
+            $med = Medicines::create([
+                'code' => 'MIXED01',
+                'name' => 'OBAT CAMPUR KONSINYASI',
+                'unit' => 'TAB',
+                'raw_price' => 1000,
+                'stock' => 20,
+                'status' => 1,
+            ]);
+
+            $regBatch = Batches::create([
+                'medicine_id' => $med->id,
+                'pharmacy_id' => 3,
+                'name' => 'REG-01',
+                'expired_date' => '2027-08-01',
+                'stock' => 0,
+            ]);
+            $consBatch = Batches::create([
+                'medicine_id' => $med->id,
+                'pharmacy_id' => 3,
+                'name' => 'KONS-01',
+                'expired_date' => '2027-09-01',
+                'stock' => 0,
+            ]);
+
+            $recId = DB::table('receiving')->insertGetId([
+                'code' => '2611RE0001',
+                'pharmacy_id' => 3,
+                'status' => 2,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $rdRegId = DB::table('receiving_details')->insertGetId([
+                'receiving_id' => $recId,
+                'invoice_number' => 'INV-REG-1',
+                'invoice_date' => '2026-11-05',
+                'invoice_payment' => 'KREDIT',
+            ]);
+            $rdConsId = DB::table('receiving_details')->insertGetId([
+                'receiving_id' => $recId,
+                'invoice_number' => 'INV-KONS-1',
+                'invoice_date' => '2026-11-06',
+                'invoice_payment' => 'KONSINYASI',
+            ]);
+            $oiId = DB::table('order_items')->insertGetId([
+                'order_id' => 1,
+                'medicine_id' => $med->id,
+                'quantity' => 20,
+                'pack' => 0,
+            ]);
+            DB::table('receiving_items')->insert([
+                [
+                    'receiving_details_id' => $rdRegId,
+                    'order_items_id' => $oiId,
+                    'batches_id' => $regBatch->id,
+                    'qty_received' => 20,
+                    'qty' => 20,
+                    'total' => 20000,
+                    'status' => 1,
+                ],
+                [
+                    'receiving_details_id' => $rdConsId,
+                    'order_items_id' => $oiId,
+                    'batches_id' => $consBatch->id,
+                    'qty_received' => 0,
+                    'qty' => 0,
+                    'total' => 0,
+                    'status' => 1,
+                ],
+            ]);
+
+            MedicineTransferItems::create([
+                'batches_id' => $regBatch->id,
+                'etalases_id' => 1,
+                'qty' => 20,
+                'status' => 1,
+            ]);
+            MedicineTransferItems::create([
+                'batches_id' => $consBatch->id,
+                'etalases_id' => 1,
+                'qty' => 0,
+                'status' => 1,
+            ]);
+
+            ItemsLog::create([
+                'transaction_code' => 'SO-26110010',
+                'code' => '2611LOG-0001',
+                'type' => 'SO-SALDO-AWAL',
+                'medicine_id' => $med->id,
+                'qty' => 0,
+                'qty_before' => 20,
+                'qty_after' => 20,
+                'total' => 0,
+                'date' => '2026-11-01 23:59:59',
+                'status' => 5,
+                'batches_id' => $regBatch->id,
+            ]);
+
+            // Pindahkan 10 stok dari Reguler -> Konsinyasi (total DB tetap 20, tetapi stok reguler turun 10)
+            $controller = app(StockRevisionController::class);
+            $req = Request::create('/stock-revision', 'POST', [
+                'medicine_id' => $med->id,
+                'target_mode' => 'pelayanan',
+                'reason' => 'Koreksi salah input batch / mutasi',
+                'batches' => [
+                    ['batch_id' => $regBatch->id, 'new_qty' => 10],
+                    ['batch_id' => $consBatch->id, 'new_qty' => 10],
+                ],
+            ]);
+            $req->headers->set('Accept', 'application/json');
+
+            $res = $controller->store($req);
+            $this->assertSame(200, $res->getStatusCode());
+
+            $revLogs = ItemsLog::where('type', 'REVISI STOK')->orderBy('id')->get();
+            $this->assertCount(2, $revLogs);
+
+            $regLog = $revLogs->firstWhere('batches_id', $regBatch->id);
+            $consLog = $revLogs->firstWhere('batches_id', $consBatch->id);
+            $this->assertNotNull($regLog);
+            $this->assertNotNull($consLog);
+            $this->assertSame(-10, (int) $regLog->qty_after - (int) $regLog->qty_before);
+            $this->assertSame(10, (int) $consLog->qty_after - (int) $consLog->qty_before);
+
+            $summary = app(StockLedgerService::class)->getMedicineLedgerSummary($med->id, 3, 'pelayanan');
+            $this->assertSame(20, $summary['ledger_balance']);
+            $this->assertSame(20, $summary['db_stock']);
+            $this->assertSame(0, $summary['discrepancy']);
+
+            // Neraca per 2026-11-30 hanya menghitung stok reguler (10 * 1000 * 1.11 = 11100),
+            // dan rollback historis ke 2026-11-29 memulihkan tepat ke 20 reguler (22200).
+            $neraca = app(NeracaReportService::class);
+            $this->assertEqualsWithDelta(11100.0, $neraca->inventoryValuationAtDate([3], '2026-11-30'), 0.01);
+            $this->assertEqualsWithDelta(22200.0, $neraca->inventoryValuationAtDate([3], '2026-11-29'), 0.01);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_same_day_revision_after_so_saldo_awal_end_of_day_sorts_after_anchor(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-11-30 14:00:00'));
+        try {
+            $user = User::create(['id' => 24, 'name' => 'GM', 'pharmacy_id' => 3]);
+            $role = Role::create(['name' => 'General Manager', 'guard_name' => 'web']);
+            $perm = Permission::create(['name' => 'supplies.revision', 'guard_name' => 'web']);
+            $role->givePermissionTo($perm);
+            $user->assignRole($role);
+            Auth::login($user);
+            session(['active_pharmacy_id' => 3]);
+
+            Etalases::create(['id' => 1, 'name' => 'ETALASE A', 'pharmacy_id' => 3, 'status' => 1]);
+            $med = Medicines::create(['code' => 'ANCHOR01', 'name' => 'OBAT SAME DAY ANCHOR', 'unit' => 'TAB', 'stock' => 10]);
+            $batch = Batches::create([
+                'medicine_id' => $med->id,
+                'pharmacy_id' => 3,
+                'name' => 'OPN-20280101',
+                'expired_date' => '2028-01-01',
+                'stock' => 0,
+            ]);
+            MedicineTransferItems::create([
+                'batches_id' => $batch->id,
+                'etalases_id' => 1,
+                'qty' => 10,
+                'status' => 1,
+            ]);
+
+            // SO-SALDO-AWAL pada hari yang sama memakai jam 23:59:59
+            ItemsLog::create([
+                'transaction_code' => 'SO-26110099',
+                'code' => '2611LOG-0001',
+                'type' => 'SO-SALDO-AWAL',
+                'medicine_id' => $med->id,
+                'qty' => 0,
+                'qty_before' => 15,
+                'qty_after' => 15,
+                'total' => 0,
+                'date' => '2026-11-30 23:59:59',
+                'status' => 5,
+                'batches_id' => $batch->id,
+            ]);
+
+            $controller = app(StockRevisionController::class);
+            $req = Request::create('/stock-revision', 'POST', [
+                'medicine_id' => $med->id,
+                'target_mode' => 'pelayanan',
+                'reason' => 'Koreksi batch minus / selisih stok DB',
+                'batches' => [
+                    ['batch_id' => $batch->id, 'new_qty' => 10],
+                ],
+            ]);
+            $req->headers->set('Accept', 'application/json');
+
+            $res = $controller->store($req);
+            $this->assertSame(200, $res->getStatusCode());
+
+            $revLog = ItemsLog::where('type', 'REVISI STOK')->first();
+            $this->assertNotNull($revLog);
+            $this->assertSame('2026-11-30 23:59:59', $revLog->date->format('Y-m-d H:i:s'));
+
+            $summary = app(StockLedgerService::class)->getMedicineLedgerSummary($med->id, 3, 'pelayanan');
+            $this->assertSame(15, $summary['opening_stock']);
+            $this->assertSame(10, $summary['ledger_balance']);
+            $this->assertSame(10, $summary['db_stock']);
+            $this->assertSame(0, $summary['discrepancy']);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_store_rejects_new_batch_with_zero_qty(): void
+    {
+        $user = User::create(['id' => 25, 'name' => 'GM', 'pharmacy_id' => 9]);
+        $role = Role::create(['name' => 'General Manager', 'guard_name' => 'web']);
+        $perm = Permission::create(['name' => 'supplies.revision', 'guard_name' => 'web']);
+        $role->givePermissionTo($perm);
+        $user->assignRole($role);
+        Auth::login($user);
+        session(['active_pharmacy_id' => 9]);
+
+        $med = Medicines::create(['code' => 'ZERO01', 'name' => 'OBAT ZERO BATCH', 'unit' => 'TAB', 'stock' => 0]);
+
+        $controller = app(StockRevisionController::class);
+        $req = Request::create('/stock-revision', 'POST', [
+            'medicine_id' => $med->id,
+            'target_mode' => 'gudang',
+            'reason' => 'Penyesuaian stok fisik rak',
+            'new_batches' => [
+                ['name' => 'KOSONG-01', 'expired_date' => '2028-01-01', 'new_qty' => 0],
+            ],
+        ]);
+        $req->headers->set('Accept', 'application/json');
+
+        $rejected = false;
+        try {
+            $controller->store($req);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $rejected = true;
+        }
+        $this->assertTrue($rejected, 'new_batches dengan new_qty = 0 harus ditolak oleh validasi.');
+        $this->assertSame(0, Batches::where('medicine_id', $med->id)->count());
+    }
+
+    public function test_anomalies_detects_null_batch_rev_del_discrepancy_and_revision_resyncs_negative_ledger_to_zero(): void
+    {
+        $user = User::create(['id' => 26, 'name' => 'GM', 'pharmacy_id' => 3]);
+        $role = Role::create(['name' => 'General Manager', 'guard_name' => 'web']);
+        $perm = Permission::create(['name' => 'supplies.revision', 'guard_name' => 'web']);
+        $role->givePermissionTo($perm);
+        $user->assignRole($role);
+        Auth::login($user);
+        session(['active_pharmacy_id' => 3]);
+
+        Etalases::create(['id' => 1, 'name' => 'ETALASE A', 'pharmacy_id' => 3, 'status' => 1]);
+        $med = Medicines::create(['code' => '023200467', 'name' => '-NURSE CAP ONEMED @100', 'unit' => 'PCS', 'stock' => 0]);
+        $batch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 3,
+            'name' => 'OPN-20301101',
+            'expired_date' => '2030-11-01',
+            'stock' => 0,
+        ]);
+        MedicineTransferItems::create([
+            'batches_id' => $batch->id,
+            'etalases_id' => 1,
+            'qty' => 0,
+            'status' => 1,
+        ]);
+
+        ItemsLog::create([
+            'transaction_code' => 'SO-26104023',
+            'code' => '2610LOG-0001',
+            'type' => 'SO-SALDO-AWAL',
+            'medicine_id' => $med->id,
+            'qty' => 0,
+            'qty_before' => 100,
+            'qty_after' => 100,
+            'total' => 0,
+            'date' => '2026-10-01 23:59:59',
+            'status' => 5,
+            'batches_id' => $batch->id,
+        ]);
+        ItemsLog::create([
+            'transaction_code' => 'REV-DEL-5013',
+            'code' => '2610LOG-0002',
+            'type' => 'RV',
+            'medicine_id' => $med->id,
+            'qty' => -100,
+            'qty_before' => 100,
+            'qty_after' => 0,
+            'total' => 0,
+            'date' => now()->subDays(5)->toDateTimeString(),
+            'status' => 9,
+            'batches_id' => null,
+            'user_id' => $user->id,
+        ]);
+        ItemsLog::create([
+            'transaction_code' => 'SO-26110513',
+            'code' => '2611LOG-0003',
+            'type' => 'SO',
+            'medicine_id' => $med->id,
+            'qty' => 100,
+            'qty_before' => 100,
+            'qty_after' => 0,
+            'total' => -100,
+            'date' => now()->subHours(2)->toDateTimeString(),
+            'status' => 6,
+            'batches_id' => $batch->id,
+            'user_id' => $user->id,
+        ]);
+
+        $controller = app(StockRevisionController::class);
+        $anomalies = $controller->anomalies(
+            Request::create('/stock-revision/anomalies', 'GET', ['target_mode' => 'pelayanan'])
+        )->getData(true);
+
+        $found = collect($anomalies)->firstWhere('medicine_id', $med->id);
+        $this->assertNotNull($found);
+        $this->assertSame(-100, (int) $found['ledger_balance']);
+        $this->assertSame(0, (int) $found['db_stock']);
+        $this->assertSame(100, (int) $found['discrepancy']);
+
+        // Simpan revisi dengan stok batch tetap 0 untuk menarik Saldo Kartu Stok -100 -> 0
+        $res = $controller->store(Request::create('/stock-revision', 'POST', [
+            'medicine_id' => $med->id,
+            'target_mode' => 'pelayanan',
+            'reason' => 'Sinkronisasi saldo Kartu Stock pasca REV-DEL & SO',
+            'expected_db_stock' => 0,
+            'expected_ledger_balance' => -100,
+            'batches' => [
+                ['batch_id' => $batch->id, 'new_qty' => 0],
+            ],
+        ]));
+
+        $this->assertSame(200, $res->getStatusCode());
+        $summaryAfter = app(StockLedgerService::class)->getMedicineLedgerSummary($med->id, 3, 'pelayanan');
+        $this->assertSame(0, $summaryAfter['db_stock']);
+        $this->assertSame(0, $summaryAfter['ledger_balance']);
+        $this->assertSame(0, $summaryAfter['discrepancy']);
     }
 }

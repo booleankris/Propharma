@@ -9,11 +9,13 @@ use App\Models\Medicines;
 use App\Models\MedicineTransferItems;
 use App\Models\Pharmacies;
 use App\Models\StockRevision;
+use App\Services\ConsignmentService;
 use App\Services\StockLedgerService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class StockRevisionController extends Controller
 {
@@ -185,13 +187,22 @@ class StockRevisionController extends Controller
                 ->all();
         }
 
-        // Sertakan juga obat yang punya mutasi retur beli / opname / mutasi dalam 30 hari terakhir (maks 60)
-        $recentMedIds = ItemsLog::whereHas('batches', fn ($b) => $b->where('pharmacy_id', $targetPharmacyId))
+        // Sertakan juga obat yang punya mutasi retur beli / opname / mutasi / hapus terima dalam 60 hari terakhir
+        $recentMedIds = ItemsLog::where(function ($scope) use ($targetPharmacyId) {
+                $scope->whereHas('batches', fn ($b) => $b->where('pharmacy_id', $targetPharmacyId))
+                    ->orWhere(function ($noBatch) use ($targetPharmacyId) {
+                        $noBatch->whereNull('batches_id')
+                            ->whereHas('users', fn ($u) => $u->where('pharmacy_id', $targetPharmacyId));
+                    });
+            })
             ->whereIn('status', [4, 5, 6, 7, 8, 9])
-            ->where('date', '>=', now()->subDays(30)->toDateString())
-            ->distinct()
-            ->limit(60)
+            ->where('date', '>=', now()->subDays(60)->toDateString())
+            ->orderByDesc('id')
+            ->limit(250)
             ->pluck('medicine_id')
+            ->filter()
+            ->unique()
+            ->values()
             ->all();
 
         $candidateIds = array_values(array_unique(array_merge($negativeMedIds, $recentMedIds)));
@@ -236,6 +247,8 @@ class StockRevisionController extends Controller
             'target_mode'                 => 'required|in:gudang,pelayanan',
             'reason'                      => 'required|string|min:3|max:255',
             'notes'                       => 'nullable|string|max:1000',
+            'expected_db_stock'           => 'nullable|integer',
+            'expected_ledger_balance'     => 'nullable|integer',
             'batches'                     => 'nullable|array',
             'batches.*.batch_id'          => 'required|integer|exists:batches,id',
             'batches.*.new_qty'           => 'required|integer|min:0',
@@ -243,7 +256,7 @@ class StockRevisionController extends Controller
             'new_batches.*.name'          => 'required|string|max:255',
             'new_batches.*.expired_date'  => 'nullable|date',
             'new_batches.*.etalases_id'   => 'nullable|integer',
-            'new_batches.*.new_qty'       => 'required|integer|min:0',
+            'new_batches.*.new_qty'       => 'required|integer|min:1',
         ]);
 
         $activePharmacyId = (int) getActivePharmacyId();
@@ -275,48 +288,74 @@ class StockRevisionController extends Controller
 
         try {
             $result = DB::transaction(function () use ($medicine, $activePharmacyId, $targetPharmacyId, $targetMode, $validated, $requestedByBatchId, $newBatchRows) {
+                // Kunci baris medicines terlebih dahulu agar hirarki lock konsisten dengan POS checkout dan mutasi masuk.
+                $lockedMedicine = Medicines::whereKey($medicine->id)->lockForUpdate()->firstOrFail();
+
+                // Kunci seluruh batch di lokasi target dan item etalase aktif sebelum membaca saldo DB & Kartu Stok.
+                $lockedBatches = Batches::where('medicine_id', $medicine->id)
+                    ->where('pharmacy_id', $targetPharmacyId)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('id');
+
+                $transfersByBatch = collect();
+                if ($targetMode === 'pelayanan' && $lockedBatches->isNotEmpty()) {
+                    $transfersByBatch = MedicineTransferItems::whereIn('batches_id', $lockedBatches->keys()->all())
+                        ->where('status', 1)
+                        ->where(function ($q) {
+                            $q->whereNull('source_type')->orWhere('source_type', '!=', 'retur_gudang');
+                        })
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->get()
+                        ->groupBy('batches_id');
+                }
+
                 $summaryBefore = $this->ledgerService->getMedicineLedgerSummary($medicine->id, $activePharmacyId, $targetMode);
                 $dbBefore = $summaryBefore['db_stock'];
                 $ledgerBefore = $summaryBefore['ledger_balance'];
 
+                $hasExpectedDb = array_key_exists('expected_db_stock', $validated) && $validated['expected_db_stock'] !== null;
+                $hasExpectedLedger = array_key_exists('expected_ledger_balance', $validated) && $validated['expected_ledger_balance'] !== null;
+                if (($hasExpectedDb && (int) $validated['expected_db_stock'] !== $dbBefore)
+                    || ($hasExpectedLedger && (int) $validated['expected_ledger_balance'] !== $ledgerBefore)) {
+                    throw new ConflictHttpException(
+                        'Stok DB atau Saldo Kartu Stok obat ini baru saja berubah oleh transaksi lain (Kasir/Mutasi/Penerimaan). Silakan muat ulang data obat terlebih dahulu.'
+                    );
+                }
+
+                $consignmentContext = $this->resolveConsignmentContext();
                 $batchDetails = [];
+                $batchChanges = [];
                 $primaryBatchId = null;
                 $maxAbsChange = -1;
+                $hasAnyBatchChange = !empty($newBatchRows);
 
                 if (!empty($requestedByBatchId)) {
-                    $batches = Batches::where('medicine_id', $medicine->id)
-                        ->where('pharmacy_id', $targetPharmacyId)
-                        ->whereIn('id', array_keys($requestedByBatchId))
-                        ->orderBy('id')
-                        ->lockForUpdate()
-                        ->get()
-                        ->keyBy('id');
-
-                    if ($batches->isEmpty()) {
+                    if ($lockedBatches->isEmpty()) {
                         throw new \RuntimeException('Batch tujuan tidak ditemukan pada lokasi stok aktif.');
                     }
 
                     foreach ($requestedByBatchId as $batchId => $newQty) {
-                        $batch = $batches->get($batchId);
+                        $batch = $lockedBatches->get($batchId);
                         if (!$batch) {
                             throw new \RuntimeException("Batch ID {$batchId} tidak valid untuk obat dan lokasi ini.");
                         }
 
+                        if ($this->isMinusAutoBatchName($batch->name) && $newQty > 0) {
+                            throw new \RuntimeException('Batch virtual MINUS-AUTO hanya boleh dinolkan (maksimal 0), tidak boleh diisi stok positif.');
+                        }
+
                         if ($targetMode === 'gudang') {
-                            $beforeQty = (int) $batch->stock;
+                            $rawBefore = (float) $batch->stock;
+                            $beforeQty = (int) round($rawBefore);
                             $batch->stock = $newQty;
                             $batch->save();
                         } else {
-                            $transfers = MedicineTransferItems::where('batches_id', $batch->id)
-                                ->where('status', 1)
-                                ->where(function ($q) {
-                                    $q->whereNull('source_type')->orWhere('source_type', '!=', 'retur_gudang');
-                                })
-                                ->orderBy('id')
-                                ->lockForUpdate()
-                                ->get();
-
-                            $beforeQty = (int) $transfers->sum('qty');
+                            $transfers = $transfersByBatch->get($batch->id, collect());
+                            $rawBefore = (float) $transfers->sum('qty');
+                            $beforeQty = (int) round($rawBefore);
 
                             if ($transfers->isNotEmpty()) {
                                 $primaryTransfer = $transfers->first();
@@ -324,7 +363,7 @@ class StockRevisionController extends Controller
                                 $primaryTransfer->save();
 
                                 foreach ($transfers->slice(1) as $extra) {
-                                    if ((int) $extra->qty !== 0) {
+                                    if ((float) $extra->qty !== 0.0) {
                                         $extra->qty = 0;
                                         $extra->save();
                                     }
@@ -332,6 +371,10 @@ class StockRevisionController extends Controller
                             } elseif ($newQty > 0) {
                                 $this->createRevisionTransferItem($batch, $targetPharmacyId, $newQty);
                             }
+                        }
+
+                        if (abs($rawBefore - (float) $newQty) > 0.0001) {
+                            $hasAnyBatchChange = true;
                         }
 
                         $change = abs($newQty - $beforeQty);
@@ -348,6 +391,13 @@ class StockRevisionController extends Controller
                             'after'        => $newQty,
                             'is_new'       => false,
                         ];
+                        $batchChanges[] = [
+                            'batch_id'       => $batch->id,
+                            'before'         => $beforeQty,
+                            'after'          => $newQty,
+                            'abs_change'     => $change,
+                            'is_consignment' => $this->isConsignmentBatch($medicine->id, $batch->id, $consignmentContext),
+                        ];
                     }
                 }
 
@@ -357,6 +407,9 @@ class StockRevisionController extends Controller
                     $batchName = trim((string) ($newRow['name'] ?? ''));
                     if ($batchName === '') {
                         throw new \RuntimeException('Nama batch baru tidak boleh kosong.');
+                    }
+                    if ($this->isMinusAutoBatchName($batchName)) {
+                        throw new \RuntimeException('Nama batch MINUS-AUTO adalah batch virtual sistem dan tidak dapat dibuat manual.');
                     }
 
                     $lowerName = mb_strtolower($batchName);
@@ -406,17 +459,24 @@ class StockRevisionController extends Controller
                         'after'        => $newQty,
                         'is_new'       => true,
                     ];
+                    $batchChanges[] = [
+                        'batch_id'       => $newBatch->id,
+                        'before'         => 0,
+                        'after'          => $newQty,
+                        'abs_change'     => $newQty,
+                        'is_consignment' => $this->isConsignmentBatch($medicine->id, $newBatch->id, $consignmentContext),
+                    ];
                 }
 
                 $summaryAfter = $this->ledgerService->getMedicineLedgerSummary($medicine->id, $activePharmacyId, $targetMode);
                 $dbAfter = $summaryAfter['db_stock'];
 
-                if (empty($newBatchRows) && $dbAfter === $dbBefore && $dbAfter === $ledgerBefore) {
+                if (!$hasAnyBatchChange && $dbAfter === $ledgerBefore) {
                     throw new \RuntimeException('Tidak ada perubahan stok maupun selisih saldo yang perlu direvisi.');
                 }
 
                 // Update stok master medicines agar selalu konsisten dengan stok real-time
-                $medicine->update([
+                $lockedMedicine->update([
                     'stock' => $this->ledgerService->calculateRealtimeStock($medicine->id, $activePharmacyId, 'total'),
                 ]);
 
@@ -426,22 +486,44 @@ class StockRevisionController extends Controller
                 $ledgerAfter = $ledgerBefore + $ledgerDelta;
 
                 $now = Carbon::now();
+                $logDate = $this->resolveRevisionLogTimestamp($targetPharmacyId, $medicine->id, $now);
                 $revisionCode = $this->generateRevisionCode($now);
 
-                $itemsLog = ItemsLog::create([
-                    'transaction_code' => $revisionCode,
-                    'code'             => $this->generateItemsLogCode($now),
-                    'type'             => 'REVISI STOK',
-                    'medicine_id'      => $medicine->id,
-                    'batches_id'       => $primaryBatchId,
-                    'qty'              => abs($ledgerDelta),
-                    'qty_before'       => $ledgerBefore,
-                    'qty_after'        => $ledgerAfter,
-                    'total'            => $ledgerDelta,
-                    'date'             => $now->toDateTimeString(),
-                    'status'           => 6,
-                    'user_id'          => auth()->id() ?: 1,
-                ]);
+                $logEntries = $this->buildRevisionLogEntries(
+                    $dbBefore,
+                    $dbAfter,
+                    $ledgerBefore,
+                    $ledgerDelta,
+                    $primaryBatchId,
+                    $batchChanges
+                );
+
+                $firstItemsLog = null;
+                $runningBefore = $ledgerBefore;
+                foreach ($logEntries as $entry) {
+                    $delta = (int) $entry['delta'];
+                    $runningAfter = $runningBefore + $delta;
+
+                    $createdLog = ItemsLog::create([
+                        'transaction_code' => $revisionCode,
+                        'code'             => $this->generateItemsLogCode($now),
+                        'type'             => 'REVISI STOK',
+                        'medicine_id'      => $medicine->id,
+                        'batches_id'       => $entry['batch_id'],
+                        'qty'              => abs($delta),
+                        'qty_before'       => $runningBefore,
+                        'qty_after'        => $runningAfter,
+                        'total'            => $delta,
+                        'date'             => $logDate->toDateTimeString(),
+                        'status'           => 6,
+                        'user_id'          => auth()->id() ?: 1,
+                    ]);
+
+                    if ($firstItemsLog === null) {
+                        $firstItemsLog = $createdLog;
+                    }
+                    $runningBefore = $runningAfter;
+                }
 
                 $revision = null;
                 if (Schema::hasTable('stock_revisions')) {
@@ -459,14 +541,14 @@ class StockRevisionController extends Controller
                         'ledger_balance_after'  => $ledgerAfter,
                         'ledger_delta'          => $ledgerDelta,
                         'batch_details'         => $batchDetails,
-                        'items_log_id'          => $itemsLog->id,
+                        'items_log_id'          => $firstItemsLog?->id,
                     ]);
                 }
 
                 return [
                     'revision_code'         => $revisionCode,
                     'revision'              => $revision,
-                    'items_log_id'          => $itemsLog->id,
+                    'items_log_id'          => $firstItemsLog?->id,
                     'db_stock_before'       => $dbBefore,
                     'db_stock_after'        => $dbAfter,
                     'ledger_balance_before' => $ledgerBefore,
@@ -481,6 +563,11 @@ class StockRevisionController extends Controller
                 'message' => "Revisi stok ({$result['revision_code']}) berhasil disimpan dan tercatat di Kartu Stok.",
                 'data'    => $result,
             ]);
+        } catch (ConflictHttpException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 409);
         } catch (\Throwable $e) {
             return response()->json([
                 'success' => false,
@@ -583,6 +670,8 @@ class StockRevisionController extends Controller
     {
         $batches = Batches::where('medicine_id', $medicineId)
             ->where('pharmacy_id', $targetPharmacyId)
+            ->orderByRaw("CASE WHEN name = 'MINUS-AUTO' THEN 1 ELSE 0 END ASC")
+            ->orderByRaw('CASE WHEN expired_date IS NULL THEN 1 ELSE 0 END ASC')
             ->orderBy('expired_date', 'asc')
             ->orderBy('id', 'asc')
             ->get();
@@ -604,7 +693,7 @@ class StockRevisionController extends Controller
                 ->get();
 
             foreach ($mtiRows->groupBy('batches_id') as $bId => $rows) {
-                $transferQtyByBatch->put((int) $bId, (int) $rows->sum('qty'));
+                $transferQtyByBatch->put((int) $bId, (float) $rows->sum('qty'));
                 $firstEtalase = $rows->first(fn ($r) => $r->etalases !== null)?->etalases?->name;
                 if ($firstEtalase) {
                     $etalaseNameByBatch[(int) $bId] = $firstEtalase;
@@ -613,17 +702,19 @@ class StockRevisionController extends Controller
         }
 
         return $batches->map(function ($b) use ($targetMode, $transferQtyByBatch, $etalaseNameByBatch) {
-            $currentQty = $targetMode === 'gudang'
-                ? (int) $b->stock
-                : (int) ($transferQtyByBatch->get((int) $b->id, 0));
+            $rawQty = $targetMode === 'gudang'
+                ? (float) $b->stock
+                : (float) ($transferQtyByBatch->get((int) $b->id, 0.0));
+            $currentQty = (abs($rawQty - round($rawQty)) < 0.0001) ? (int) round($rawQty) : round($rawQty, 3);
 
             return [
-                'batch_id'     => $b->id,
-                'name'         => $b->name,
-                'expired_date' => $b->expired_date ? Carbon::parse($b->expired_date)->format('d/m/Y') : '-',
-                'current_qty'  => $currentQty,
-                'etalase_name' => $etalaseNameByBatch[(int) $b->id] ?? null,
-                'is_negative'  => $currentQty < 0,
+                'batch_id'      => $b->id,
+                'name'          => $b->name,
+                'expired_date'  => $b->expired_date ? Carbon::parse($b->expired_date)->format('d/m/Y') : '-',
+                'current_qty'   => $currentQty,
+                'etalase_name'  => $etalaseNameByBatch[(int) $b->id] ?? null,
+                'is_negative'   => $rawQty < 0,
+                'is_minus_auto' => $this->isMinusAutoBatchName($b->name),
             ];
         })->values()->all();
     }
@@ -705,6 +796,149 @@ class StockRevisionController extends Controller
         }
 
         MedicineTransferItems::create($data);
+    }
+
+    private function isMinusAutoBatchName(?string $name): bool
+    {
+        return strcasecmp(trim((string) $name), 'MINUS-AUTO') === 0;
+    }
+
+    private function resolveConsignmentContext(): array
+    {
+        $hasTables = Schema::hasTable('receiving_items')
+            && Schema::hasTable('receiving_details')
+            && Schema::hasTable('receiving')
+            && Schema::hasTable('order_items')
+            && Schema::hasColumn('receiving_details', 'invoice_payment');
+
+        if (!$hasTables) {
+            return [
+                'cons_batches'     => [],
+                'non_cons_batches' => [],
+                'cons_meds'        => [],
+            ];
+        }
+
+        $filter = ConsignmentService::getConsignmentStockFilter();
+
+        return [
+            'cons_batches'     => array_flip($filter['consignment_batch_ids'] ?? []),
+            'non_cons_batches' => array_flip($filter['non_consignment_batch_ids'] ?? []),
+            'cons_meds'        => array_flip($filter['consignment_medicine_ids'] ?? []),
+        ];
+    }
+
+    private function isConsignmentBatch(int $medicineId, int $batchId, array $context): bool
+    {
+        if ($batchId > 0 && isset($context['cons_batches'][$batchId])) {
+            return true;
+        }
+        if (isset($context['cons_meds'][$medicineId]) && !($batchId > 0 && isset($context['non_cons_batches'][$batchId]))) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function resolveRevisionLogTimestamp(int $targetPharmacyId, int $medicineId, Carbon $now): Carbon
+    {
+        $latestAnchor = $this->ledgerService->branchMedicineLogsQuery($targetPharmacyId, $medicineId)
+            ->where('type', 'SO-SALDO-AWAL')
+            ->orderByRaw($this->ledgerService->effectiveDateSql() . ' DESC')
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$latestAnchor || !$latestAnchor->date) {
+            return $now;
+        }
+
+        $anchorEffective = $latestAnchor->date instanceof Carbon
+            ? $latestAnchor->date->copy()
+            : Carbon::parse((string) $latestAnchor->date);
+
+        if ($anchorEffective->format('H:i:s') === '00:00:00' && $latestAnchor->created_at) {
+            $createdAt = $latestAnchor->created_at instanceof Carbon
+                ? $latestAnchor->created_at
+                : Carbon::parse((string) $latestAnchor->created_at);
+            $anchorEffective->setTime($createdAt->hour, $createdAt->minute, $createdAt->second);
+        }
+
+        // Jika revisi dilakukan pada hari yang sama dengan SO-SALDO-AWAL (yang memakai 23:59:59),
+        // pakai timestamp anchor agar baris REVISI STOK selalu berurut sesudah SO-SALDO-AWAL
+        // berdasarkan (effective_date ASC, id ASC) tanpa berpindah hari/bulan.
+        return $now->lt($anchorEffective) ? $anchorEffective : $now;
+    }
+
+    /**
+     * Pecah catatan ItemsLog antara batch reguler dan konsinyasi agar Neraca tetap akurat
+     * ketika satu revisi menyentuh kedua tipe batch sekaligus.
+     *
+     * @return list<array{batch_id: ?int, delta: int}>
+     */
+    private function buildRevisionLogEntries(
+        int $dbBefore,
+        int $dbAfter,
+        int $ledgerBefore,
+        int $ledgerDelta,
+        ?int $primaryBatchId,
+        array $batchChanges
+    ): array {
+        $regular = ['db_delta' => 0, 'primary_batch_id' => null, 'max_abs' => -1];
+        $consignment = ['db_delta' => 0, 'primary_batch_id' => null, 'max_abs' => -1];
+
+        foreach ($batchChanges as $change) {
+            $delta = (int) $change['after'] - (int) $change['before'];
+            if ($delta === 0) {
+                continue;
+            }
+            $bucketKey = !empty($change['is_consignment']) ? 'consignment' : 'regular';
+            $bucket = &${$bucketKey};
+            $bucket['db_delta'] += $delta;
+            if ($bucket['primary_batch_id'] === null || $change['abs_change'] > $bucket['max_abs']) {
+                $bucket['max_abs'] = $change['abs_change'];
+                $bucket['primary_batch_id'] = (int) $change['batch_id'];
+            }
+            unset($bucket);
+        }
+
+        if ($regular['primary_batch_id'] === null || $consignment['primary_batch_id'] === null) {
+            return [[
+                'batch_id' => $regular['primary_batch_id'] ?? $consignment['primary_batch_id'] ?? $primaryBatchId,
+                'delta'    => $ledgerDelta,
+            ]];
+        }
+
+        $initialDiscrepancy = $dbBefore - $ledgerBefore;
+        $primaryIsConsignment = false;
+        foreach ($batchChanges as $change) {
+            if ((int) $change['batch_id'] === (int) $primaryBatchId) {
+                $primaryIsConsignment = !empty($change['is_consignment']);
+                break;
+            }
+        }
+
+        $regularAlloc = $regular['db_delta'] + ($primaryIsConsignment ? 0 : $initialDiscrepancy);
+        $consignmentAlloc = $consignment['db_delta'] + ($primaryIsConsignment ? $initialDiscrepancy : 0);
+
+        $ordered = $primaryIsConsignment
+            ? [
+                ['batch_id' => $consignment['primary_batch_id'], 'delta' => $consignmentAlloc],
+                ['batch_id' => $regular['primary_batch_id'], 'delta' => $regularAlloc],
+            ]
+            : [
+                ['batch_id' => $regular['primary_batch_id'], 'delta' => $regularAlloc],
+                ['batch_id' => $consignment['primary_batch_id'], 'delta' => $consignmentAlloc],
+            ];
+
+        $entries = array_values(array_filter($ordered, fn (array $e) => $e['delta'] !== 0));
+        if (empty($entries)) {
+            return [[
+                'batch_id' => $primaryBatchId,
+                'delta'    => $ledgerDelta,
+            ]];
+        }
+
+        return $entries;
     }
 
     private function generateRevisionCode(Carbon $now): string
