@@ -127,7 +127,7 @@ class RecipeDetailSheet implements FromArray, WithStyles, WithColumnWidths, With
                 $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'])
                     ->orWhere(function ($jasa) {
                         $jasa->where('transaction_type', 'JASA')
-                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) = 'RESEP TUNAI'");
+                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
                     });
             });
 
@@ -499,7 +499,7 @@ class RecipeMonthlySummarySheet implements FromArray, WithStyles, WithColumnWidt
                 $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'])
                     ->orWhere(function ($jasa) {
                         $jasa->where('transaction_type', 'JASA')
-                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) = 'RESEP TUNAI'");
+                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
                     });
             });
 

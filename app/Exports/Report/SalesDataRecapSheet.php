@@ -242,18 +242,22 @@ class SalesDataRecapSheet implements FromArray, WithStyles, WithColumnWidths, Wi
             else if ($type == "RESEP TUNAI") $typeLabel = "UM (Resep Tunai)";
             else if ($type == "HV/OTC") $typeLabel = "HV (Obat Bebas)";
             else if ($type == "UPDS") $typeLabel = "UP (UPDS)";
+            else if ($type == "JASA") $typeLabel = "JASA (" . LiphTransactionScope::resolveEffectiveCartAbbr($trx) . ")";
 
             $patientName = $trx->patients?->name ?? 'Umum / Tanpa Pasien';
 
             $isReturn = in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
                 || str_starts_with(strtoupper(trim((string) ($trx->transaction_code ?? ''))), 'RT');
+            $isServiceWithoutItems = LiphTransactionScope::isServiceTransactionWithoutItems($trx);
             $items = $trx->transactions->where('status', 1);
 
             $rawSubtotal = $items->isNotEmpty()
                 ? (int) $items->sum(fn ($i) => (int) round((float) ($i->total_price ?? (((float) ($i->item_price ?? 0)) * ((float) ($i->quantity ?? 0))))))
-                : (is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0);
+                : ($isServiceWithoutItems ? 0 : (is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0));
             $itemDiscount = (int) $items->sum(fn ($i) => (int) round((float) ($i->discount ?? 0)));
-            $cartDiscount = is_numeric($trx->discount) ? (int) round((float) $trx->discount) : 0;
+            $cartDiscount = ($isServiceWithoutItems || !$items->isNotEmpty() && strtoupper(trim((string) $trx->transaction_type)) === 'JASA')
+                ? 0
+                : (is_numeric($trx->discount) ? (int) round((float) $trx->discount) : 0);
 
             if ($isReturn) {
                 $returnHeaderSubtotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
@@ -265,13 +269,13 @@ class SalesDataRecapSheet implements FromArray, WithStyles, WithColumnWidths, Wi
             } else {
                 $subtotal = $rawSubtotal;
                 $netto = $items->isNotEmpty()
-                    ? ((int) $items->sum(function ($i) {
+                    ? max(0, (int) $items->sum(function ($i) {
                         $qty = (float) ($i->quantity ?? 0);
                         $price = (int) round((float) ($i->item_price ?? 0));
                         $disc = (int) round((float) ($i->discount ?? 0));
                         return (int) round((float) ($i->final_price ?? $i->total_price ?? ($price * $qty - $disc)));
                     }) - $cartDiscount)
-                    : ($subtotal - $cartDiscount);
+                    : max(0, $subtotal - $cartDiscount);
             }
 
             $payMethod = \App\Support\PaymentMethod::label(

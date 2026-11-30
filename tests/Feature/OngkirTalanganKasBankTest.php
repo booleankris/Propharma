@@ -151,10 +151,17 @@ class OngkirTalanganKasBankTest extends TestCase
 
         $response->assertOk()->assertJson(['success' => true]);
 
-        // Kas Apotek: +30,000 penjualan tunai - 20,000 talangan ongkir = +10,000 -> 1,010,000
-        $this->assertSame(1010000.0, (float) $this->kasAccount->fresh()->balance);
+        // Kas Apotek: +30,000 penjualan tunai - 30,000 pengeluaran jasa - 20,000 talangan ongkir = -20,000 -> 980,000
+        $this->assertSame(980000.0, (float) $this->kasAccount->fresh()->balance);
         // Bank BCA: +20,000 penerimaan talangan ongkir QRIS -> 5,020,000
         $this->assertSame(5020000.0, (float) $this->bcaAccount->fresh()->balance);
+
+        $jasaPayment = FinancePayment::where('medicine_transaction_id', $tx->id)
+            ->where('payment_type', 'JASA')
+            ->first();
+        $this->assertNotNull($jasaPayment);
+        $this->assertSame($this->kasAccount->id, (int) $jasaPayment->account_id);
+        $this->assertSame(30000.0, (float) $jasaPayment->amount);
 
         $ongkirPayment = FinancePayment::where('medicine_transaction_id', $tx->id)
             ->where('payment_type', 'ONGKIR')
@@ -324,7 +331,7 @@ class OngkirTalanganKasBankTest extends TestCase
             ])->assertOk()->assertJson(['success' => true]);
 
             $payments = FinancePayment::where('medicine_transaction_id', $txCheckout->id)->get();
-            $this->assertCount(3, $payments);
+            $this->assertCount(4, $payments);
             foreach ($payments as $p) {
                 // Jam 02:15 pada 1 Nov masuk hari operasional LIPH 31 Okt
                 $this->assertSame('2026-10-31', $p->payment_date->format('Y-m-d'));

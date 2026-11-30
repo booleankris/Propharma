@@ -15,6 +15,7 @@ const categories = {
     'PENYESUAIAN SALDO': { label: 'Opname / Penyesuaian', color: 'bg-purple-50 text-purple-700 border-purple-200' },
     'RETUR PENJUALAN': { label: 'Retur Jual (Refund)', color: 'bg-rose-50 text-rose-700 border-rose-200' },
     ONGKIR: { label: 'Ongkir', color: 'bg-orange-50 text-orange-700 border-orange-200' },
+    JASA: { label: 'Jasa', color: 'bg-amber-50 text-amber-700 border-amber-200' },
 };
 
 export default function TransactionCategory({ type }) {

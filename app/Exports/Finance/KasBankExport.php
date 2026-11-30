@@ -167,7 +167,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                     })
                     ->orWhere(function ($sub) {
                         $sub
-                            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR'])
+                            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
                             ->whereIn('pharmacy_id', $this->targetPharmacyIds);
                     })
                     ->orWhere('payment_type', 'SALDO AWAL')
@@ -210,7 +210,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             });
         } elseif ($filterDirection === 'OUT') {
             $query->where(function ($q) use ($filterAccountId) {
-                $q->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR']);
+                $q->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA']);
                 if ($filterAccountId && $filterAccountId !== 'all') {
                     $q->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
@@ -389,6 +389,9 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         } elseif ($p->payment_type === 'ONGKIR') {
             $direction = 'OUT';
             $catLabel = 'Ongkir';
+        } elseif ($p->payment_type === 'JASA') {
+            $direction = 'OUT';
+            $catLabel = 'Jasa';
         } else {
             $direction = $isMasuk ? 'IN' : 'OUT';
             $catLabel = match ($p->payment_type) {
@@ -484,6 +487,12 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             $noDokumen = $doc ?: ('ONG-' . str_pad($p->id, 5, '0', STR_PAD_LEFT));
             if (!$deskripsi)
                 $deskripsi = 'Pengeluaran talangan ongkir dari Kas Apotek';
+        } elseif ($p->payment_type === 'JASA') {
+            $pihakTerkait = $p->transaction->patients->name ?? ($p->transaction->debtors->name ?? 'Pelanggan Umum');
+            $doc = $p->transaction->transaction_code ?? $p->reference_number;
+            $noDokumen = $doc ?: ('JSA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT));
+            if (!$deskripsi)
+                $deskripsi = 'Pengeluaran pembayaran jasa dari Kas Apotek';
         } elseif ($isSaldoAwal) {
             $pihakTerkait = $p->account->name ?? 'Kas / Bank';
             $noDokumen = 'SA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT);

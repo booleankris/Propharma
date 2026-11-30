@@ -62,31 +62,32 @@ class TransactionServiceCalculationTest extends TestCase
         return $trx;
     }
 
-    public function test_calculate_transaction_amount_includes_service_price(): void
+    public function test_calculate_transaction_amount_excludes_service_only_transaction(): void
     {
-        $this->assertSame(30000.0, BankSalesExport::calculateTransactionAmount($this->serviceOnlyTransaction()));
+        $this->assertSame(0.0, BankSalesExport::calculateTransactionAmount($this->serviceOnlyTransaction()));
     }
 
-    public function test_calculate_transaction_amount_adds_service_on_top_of_medicine(): void
+    public function test_calculate_transaction_amount_excludes_service_and_counts_medicine_only(): void
     {
-        // 50.000 obat + 30.000 jasa = 80.000
-        $this->assertSame(80000.0, BankSalesExport::calculateTransactionAmount($this->serviceTransactionWithMedicine()));
+        // 50.000 obat + 30.000 jasa -> omzet obat saja = 50.000 (Opsi A)
+        $this->assertSame(50000.0, BankSalesExport::calculateTransactionAmount($this->serviceTransactionWithMedicine()));
     }
 
-    public function test_summarize_includes_service_without_adding_medicine_qty(): void
+    public function test_summarize_excludes_service_revenue_and_tracks_jasa_note(): void
     {
         $method = new \ReflectionMethod(BankSalesExport::class, 'summarizeTransactions');
         $method->setAccessible(true);
 
         $summary = $method->invoke(null, collect([$this->serviceOnlyTransaction()]));
 
-        $this->assertSame(1, $summary['struk_count']);
+        $this->assertSame(0, $summary['struk_count'], 'Transaksi jasa tanpa obat tidak dihitung sebagai struk penjualan obat');
         $this->assertSame(0, $summary['qty_sum'], 'Jasa tidak boleh menambah qty obat');
-        $this->assertSame(30000, $summary['gross_sum']);
-        $this->assertSame(30000, $summary['net_sum']);
+        $this->assertSame(0, $summary['gross_sum']);
+        $this->assertSame(0, $summary['net_sum']);
+        $this->assertSame(30000, $summary['jasa_note_sum']);
     }
 
-    public function test_detail_sheet_prints_jasa_row_and_reconciles_total(): void
+    public function test_detail_sheet_prints_non_accumulated_jasa_note_and_reconciles_medicine_total(): void
     {
         $sheet = new BankSalesSheetExport(
             1,
@@ -107,7 +108,7 @@ class TransactionServiceCalculationTest extends TestCase
         $rows = $method->invoke($sheet);
 
         $jasaRows = array_values(array_filter($rows, function ($row) {
-            return is_array($row) && ($row[5] ?? '') === '[JASA] Jasa Konsultasi Dokter';
+            return is_array($row) && ($row[5] ?? '') === '[CATATAN JASA - Tidak Diakumulasikan] Jasa Konsultasi Dokter';
         }));
 
         $this->assertCount(1, $jasaRows);
@@ -123,10 +124,10 @@ class TransactionServiceCalculationTest extends TestCase
 
         $this->assertNotNull($totalRow);
         $this->assertEquals(2, $totalRow[6], 'Qty total tetap qty obat');
-        $this->assertSame(80000, $totalRow[9], 'Total item = obat + jasa');
+        $this->assertSame(50000, $totalRow[9], 'Total item hanya menghitung omzet obat (jasa tidak diakumulasikan)');
     }
 
-    public function test_detail_sheet_counts_service_only_transaction_without_qty(): void
+    public function test_detail_sheet_displays_service_only_note_without_accumulating_total(): void
     {
         $sheet = new BankSalesSheetExport(
             1,
@@ -146,6 +147,12 @@ class TransactionServiceCalculationTest extends TestCase
         $method->setAccessible(true);
         $rows = $method->invoke($sheet);
 
+        $jasaRows = array_values(array_filter($rows, function ($row) {
+            return is_array($row) && ($row[5] ?? '') === '[CATATAN JASA - Tidak Diakumulasikan] Jasa Konsultasi Dokter';
+        }));
+        $this->assertCount(1, $jasaRows);
+        $this->assertSame(30000, $jasaRows[0][9]);
+
         $totalRow = null;
         foreach ($rows as $row) {
             if (is_array($row) && str_starts_with((string) ($row[1] ?? ''), 'TOTAL ')) {
@@ -155,6 +162,6 @@ class TransactionServiceCalculationTest extends TestCase
 
         $this->assertNotNull($totalRow);
         $this->assertSame(0, $totalRow[6], 'Transaksi jasa tanpa obat tidak menambah qty');
-        $this->assertSame(30000, $totalRow[9]);
+        $this->assertSame(0, $totalRow[9], 'Transaksi jasa murni tidak menambah total omzet obat');
     }
 }

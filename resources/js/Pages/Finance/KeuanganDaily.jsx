@@ -10,7 +10,7 @@ const groups = [
     { title: 'PENGELUARAN', tone: 'bg-rose-100', cols: [
         ['hutang_dagang', 'H. DAGANG'], ['retur_pembelian', 'RETUR PEMBELIAN'], ['pembelian_cash', 'PEMBELIAN CASH'],
         ['biaya_pajak', 'BIAYA PAJAK'], ['biaya_operasional', 'BIAYA OPERASIONAL'], ['total_biaya', 'TOTAL BIAYA'],
-        ['cashbond_keluar', 'CASHBOND'],
+        ['cashbond_keluar', 'CASHBOND'], ['jasa', 'BAYAR JASA'],
     ] },
 ];
 

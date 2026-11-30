@@ -13,8 +13,10 @@ class CashflowReportService
     /** Build the daily cashflow sheet for a bounded date period. */
     public function build(array $pharmacyIds, string $startDate, string $endDate): array
     {
-        $itemDiscounts = DB::table('medicine_cart')
+        $cartSummary = DB::table('medicine_cart')
             ->select('transaction_id')
+            ->selectRaw("COUNT(*) as item_count")
+            ->selectRaw("SUM(ROUND(COALESCE(final_price, total_price, (ROUND(COALESCE(item_price, 0)) * COALESCE(quantity, 0)) - ROUND(COALESCE(discount, 0))))) as items_netto")
             ->selectRaw("SUM(GREATEST(CAST(COALESCE(NULLIF(total_price, ''), '0') AS DECIMAL(15,2)) - CAST(COALESCE(NULLIF(final_price, ''), NULLIF(total_price, ''), '0') AS DECIMAL(15,2)), 0)) as item_discount")
             ->where('status', 1)
             ->groupBy('transaction_id');
@@ -24,9 +26,10 @@ class CashflowReportService
         $effectiveAt = 'COALESCE(mt.created_at, mt.updated_at)';
         $operationalDate = FinanceShift::sqlOperationalDate($effectiveAt);
         $shiftExpression = "CASE WHEN TIME({$effectiveAt}) BETWEEN '".FinanceShift::MORNING_START."' AND '".FinanceShift::MORNING_END."' THEN 'PAGI' ELSE 'SORE' END";
+        $isJasaExpr = "UPPER(TRIM(COALESCE(mt.transaction_type, ''))) = 'JASA'";
 
         $salesByTransaction = DB::table('medicine_transactions as mt')
-            ->leftJoinSub($itemDiscounts, 'cart_discounts', fn ($join) => $join->on('cart_discounts.transaction_id', '=', 'mt.id'))
+            ->leftJoinSub($cartSummary, 'cart_discounts', fn ($join) => $join->on('cart_discounts.transaction_id', '=', 'mt.id'))
             ->where(function ($status) {
                 $status->where('mt.status', 1)
                     ->orWhere(function ($unpaid) {
@@ -43,9 +46,13 @@ class CashflowReportService
                         $return->whereIn('mt.transaction_type', ['RETUR JUAL', 'RETUR KREDIT'])->where('mt.transaction_code', 'RT');
                     });
             })
+            ->where(function ($excludePureJasa) {
+                $excludePureJasa->whereRaw("UPPER(TRIM(COALESCE(mt.transaction_type, ''))) != 'JASA'")
+                    ->orWhereRaw('COALESCE(cart_discounts.item_count, 0) > 0');
+            })
             ->whereIn('mt.pharmacy_id', $pharmacyIds)
             ->whereRaw("{$effectiveAt} >= ? AND {$effectiveAt} < ?", [$start, $until])
-            ->selectRaw("{$operationalDate} as sale_date, {$shiftExpression} as shift_name, UPPER(TRIM(COALESCE(mt.payment_method, ''))) as payment_method, TRIM(COALESCE(mt.transfer_bank_name, '')) as bank_name, mt.transaction_type, CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) - CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as amount, CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) + COALESCE(cart_discounts.item_discount, 0) as gross_amount, CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as transaction_discount, COALESCE(cart_discounts.item_discount, 0) as item_discount");
+            ->selectRaw("{$operationalDate} as sale_date, {$shiftExpression} as shift_name, UPPER(TRIM(COALESCE(mt.payment_method, ''))) as payment_method, TRIM(COALESCE(mt.transfer_bank_name, '')) as bank_name, mt.transaction_type, (CASE WHEN {$isJasaExpr} THEN COALESCE(cart_discounts.items_netto, 0) ELSE CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) END) - CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as amount, (CASE WHEN {$isJasaExpr} THEN COALESCE(cart_discounts.items_netto, 0) ELSE CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) END) + COALESCE(cart_discounts.item_discount, 0) as gross_amount, CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as transaction_discount, COALESCE(cart_discounts.item_discount, 0) as item_discount");
 
         // Aggregate only the derived columns. Grouping by the same CASE expressions
         // directly can still fail with MySQL ONLY_FULL_GROUP_BY on production.

@@ -4852,6 +4852,10 @@
             discount = (isServiceTransaction ? medicineSubtotal : totaltransaction) * val / 100;
         }
         discount = Math.ceil(discount / 1000) * 1000;
+        if (isServiceTransaction) {
+            // Jasa tidak dapat didiskon: maksimal diskon hanya sebesar subtotal obat.
+            discount = Math.min(discount, Math.max(0, medicineSubtotal));
+        }
         final_price = totaltransaction - discount;
         discounsubtotalvalue = discount;
         final_price = Math.ceil(final_price / 1000) * 1000;
@@ -5270,6 +5274,9 @@
                     cart_type = "UP";
                 } else if (transaction_type === "HV/OTC") {
                     cart_type = "HV";
+                } else if (transaction_type === "JASA") {
+                    cart_type = serviceInvoiceType === "RESEP TUNAI" ? "UM" :
+                        serviceInvoiceType === "HV/OTC" ? "HV" : "UP";
                 }
 
                 true_price = final_price + jasa;

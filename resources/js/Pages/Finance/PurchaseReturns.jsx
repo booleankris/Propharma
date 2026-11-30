@@ -1275,11 +1275,17 @@ export default function PurchaseReturns({
                                                         onClick={() => selectInvoice(inv)}
                                                         className="w-full text-left px-3.5 py-2 hover:bg-blue-50 flex items-center justify-between border-b border-slate-100 last:border-b-0"
                                                     >
-                                                        <div>
+                                                        <div className="flex items-center gap-2 flex-wrap">
                                                             <span className="font-bold text-slate-800">{inv.invoice_number}</span>
-                                                            <span className="text-slate-400 ml-2">({inv.creditor_name})</span>
+                                                            {inv.receiving_code && (
+                                                                <span className="text-[10px] font-mono font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                                                                    {inv.receiving_code}
+                                                                </span>
+                                                            )}
                                                         </div>
-                                                        <span className="text-[11px] text-slate-400">{inv.invoice_date}</span>
+                                                        <span className="text-[11px] text-slate-400">
+                                                            ({inv.creditor_name}) • {inv.invoice_date || '-'}
+                                                        </span>
                                                     </button>
                                                 ))}
                                             </div>

@@ -25,4 +25,40 @@ class PaymentMethod
 
         return $method !== '' ? $method : 'CASH';
     }
+
+    /**
+     * Format label metode bayar secara ringkas dan rapi untuk struk penjualan (58mm).
+     */
+    public static function receiptLabel(?string $method, ?string $bank = null, ?string $transactionType = null): string
+    {
+        $method = strtoupper(trim((string) $method));
+        $txType = strtoupper(trim((string) $transactionType));
+
+        if ($method === 'CASH') {
+            return 'CASH';
+        }
+
+        if (in_array($method, ['TUNAI', 'KREDIT', 'BELUM BAYAR'], true)) {
+            return $method;
+        }
+
+        if ($method === '' && $txType === 'KREDIT') {
+            return 'KREDIT';
+        }
+
+        // Hapus prefix berulang seperti "Transfer ", "Bank ", "Rekening " agar tidak kepanjangan di struk.
+        $cleanBank = preg_replace('/^(?:(?:TRANSFER|DEBIT|QRIS|EDC|REKENING|BANK)\s+)+/i', '', trim((string) $bank));
+        $cleanBank = preg_replace('/\s+/', ' ', strtoupper(trim((string) $cleanBank)));
+        $hasBank = $cleanBank !== '' && !is_numeric($cleanBank);
+
+        if ($method === '') {
+            return $hasBank ? $cleanBank : 'CASH';
+        }
+
+        if (in_array($method, ['TRANSFER', 'DEBIT', 'QRIS', 'EDC'], true)) {
+            return $hasBank ? $method . ' ' . $cleanBank : $method;
+        }
+
+        return $hasBank ? $method . ' ' . $cleanBank : $method;
+    }
 }

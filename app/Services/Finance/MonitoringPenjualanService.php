@@ -82,17 +82,10 @@ class MonitoringPenjualanService
 
     private function resolveParentTransactionType(string $transactionType, ?string $serviceInvoiceType = null): string
     {
-        $normalized = mb_strtoupper(trim($transactionType));
-        if ($normalized !== 'JASA') {
-            return $normalized;
-        }
-
-        $inv = mb_strtoupper(trim((string) $serviceInvoiceType));
-        return match ($inv) {
-            'RESEP TUNAI', 'UM' => 'RESEP TUNAI',
-            'HV/OTC', 'HV', 'OTC' => 'HV/OTC',
-            default => 'UPDS',
-        };
+        return LiphTransactionScope::resolveEffectiveTransactionType((object) [
+            'transaction_type' => $transactionType,
+            'service_invoice_type' => $serviceInvoiceType,
+        ]);
     }
 
     private function effectiveItemType($item, string $transactionType, ?string $serviceInvoiceType = null): ?string
@@ -233,7 +226,8 @@ class MonitoringPenjualanService
             }
 
             // LIPH and Export Data Penjualan use subtotal for return headers and finalized transactions with no cart rows.
-            if (!$classified) {
+            // Pastikan transaksi JASA tidak pernah fallback ke subtotal header karena subtotal berisi tarif jasa.
+            if (!$classified && $transactionType !== 'JASA') {
                 $fallbackType = $this->effectiveItemType((object) ['cart_type' => null], $transactionType, $serviceInvoiceType);
                 $fallbackAmount = is_numeric($transaction->subtotal) ? (int) round((float) $transaction->subtotal) : 0;
                 if ($isReturnTrx && $fallbackAmount === 0 && $items->isNotEmpty()) {
@@ -337,7 +331,7 @@ class MonitoringPenjualanService
                 $this->add($shift['receipts'], $isPrescription ? 'creditTotal' : 'cashTotal', 1);
                 $this->add($shift['receipts'], 'total', 1);
                 $this->add($shift['receipts'], $isOnline ? 'onlineTotal' : 'offlineTotal', 1);
-            } else {
+            } elseif ($transactionType !== 'JASA') {
                 $originalType = $this->effectiveItemType((object) ['cart_type' => null], $transactionType, $serviceInvoiceType);
                 if ($originalType === 'cashPrescription') $this->add($shift['receipts'], 'cashPrescription', 1);
                 elseif ($originalType === 'upds') $this->add($shift['receipts'], 'upds', 1);

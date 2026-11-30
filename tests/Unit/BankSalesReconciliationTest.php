@@ -643,4 +643,76 @@ class BankSalesReconciliationTest extends TestCase
         $this->assertSame('Jasa: 250.000', $noteRow[5]);
         $this->assertSame('Ongkir: 15.000', $noteRow[6]);
     }
+
+    public function test_detail_sheet_shows_ongkir_in_total_item_column_without_accumulating_into_total(): void
+    {
+        $item = (object) [
+            'id' => 1,
+            'quantity' => 1,
+            'item_price' => 50000,
+            'total_price' => 50000,
+            'discount' => 0,
+            'final_price' => 50000,
+            'status' => 1,
+            'cart_type' => null,
+            'medicine' => (object) ['code' => 'MED010', 'name' => 'OBAT MANDIRI'],
+        ];
+
+        $trx = (object) [
+            'id' => 201,
+            'pharmacy_id' => 1,
+            'status' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+            'transaction_code' => '26112230602',
+            'transaction_type' => 'UPDS',
+            'payment_method' => 'transfer',
+            'transfer_bank_name' => 'Mandiri',
+            'subtotal' => 50000,
+            'discount' => 0,
+            'paid' => 50000,
+            'has_doctor_shipping_fee' => 1,
+            'doctor_shipping_fee' => 11000,
+            'doctor_shipping_payment_method' => 'transfer',
+            'doctor_shipping_bank_name' => 'Mandiri',
+            'patients' => (object) ['name' => 'NY. DINA'],
+            'doctors' => null,
+            'user' => (object) ['name' => 'Kasir 1'],
+            'shift_logs' => (object) ['shift_name' => 'Pagi'],
+            'shift_logs_id' => 1,
+            'transactions' => collect([$item]),
+        ];
+
+        $detailSheet = new BankSalesSheetExport(
+            1,
+            '2026-11-30',
+            '2026-11-30',
+            'SAHABAT',
+            '',
+            null,
+            'semua',
+            'TRANSFER MANDIRI',
+            false,
+            [],
+            collect([$trx]),
+            [$trx]
+        );
+
+        $buildMethod = new \ReflectionMethod(BankSalesSheetExport::class, 'buildDetailRows');
+        $buildMethod->setAccessible(true);
+        $detailRows = $buildMethod->invoke($detailSheet);
+
+        $ongkirRow = collect($detailRows)->first(
+            fn ($row) => is_array($row) && ($row[5] ?? '') === '[CATATAN ONGKIR - Tidak Diakumulasikan]'
+        );
+
+        $this->assertNotNull($ongkirRow);
+        $this->assertSame(0, $ongkirRow[6]);
+        $this->assertSame(11000, $ongkirRow[7]);
+        $this->assertSame(11000, $ongkirRow[9]);
+
+        $totalRow = end($detailRows);
+        $this->assertSame('TOTAL TRANSFER MANDIRI', $totalRow[1]);
+        $this->assertSame(50000, $totalRow[9]);
+    }
 }

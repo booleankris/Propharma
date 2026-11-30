@@ -475,12 +475,74 @@ class PurchaseReturnController extends Controller
     }
 
     /**
+     * Cari retur aktif (status != dibatalkan) yang benar-benar milik faktur ini.
+     *
+     * Ketika receivingDetailId tersedia, retur lain yang tertaut ke receiving_id
+     * berbeda (meskipun memiliki nomor faktur identik seperti '1234567') tidak
+     * boleh ikut mengunci faktur ini. Pencocokan invoice_number hanya dipakai
+     * untuk retur manual/legacy tanpa receiving_id pada PBF & cabang yang sama.
+     */
+    protected function findExistingReturnedItems(
+        ?int $receivingDetailId,
+        ?string $invoiceNumber,
+        ?string $creditorCode = null,
+        ?int $pharmacyId = null
+    ) {
+        $normalizedInvoice = mb_strtoupper(trim((string) $invoiceNumber));
+        $normalizedCreditor = mb_strtoupper(trim((string) $creditorCode));
+
+        $query = DB::table('purchase_return_items')
+            ->join('purchase_returns', 'purchase_return_items.purchase_return_id', '=', 'purchase_returns.id')
+            ->where('purchase_returns.status', '!=', 'dibatalkan');
+
+        if ($receivingDetailId) {
+            $query->where(function ($q) use ($receivingDetailId, $normalizedInvoice, $normalizedCreditor, $pharmacyId) {
+                $q->where('purchase_returns.receiving_id', $receivingDetailId);
+
+                if ($normalizedInvoice !== '') {
+                    $q->orWhere(function ($legacy) use ($normalizedInvoice, $normalizedCreditor, $pharmacyId) {
+                        $legacy->whereNull('purchase_returns.receiving_id')
+                            ->whereRaw("UPPER(TRIM(COALESCE(purchase_returns.invoice_number, ''))) = ?", [$normalizedInvoice]);
+
+                        if ($normalizedCreditor !== '') {
+                            $legacy->whereRaw("UPPER(TRIM(COALESCE(purchase_returns.creditor_code, ''))) = ?", [$normalizedCreditor]);
+                        }
+                        if ($pharmacyId) {
+                            $legacy->where('purchase_returns.pharmacy_id', $pharmacyId);
+                        }
+                    });
+                }
+            });
+        } else {
+            if ($normalizedInvoice === '') {
+                return collect();
+            }
+
+            $query->whereRaw("UPPER(TRIM(COALESCE(purchase_returns.invoice_number, ''))) = ?", [$normalizedInvoice]);
+            if ($normalizedCreditor !== '') {
+                $query->whereRaw("UPPER(TRIM(COALESCE(purchase_returns.creditor_code, ''))) = ?", [$normalizedCreditor]);
+            }
+            if ($pharmacyId) {
+                $query->where('purchase_returns.pharmacy_id', $pharmacyId);
+            }
+        }
+
+        return $query->get([
+            'purchase_return_items.medicine_id',
+            'purchase_return_items.medicine_name',
+            'purchase_returns.return_no',
+        ]);
+    }
+
+    /**
      * Ambil rincian obat dari faktur penerimaan
      * Mengunci obat yang sudah pernah diretur untuk faktur ini
      */
     public function getInvoiceItems($id)
     {
-        $receivingDetail = ReceivingDetails::with(['creditor'])->findOrFail($id);
+        $receivingDetail = ReceivingDetails::with(['creditor', 'receiving'])->findOrFail($id);
+        $pharmacyId = (int) ($receivingDetail->receiving?->pharmacy_id ?: (function_exists('getActivePharmacyId') ? getActivePharmacyId() : 9));
+        $isWarehouse = function_exists('isWarehousePharmacy') ? isWarehousePharmacy($pharmacyId) : ($pharmacyId === 9);
 
         $items = DB::table('receiving_items')
             ->leftJoin('batches', 'receiving_items.batches_id', '=', 'batches.id')
@@ -515,22 +577,73 @@ class PurchaseReturnController extends Controller
             )
             ->get();
 
+        // Jika batches_id belum tertaut di receiving_items, cocokan batch berdasarkan obat, cabang & nomor batch
+        $missingBatchMedIds = $items
+            ->filter(fn ($it) => empty($it->batch_id) && !empty($it->medicine_id) && trim((string) ($it->batch ?? '')) !== '' && trim((string) $it->batch) !== '-')
+            ->pluck('medicine_id')
+            ->unique()
+            ->values();
+
+        if ($missingBatchMedIds->isNotEmpty()) {
+            $fallbackBatches = Batches::whereIn('medicine_id', $missingBatchMedIds)
+                ->where('pharmacy_id', $pharmacyId)
+                ->orderByDesc('id')
+                ->get(['id', 'medicine_id', 'name', 'stock']);
+
+            $batchLookup = [];
+            foreach ($fallbackBatches as $fb) {
+                $k = $fb->medicine_id . '|' . mb_strtoupper(trim((string) $fb->name));
+                if (!isset($batchLookup[$k])) {
+                    $batchLookup[$k] = $fb;
+                }
+            }
+
+            foreach ($items as $it) {
+                if (!empty($it->batch_id) || empty($it->medicine_id)) {
+                    continue;
+                }
+                $batchKey = $it->medicine_id . '|' . mb_strtoupper(trim((string) ($it->batch ?? '')));
+                if (isset($batchLookup[$batchKey])) {
+                    $it->batch_id = $batchLookup[$batchKey]->id;
+                    $it->current_stock = $batchLookup[$batchKey]->stock;
+                }
+            }
+        }
+
+        // Di cabang outlet non-gudang, stok fisik batch disimpan di medicine_transfer_items (bukan batches.stock)
+        $outletBatchStocks = collect();
+        $resolvedBatchIds = $items->pluck('batch_id')->filter()->unique()->values();
+        if (!$isWarehouse && $resolvedBatchIds->isNotEmpty() && Schema::hasTable('medicine_transfer_items')) {
+            $transferStockQuery = DB::table('medicine_transfer_items')
+                ->whereIn('batches_id', $resolvedBatchIds);
+            if (Schema::hasColumn('medicine_transfer_items', 'status')) {
+                $transferStockQuery->where('status', 1);
+            }
+            if (Schema::hasColumn('medicine_transfer_items', 'source_type')) {
+                $transferStockQuery->where(function ($q) {
+                    $q->whereNull('source_type')->orWhere('source_type', '!=', 'retur_gudang');
+                });
+            }
+            $outletBatchStocks = $transferStockQuery
+                ->groupBy('batches_id')
+                ->selectRaw('batches_id, SUM(qty) as transfer_stock')
+                ->pluck('transfer_stock', 'batches_id');
+        }
+
         $policies = ReturnPolicy::where('creditor_code', $receivingDetail->creditor_code)->get();
 
-        // Cari obat yang sudah pernah diretur pada faktur ini (kunci 1 faktur 1 obat hanya 1x retur)
-        $existingReturns = DB::table('purchase_return_items')
-            ->join('purchase_returns', 'purchase_return_items.purchase_return_id', '=', 'purchase_returns.id')
-            ->where(function ($q) use ($receivingDetail) {
-                $q->where('purchase_returns.invoice_number', $receivingDetail->invoice_number)
-                    ->orWhere('purchase_returns.receiving_id', $receivingDetail->id);
-            })
-            ->where('purchase_returns.status', '!=', 'dibatalkan')
-            ->get(['purchase_return_items.medicine_id', 'purchase_return_items.medicine_name', 'purchase_returns.return_no']);
+        // Cari obat yang sudah pernah diretur pada faktur penerimaan ini
+        $existingReturns = $this->findExistingReturnedItems(
+            (int) $receivingDetail->id,
+            $receivingDetail->invoice_number,
+            $receivingDetail->creditor_code,
+            $pharmacyId ?: null
+        );
 
         $returnedMedicineIds = $existingReturns->pluck('medicine_id')->filter()->all();
         $returnedMedicineNames = $existingReturns->pluck('medicine_name')->map(fn($n) => strtoupper(trim($n)))->all();
 
-        $itemsWithPolicy = $items->map(function ($it) use ($receivingDetail, $policies, $returnedMedicineIds, $returnedMedicineNames) {
+        $itemsWithPolicy = $items->map(function ($it) use ($receivingDetail, $policies, $returnedMedicineIds, $returnedMedicineNames, $outletBatchStocks) {
             $policy = $this->findReturnPolicy($receivingDetail->creditor_code, $it->factory_id, $it->factory_name, $policies);
             $evaluation = $this->evaluateReturnEligibility($policy, $it->expired_date);
 
@@ -573,8 +686,10 @@ class PurchaseReturnController extends Controller
                 $defaultQty = $qtyReceivedUnit;
             }
 
-            // Stok batch saat ini (stok fisik selalu dalam satuan eceran/stockUnit)
-            $currentStockUnit = (float) ($it->current_stock ?? 0);
+            // Stok batch saat ini (stok fisik selalu dalam satuan eceran/stockUnit; cabang outlet baca dari medicine_transfer_items)
+            $currentStockUnit = ($it->batch_id && $outletBatchStocks->has($it->batch_id))
+                ? (float) $outletBatchStocks->get($it->batch_id)
+                : (float) ($it->current_stock ?? 0);
             $currentStockPack = $content > 1 ? round($currentStockUnit / $content, 2) : $currentStockUnit;
 
             return [
@@ -742,33 +857,6 @@ class PurchaseReturnController extends Controller
         ]);
 
         $invoiceNumber = trim($validated['invoice_number']);
-
-        // Kunci jika obat sudah pernah diajukan retur pada faktur tersebut
-        $existingReturns = DB::table('purchase_return_items')
-            ->join('purchase_returns', 'purchase_return_items.purchase_return_id', '=', 'purchase_returns.id')
-            ->where(function ($q) use ($invoiceNumber, $validated) {
-                $q->where('purchase_returns.invoice_number', $invoiceNumber);
-                if (!empty($validated['receiving_id'])) {
-                    $q->orWhere('purchase_returns.receiving_id', $validated['receiving_id']);
-                }
-            })
-            ->where('purchase_returns.status', '!=', 'dibatalkan')
-            ->get(['purchase_return_items.medicine_id', 'purchase_return_items.medicine_name']);
-
-        $existingMedIds = $existingReturns->pluck('medicine_id')->filter()->all();
-        $existingMedNames = $existingReturns->pluck('medicine_name')->map(fn($n) => strtoupper(trim($n)))->all();
-
-        foreach ($validated['items'] as $it) {
-            $mId = $it['medicine_id'] ?? null;
-            $mName = strtoupper(trim($it['medicine_name']));
-            if (($mId && in_array($mId, $existingMedIds)) || in_array($mName, $existingMedNames)) {
-                return back()->withErrors([
-                    'items' => "Obat '{$it['medicine_name']}' sudah pernah di-input retur pada faktur '{$invoiceNumber}'. Dalam 1 faktur, 1 obat hanya bisa dikembalikan 1 kali."
-                ]);
-            }
-        }
-
-        // Cek apakah retur ini berasal dari penerimaan (faktur penerimaan) vs manual
         $source = $validated['source'] ?? null;
         $receivingId = $validated['receiving_id'] ?? null;
         $isFromReceiving = false;
@@ -782,6 +870,38 @@ class PurchaseReturnController extends Controller
         }
 
         $activePharmacyId = function_exists('getActivePharmacyId') ? getActivePharmacyId() : 1;
+        $receivingDetail = !empty($receivingId)
+            ? ReceivingDetails::with('receiving')->find($receivingId)
+            : null;
+        $targetPharmacyId = (int) ($receivingDetail?->receiving?->pharmacy_id ?: $activePharmacyId);
+
+        // Kunci jika obat sudah pernah diajukan retur pada faktur penerimaan yang sama
+        $existingReturns = $this->findExistingReturnedItems(
+            $receivingDetail?->id ?? ($receivingId ? (int) $receivingId : null),
+            $invoiceNumber,
+            $validated['creditor_code'] ?? null,
+            $targetPharmacyId ?: null
+        );
+
+        $existingMedIds = $existingReturns->pluck('medicine_id')->filter()->all();
+        $existingMedNames = $existingReturns->pluck('medicine_name')->map(fn($n) => strtoupper(trim($n)))->all();
+
+        foreach ($validated['items'] as $it) {
+            $mId = $it['medicine_id'] ?? null;
+            $mName = strtoupper(trim($it['medicine_name']));
+            if (($mId && in_array($mId, $existingMedIds)) || in_array($mName, $existingMedNames)) {
+                $dupMsg = "Obat '{$it['medicine_name']}' sudah pernah di-input retur pada faktur '{$invoiceNumber}'. Dalam 1 faktur, 1 obat hanya bisa dikembalikan 1 kali.";
+                if ($request->wantsJson() || $request->ajax() || $request->isJson() || $request->header('Accept') === 'application/json') {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $dupMsg,
+                        'errors' => ['items' => [$dupMsg]],
+                    ], 422);
+                }
+                return back()->withErrors(['items' => $dupMsg]);
+            }
+        }
+
         $yearMonth = date('ym');
         $returnNo = $this->generateReturnNo($yearMonth);
         $todayDate = now()->toDateString();

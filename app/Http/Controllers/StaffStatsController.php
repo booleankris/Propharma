@@ -54,18 +54,35 @@ class StaffStatsController extends Controller
 
         $query = $this->buildStaffMetricsQuery($startCarbon, $endCarbon, $pharmacyId);
 
-        $totalSalesPeriod = (float) DB::table('medicine_transactions')
+        $serviceAgg = DB::table('transaction_services')
+            ->select([
+                'medicine_transaction_id',
+                DB::raw('COALESCE(SUM(COALESCE(price, 0)), 0) as svc_price'),
+            ])
+            ->groupBy('medicine_transaction_id');
+
+        $cartAgg = DB::table('medicine_cart')
             ->where('status', 1)
+            ->select([
+                'transaction_id',
+                DB::raw('COUNT(*) as item_count'),
+            ])
+            ->groupBy('transaction_id');
+
+        $totalSalesPeriod = (float) DB::table('medicine_transactions')
+            ->leftJoinSub($serviceAgg, 'svc_agg', 'svc_agg.medicine_transaction_id', '=', 'medicine_transactions.id')
+            ->leftJoinSub($cartAgg, 'cart_agg', 'cart_agg.transaction_id', '=', 'medicine_transactions.id')
+            ->where('medicine_transactions.status', 1)
             ->where(function ($q) {
-                $q->whereNull('transaction_type')
-                    ->orWhereNotIn('transaction_type', self::RETURN_TYPES);
+                $q->whereNull('medicine_transactions.transaction_type')
+                    ->orWhereNotIn('medicine_transactions.transaction_type', self::RETURN_TYPES);
             })
-            ->whereRaw('COALESCE(created_at, updated_at) BETWEEN ? AND ?', [
+            ->whereRaw('COALESCE(medicine_transactions.created_at, medicine_transactions.updated_at) BETWEEN ? AND ?', [
                 $startCarbon->toDateTimeString(),
                 $endCarbon->toDateTimeString(),
             ])
-            ->when($pharmacyId !== null, fn ($q) => $q->where('pharmacy_id', $pharmacyId))
-            ->sum(DB::raw('GREATEST(0, COALESCE(subtotal, 0) - COALESCE(discount, 0))'));
+            ->when($pharmacyId !== null, fn ($q) => $q->where('medicine_transactions.pharmacy_id', $pharmacyId))
+            ->sum(DB::raw("CASE WHEN UPPER(TRIM(COALESCE(medicine_transactions.transaction_type, ''))) = 'JASA' AND COALESCE(cart_agg.item_count, 0) = 0 THEN 0 ELSE GREATEST(0, COALESCE(medicine_transactions.subtotal, 0) - COALESCE(svc_agg.svc_price, 0) - COALESCE(medicine_transactions.discount, 0)) END"));
 
         return DataTables::of($query)
             ->filter(function ($query) use ($request) {
@@ -106,18 +123,35 @@ class StaffStatsController extends Controller
         $startStr = $start->toDateTimeString();
         $endStr = $end->toDateTimeString();
 
-        $salesAgg = DB::table('medicine_transactions')
+        $serviceAgg = DB::table('transaction_services')
             ->select([
-                'user_id',
-                DB::raw("COALESCE(SUM(CASE WHEN status = 1 AND (transaction_type IS NULL OR transaction_type NOT IN ('RETUR JUAL', 'RETUR KREDIT')) THEN GREATEST(0, COALESCE(subtotal, 0) - COALESCE(discount, 0)) ELSE 0 END), 0) AS filtered_sales"),
-                DB::raw("COALESCE(SUM(CASE WHEN status = 1 AND (transaction_type IS NULL OR transaction_type NOT IN ('RETUR JUAL', 'RETUR KREDIT')) THEN 1 ELSE 0 END), 0) AS filtered_transactions"),
-                DB::raw("COALESCE(SUM(CASE WHEN transaction_type IN ('RETUR JUAL', 'RETUR KREDIT') AND (status = 1 OR transaction_code = 'RT') THEN 1 ELSE 0 END), 0) AS retur_count"),
-                DB::raw("COALESCE(SUM(CASE WHEN transaction_type IN ('RETUR JUAL', 'RETUR KREDIT') AND (status = 1 OR transaction_code = 'RT') THEN ABS(COALESCE(subtotal, 0)) ELSE 0 END), 0) AS retur_total"),
+                'medicine_transaction_id',
+                DB::raw('COALESCE(SUM(COALESCE(price, 0)), 0) as svc_price'),
             ])
-            ->whereNotNull('user_id')
-            ->whereRaw('COALESCE(created_at, updated_at) BETWEEN ? AND ?', [$startStr, $endStr])
-            ->when($pharmacyId !== null, fn ($q) => $q->where('pharmacy_id', $pharmacyId))
-            ->groupBy('user_id');
+            ->groupBy('medicine_transaction_id');
+
+        $cartAgg = DB::table('medicine_cart')
+            ->where('status', 1)
+            ->select([
+                'transaction_id',
+                DB::raw('COUNT(*) as item_count'),
+            ])
+            ->groupBy('transaction_id');
+
+        $salesAgg = DB::table('medicine_transactions')
+            ->leftJoinSub($serviceAgg, 'svc_agg', 'svc_agg.medicine_transaction_id', '=', 'medicine_transactions.id')
+            ->leftJoinSub($cartAgg, 'cart_agg', 'cart_agg.transaction_id', '=', 'medicine_transactions.id')
+            ->select([
+                'medicine_transactions.user_id',
+                DB::raw("COALESCE(SUM(CASE WHEN medicine_transactions.status = 1 AND (medicine_transactions.transaction_type IS NULL OR medicine_transactions.transaction_type NOT IN ('RETUR JUAL', 'RETUR KREDIT')) AND NOT (UPPER(TRIM(COALESCE(medicine_transactions.transaction_type, ''))) = 'JASA' AND COALESCE(cart_agg.item_count, 0) = 0) THEN GREATEST(0, COALESCE(medicine_transactions.subtotal, 0) - COALESCE(svc_agg.svc_price, 0) - COALESCE(medicine_transactions.discount, 0)) ELSE 0 END), 0) AS filtered_sales"),
+                DB::raw("COALESCE(SUM(CASE WHEN medicine_transactions.status = 1 AND (medicine_transactions.transaction_type IS NULL OR medicine_transactions.transaction_type NOT IN ('RETUR JUAL', 'RETUR KREDIT')) AND NOT (UPPER(TRIM(COALESCE(medicine_transactions.transaction_type, ''))) = 'JASA' AND COALESCE(cart_agg.item_count, 0) = 0) THEN 1 ELSE 0 END), 0) AS filtered_transactions"),
+                DB::raw("COALESCE(SUM(CASE WHEN medicine_transactions.transaction_type IN ('RETUR JUAL', 'RETUR KREDIT') AND (medicine_transactions.status = 1 OR medicine_transactions.transaction_code = 'RT') THEN 1 ELSE 0 END), 0) AS retur_count"),
+                DB::raw("COALESCE(SUM(CASE WHEN medicine_transactions.transaction_type IN ('RETUR JUAL', 'RETUR KREDIT') AND (medicine_transactions.status = 1 OR medicine_transactions.transaction_code = 'RT') THEN ABS(COALESCE(medicine_transactions.subtotal, 0)) ELSE 0 END), 0) AS retur_total"),
+            ])
+            ->whereNotNull('medicine_transactions.user_id')
+            ->whereRaw('COALESCE(medicine_transactions.created_at, medicine_transactions.updated_at) BETWEEN ? AND ?', [$startStr, $endStr])
+            ->when($pharmacyId !== null, fn ($q) => $q->where('medicine_transactions.pharmacy_id', $pharmacyId))
+            ->groupBy('medicine_transactions.user_id');
 
         $shiftAgg = DB::table('shift_logs')
             ->select([
@@ -128,12 +162,16 @@ class StaffStatsController extends Controller
             ->whereRaw('COALESCE(clock_out, created_at) BETWEEN ? AND ?', [$startStr, $endStr])
             ->groupBy('user_id');
 
+        $roleConcatExpr = DB::connection()->getDriverName() === 'sqlite'
+            ? 'GROUP_CONCAT(DISTINCT roles.name) AS role_name'
+            : "GROUP_CONCAT(DISTINCT roles.name ORDER BY roles.name SEPARATOR ', ') AS role_name";
+
         $rolesAgg = DB::table('model_has_roles')
             ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
             ->where('model_has_roles.model_type', User::class)
             ->select([
                 'model_has_roles.model_id AS user_id',
-                DB::raw("GROUP_CONCAT(DISTINCT roles.name ORDER BY roles.name SEPARATOR ', ') AS role_name"),
+                DB::raw($roleConcatExpr),
             ])
             ->groupBy('model_has_roles.model_id');
 
@@ -351,22 +389,39 @@ class StaffStatsController extends Controller
                 break;
         }
 
-        $prev = DB::table('medicine_transactions')
+        $serviceAgg = DB::table('transaction_services')
             ->select([
-                DB::raw('COALESCE(SUM(GREATEST(0, COALESCE(subtotal, 0) - COALESCE(discount, 0))), 0) AS prev_sales'),
-                DB::raw('COUNT(*) AS prev_txns'),
+                'medicine_transaction_id',
+                DB::raw('COALESCE(SUM(COALESCE(price, 0)), 0) as svc_price'),
             ])
-            ->whereNotNull('user_id')
+            ->groupBy('medicine_transaction_id');
+
+        $cartAgg = DB::table('medicine_cart')
             ->where('status', 1)
+            ->select([
+                'transaction_id',
+                DB::raw('COUNT(*) as item_count'),
+            ])
+            ->groupBy('transaction_id');
+
+        $prev = DB::table('medicine_transactions')
+            ->leftJoinSub($serviceAgg, 'svc_agg', 'svc_agg.medicine_transaction_id', '=', 'medicine_transactions.id')
+            ->leftJoinSub($cartAgg, 'cart_agg', 'cart_agg.transaction_id', '=', 'medicine_transactions.id')
+            ->select([
+                DB::raw("COALESCE(SUM(CASE WHEN UPPER(TRIM(COALESCE(medicine_transactions.transaction_type, ''))) = 'JASA' AND COALESCE(cart_agg.item_count, 0) = 0 THEN 0 ELSE GREATEST(0, COALESCE(medicine_transactions.subtotal, 0) - COALESCE(svc_agg.svc_price, 0) - COALESCE(medicine_transactions.discount, 0)) END), 0) AS prev_sales"),
+                DB::raw("COALESCE(SUM(CASE WHEN UPPER(TRIM(COALESCE(medicine_transactions.transaction_type, ''))) = 'JASA' AND COALESCE(cart_agg.item_count, 0) = 0 THEN 0 ELSE 1 END), 0) AS prev_txns"),
+            ])
+            ->whereNotNull('medicine_transactions.user_id')
+            ->where('medicine_transactions.status', 1)
             ->where(function ($q) {
-                $q->whereNull('transaction_type')
-                    ->orWhereNotIn('transaction_type', self::RETURN_TYPES);
+                $q->whereNull('medicine_transactions.transaction_type')
+                    ->orWhereNotIn('medicine_transactions.transaction_type', self::RETURN_TYPES);
             })
-            ->whereRaw('COALESCE(created_at, updated_at) BETWEEN ? AND ?', [
+            ->whereRaw('COALESCE(medicine_transactions.created_at, medicine_transactions.updated_at) BETWEEN ? AND ?', [
                 $prevStart->toDateTimeString(),
                 $prevEnd->toDateTimeString(),
             ])
-            ->when($pharmacyId !== null, fn ($q) => $q->where('pharmacy_id', $pharmacyId))
+            ->when($pharmacyId !== null, fn ($q) => $q->where('medicine_transactions.pharmacy_id', $pharmacyId))
             ->first();
 
         $prevSales = (float) ($prev->prev_sales ?? 0);

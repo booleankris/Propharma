@@ -157,11 +157,11 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         foreach ($transactions as $trx) {
             $isReturn = in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
                 || str_starts_with(strtoupper(trim((string) $trx->transaction_code)), 'RT');
-            if ($isReturn) {
+            if ($isReturn || LiphTransactionScope::isServiceTransactionWithoutItems($trx)) {
                 continue;
             }
 
-            $items = $trx->transactions ?? collect();
+            $items = collect($trx->transactions ?? []);
             if ($items->isEmpty()) {
                 if (empty($this->factoryId)) {
                     $fallbackTotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
@@ -269,7 +269,8 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         if (empty($this->factoryId)) {
             $potonganTransaksi = (int) $transactions->reject(function ($trx) {
                 return in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
-                    || str_starts_with(strtoupper(trim((string) $trx->transaction_code)), 'RT');
+                    || str_starts_with(strtoupper(trim((string) $trx->transaction_code)), 'RT')
+                    || LiphTransactionScope::isServiceTransactionWithoutItems($trx);
             })->sum(fn ($t) => is_numeric($t->discount) ? (int) round((float) $t->discount) : 0);
 
             if ($potonganTransaksi > 0) {
@@ -298,11 +299,11 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         foreach ($transactions as $trx) {
             $isReturn = in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
                 || str_starts_with(strtoupper(trim((string) $trx->transaction_code)), 'RT');
-            if ($isReturn) {
+            if ($isReturn || LiphTransactionScope::isServiceTransactionWithoutItems($trx)) {
                 continue;
             }
 
-            $items = $trx->transactions ?? collect();
+            $items = collect($trx->transactions ?? []);
             if ($items->isEmpty()) {
                 if (empty($this->factoryId)) {
                     $fallbackTotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
@@ -417,7 +418,8 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         if (empty($this->factoryId)) {
             $potonganTransaksi = (int) $transactions->reject(function ($trx) {
                 return in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
-                    || str_starts_with(strtoupper(trim((string) $trx->transaction_code)), 'RT');
+                    || str_starts_with(strtoupper(trim((string) $trx->transaction_code)), 'RT')
+                    || LiphTransactionScope::isServiceTransactionWithoutItems($trx);
             })->sum(fn ($t) => is_numeric($t->discount) ? (int) round((float) $t->discount) : 0);
 
             if ($potonganTransaksi > 0) {

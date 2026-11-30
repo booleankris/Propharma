@@ -28,7 +28,7 @@ class KeuanganReportService
                 'piutang' => 0.0, 'pendapatan_lain' => 0.0, 'bank' => 0.0, 'cashbond_masuk' => 0.0,
                 'total_pemasukan' => 0.0, 'hutang_dagang' => 0.0, 'retur_pembelian' => 0.0,
                 'pembelian_cash' => 0.0, 'biaya_pajak' => 0.0, 'biaya_operasional' => 0.0,
-                'total_biaya' => 0.0, 'cashbond_keluar' => 0.0, 'setoran' => [], 'total_pengeluaran' => 0.0,
+                'total_biaya' => 0.0, 'cashbond_keluar' => 0.0, 'jasa' => 0.0, 'setoran' => [], 'total_pengeluaran' => 0.0,
                 'sisa' => 0.0, 'saldo_sd' => 0.0,
             ];
         }
@@ -40,14 +40,21 @@ class KeuanganReportService
             $days[$key]['sore'] = (float) ($saleDay['evening']['cash'] ?? 0);
         }
 
-        $payments = FinancePayment::with(['expenseAccount:id,name,category', 'transferAccount:id,name'])
+        $payments = FinancePayment::with(['expenseAccount:id,name,category', 'transferAccount:id,name', 'transaction:id,payment_method'])
             ->where(function ($q) use ($pharmacyIds) {
                 $q->whereIn('pharmacy_id', $pharmacyIds)->orWhereNull('pharmacy_id');
             })
-            ->whereBetween('payment_date', [$calculationStart, $endDate])
+            ->whereDate('payment_date', '>=', $calculationStart)
+            ->whereDate('payment_date', '<=', $endDate)
             ->where(function ($q) use ($drawerAccountId) {
                 $q->whereIn('payment_type', ['SALDO AWAL', 'BIAYA'])
                     ->orWhereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'KREDIT', 'CASH', 'KONSINYASI'])
+                    ->orWhere(function ($sub) use ($drawerAccountId) {
+                        $sub->where('payment_type', 'JASA');
+                        if ($drawerAccountId) {
+                            $sub->where('account_id', $drawerAccountId);
+                        }
+                    })
                     ->orWhere(function ($sub) use ($drawerAccountId) {
                         $sub->where('payment_type', 'SETOR')
                             ->where('account_id', $drawerAccountId ?? 0);
@@ -75,6 +82,14 @@ class KeuanganReportService
                     if (str_contains($category . ' ' . $name, 'pajak')) $days[$date]['biaya_pajak'] += $amount;
                     else $days[$date]['biaya_operasional'] += $amount;
                     break;
+                case 'JASA':
+                    // Pemasukan pagi/sore sudah mengecualikan jasa (bersih obat saja).
+                    // Karena itu pengeluaran jasa dari laci hanya mengurangi kas harian bila pembayarannya non-tunai.
+                    $trxMethod = strtoupper(trim((string) ($payment->transaction?->payment_method ?? '')));
+                    if (!in_array($trxMethod, ['CASH', 'TUNAI'], true)) {
+                        $days[$date]['jasa'] += $amount;
+                    }
+                    break;
                 case 'SETOR':
                     $label = (string) ($payment->transferAccount?->name ?? 'Rekening');
                     $days[$date]['setoran'][$label] = ($days[$date]['setoran'][$label] ?? 0) + $amount;
@@ -101,7 +116,7 @@ class KeuanganReportService
             $day['jumlah'] = $day['pagi'] + $day['sore'];
             $day['total_pemasukan'] = $day['jumlah'] + $day['piutang'] + $day['pendapatan_lain'] + $day['bank'] + $day['cashbond_masuk'];
             $day['total_biaya'] = $day['hutang_dagang'] + $day['retur_pembelian'] + $day['pembelian_cash'] + $day['biaya_pajak'] + $day['biaya_operasional'];
-            $day['total_pengeluaran'] = $day['total_biaya'] + $day['cashbond_keluar'] + array_sum($day['setoran']);
+            $day['total_pengeluaran'] = $day['total_biaya'] + $day['cashbond_keluar'] + $day['jasa'] + array_sum($day['setoran']);
             $day['sisa'] = $balance + $day['total_pemasukan'];
             $day['saldo_sd'] = $day['sisa'] - $day['total_pengeluaran'];
             $balance = $day['saldo_sd'];

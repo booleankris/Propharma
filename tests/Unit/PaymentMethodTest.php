@@ -39,4 +39,21 @@ class PaymentMethodTest extends TestCase
         $this->assertSame('TOTAL BELUM BAYAR', $rows[2][1]);
         $this->assertSame(0, $rows[2][9]);
     }
+
+    public function test_receipt_label_formats_compact_payment_methods(): void
+    {
+        $this->assertSame('CASH', PaymentMethod::receiptLabel('CASH', 'Mandiri'));
+        $this->assertSame('CASH', PaymentMethod::receiptLabel(null, null));
+        $this->assertSame('KREDIT', PaymentMethod::receiptLabel(null, null, 'KREDIT'));
+        $this->assertSame('KREDIT', PaymentMethod::receiptLabel('KREDIT', 'BCA'));
+        $this->assertSame('BELUM BAYAR', PaymentMethod::receiptLabel('belum bayar', 'BRI'));
+        $this->assertSame('QRIS BCA', PaymentMethod::receiptLabel('QRIS', 'BCA'));
+        $this->assertSame('DEBIT BNI', PaymentMethod::receiptLabel('debit', 'Bank BNI'));
+        $this->assertSame('EDC BRI', PaymentMethod::receiptLabel('EDC', 'EDC BRI'));
+        $this->assertSame('TRANSFER MANDIRI', PaymentMethod::receiptLabel('TRANSFER', 'Transfer Bank Mandiri'));
+        $this->assertSame('TRANSFER BCA', PaymentMethod::receiptLabel('TRANSFER', 'Rekening BCA'));
+        $this->assertSame('TRANSFER', PaymentMethod::receiptLabel('TRANSFER', null));
+        $this->assertSame('TRANSFER', PaymentMethod::receiptLabel('TRANSFER', '123'));
+        $this->assertSame('MANDIRI', PaymentMethod::receiptLabel(null, 'Bank Mandiri'));
+    }
 }

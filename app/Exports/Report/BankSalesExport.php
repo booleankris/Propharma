@@ -63,20 +63,25 @@ class BankSalesExport implements WithMultipleSheets
 
     public static function calculateTransactionAmount(object $trx): float
     {
-        // Nilai jasa (transaksi tipe JASA) ikut dihitung sebagai bagian transaksi.
-        // Untuk transaksi lain nilainya 0 sehingga rumus lama tidak berubah.
-        $serviceAmount = (float) ($trx->service->price ?? 0);
+        // Jasa (transaksi tipe JASA) diperlakukan sama seperti ongkir:
+        // tidak masuk omzet/akumulasi penjualan obat, hanya tampil sebagai catatan.
+        $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
+        $isServiceTrx = $rawType === 'JASA';
 
         $items = $trx->transactions ?? collect();
-        $originalMap = LiphExport::TYPE_MAP[$trx->transaction_type] ?? null;
+        $effectiveTrxType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
+        $originalMap = LiphExport::TYPE_MAP[$effectiveTrxType] ?? (LiphExport::TYPE_MAP[$trx->transaction_type] ?? null);
         $originalLabel = $originalMap[1] ?? '';
         $isReturnTrx = in_array($originalLabel, ['Retur Tunai', 'Retur Kredit'], true)
-            || in_array(strtoupper(trim((string) ($trx->transaction_type ?? ''))), ['RETUR JUAL', 'RETUR KREDIT'], true)
+            || in_array($rawType, ['RETUR JUAL', 'RETUR KREDIT'], true)
             || str_starts_with(strtoupper(trim((string) ($trx->transaction_code ?? ''))), 'RT');
 
         $trxDiscount = (!$isReturnTrx && is_numeric($trx->discount ?? null)) ? (int) round((float) $trx->discount) : 0;
 
         if ($items->isEmpty() || $isReturnTrx) {
+            if ($isServiceTrx && !$isReturnTrx) {
+                return 0.0;
+            }
             $subtotal = is_numeric($trx->subtotal ?? null) ? (int) round((float) $trx->subtotal) : 0;
             if ($isReturnTrx && $subtotal === 0 && $items->isNotEmpty()) {
                 $subtotal = (int) $items->sum(function ($item) {
@@ -87,8 +92,6 @@ class BankSalesExport implements WithMultipleSheets
                 });
             }
             $signedSubtotal = $isReturnTrx ? -abs($subtotal) : $subtotal;
-            // Catatan: untuk transaksi tanpa item, kolom `subtotal` di database
-            // sudah mencakup nilai jasa, jadi jasa tidak ditambahkan lagi di sini.
             return (float) ($signedSubtotal - $trxDiscount);
         }
 
@@ -100,7 +103,7 @@ class BankSalesExport implements WithMultipleSheets
             $final = (int) round((float) ($item->final_price ?? ($item->total_price ?? ($qty * $price - $itemDisc))));
             $effectiveType = !empty($item->cart_type)
                 ? (LiphExport::CART_TYPE_ABBR[$item->cart_type] ?? $item->cart_type)
-                : $trx->transaction_type;
+                : $effectiveTrxType;
             $effectiveMap = LiphExport::TYPE_MAP[$effectiveType] ?? $originalMap;
             $isReturn = in_array($effectiveMap[1] ?? $originalLabel, ['Retur Tunai', 'Retur Kredit'], true);
 
@@ -109,7 +112,7 @@ class BankSalesExport implements WithMultipleSheets
         }
 
         $roundedGross = (int) $trxGross;
-        return (float) ($roundedGross - $trxDiscount + $serviceAmount);
+        return (float) ($roundedGross - $trxDiscount);
     }
 
     public function sheets(): array
@@ -125,6 +128,7 @@ class BankSalesExport implements WithMultipleSheets
             'updated_at',
             'transaction_code',
             'transaction_type',
+            'service_invoice_type',
             'payment_method',
             'transfer_bank_name',
             'has_doctor_shipping_fee',
@@ -184,7 +188,8 @@ class BankSalesExport implements WithMultipleSheets
 
         foreach ($allTransactions as $trx) {
             $cat = self::resolveCategory($trx) ?: 'Transfer Lainnya';
-            $typeGroup = LiphExport::TYPE_MAP[$trx->transaction_type][0] ?? 'tunai';
+            $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
+            $typeGroup = LiphExport::TYPE_MAP[$effectiveType][0] ?? 'tunai';
             $paymentClass = $typeGroup === 'kredit' ? 'KREDIT' : 'CASH';
             // Kredit transactions are excluded from the payment recap and detail sheets.
             if ($paymentClass !== 'KREDIT') {
@@ -270,7 +275,7 @@ class BankSalesExport implements WithMultipleSheets
     private static function summarizeTransactions($transactions): array
     {
         $summary = [
-            'struk_count' => $transactions->count(),
+            'struk_count' => 0,
             'qty_sum' => 0,
             'gross_sum' => 0,
             'discount_sum' => 0,
@@ -280,14 +285,16 @@ class BankSalesExport implements WithMultipleSheets
         ];
 
         foreach ($transactions as $trx) {
-            $items = $trx->transactions;
-            // Nilai jasa (transaksi tipe JASA) ikut menambah total pembayaran.
+            $items = collect($trx->transactions ?? []);
+            // Nilai jasa dicatat sebagai note terpisah (tidak diakumulasikan ke omzet penjualan).
             $serviceAmount = (float) ($trx->service->price ?? 0);
-            $isServiceTrx = strtoupper(trim((string) ($trx->transaction_type ?? ''))) === 'JASA';
-            $originalMap = LiphExport::TYPE_MAP[$trx->transaction_type] ?? null;
+            $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
+            $isServiceTrx = $rawType === 'JASA';
+            $effectiveTrxType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
+            $originalMap = LiphExport::TYPE_MAP[$effectiveTrxType] ?? (LiphExport::TYPE_MAP[$trx->transaction_type] ?? null);
             $originalLabel = $originalMap[1] ?? '';
             $isReturnTrx = in_array($originalLabel, ['Retur Tunai', 'Retur Kredit'], true)
-                || in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
+                || in_array($rawType, ['RETUR JUAL', 'RETUR KREDIT'], true)
                 || str_starts_with(strtoupper(trim((string) ($trx->transaction_code ?? ''))), 'RT');
 
             if (!$isReturnTrx) {
@@ -297,6 +304,13 @@ class BankSalesExport implements WithMultipleSheets
                     $summary['jasa_note_sum'] += (int) round((float) $trx->subtotal);
                 }
             }
+
+            // Transaksi JASA murni tanpa item obat hanya mengisi catatan jasa; tidak dihitung sebagai struk/omzet obat.
+            if ($isServiceTrx && $items->isEmpty() && !$isReturnTrx) {
+                continue;
+            }
+
+            $summary['struk_count'] += 1;
 
             $trxDiscount = (!$isReturnTrx && is_numeric($trx->discount)) ? (int) round((float) $trx->discount) : 0;
             $summary['discount_sum'] += $trxDiscount;
@@ -312,11 +326,9 @@ class BankSalesExport implements WithMultipleSheets
                     });
                 }
                 $signedSubtotal = $isReturnTrx ? -abs($subtotal) : $subtotal;
-                // `subtotal` transaksi tanpa item sudah mencakup nilai jasa.
                 $summary['gross_sum'] += $signedSubtotal;
                 $summary['net_sum'] += $signedSubtotal - $trxDiscount;
-                // Jasa bukan qty obat: transaksi jasa tanpa obat tidak menambah qty.
-                $summary['qty_sum'] += ($isReturnTrx ? -max(1, (float) $items->sum('quantity')) : ($serviceAmount > 0 ? 0 : 1));
+                $summary['qty_sum'] += ($isReturnTrx ? -max(1, (float) $items->sum('quantity')) : 1);
                 continue;
             }
 
@@ -328,7 +340,7 @@ class BankSalesExport implements WithMultipleSheets
                 $final = (int) round((float) ($item->final_price ?? ($item->total_price ?? ($qty * $price - $itemDisc))));
                 $effectiveType = $item->cart_type
                     ? (LiphExport::CART_TYPE_ABBR[$item->cart_type] ?? $item->cart_type)
-                    : $trx->transaction_type;
+                    : $effectiveTrxType;
                 $effectiveMap = LiphExport::TYPE_MAP[$effectiveType] ?? $originalMap;
                 $isReturn = in_array($effectiveMap[1] ?? $originalLabel, ['Retur Tunai', 'Retur Kredit'], true);
 
@@ -340,8 +352,8 @@ class BankSalesExport implements WithMultipleSheets
             }
 
             $roundedGross = (int) $trxGross;
-            $summary['gross_sum'] += (int) round($roundedGross + $serviceAmount);
-            $summary['net_sum'] += (int) round($roundedGross - $trxDiscount + $serviceAmount);
+            $summary['gross_sum'] += $roundedGross;
+            $summary['net_sum'] += $roundedGross - $trxDiscount;
         }
 
         return $summary;

@@ -1125,7 +1125,10 @@
                                 <div onclick="selectInvoiceRowByIndex(${idx})"
                                      class="p-3 hover:bg-blue-50 cursor-pointer flex items-center justify-between transition-colors">
                                     <div>
-                                        <div class="font-bold text-slate-800 text-xs">${escapeHtml(r.invoice_number)}</div>
+                                        <div class="font-bold text-slate-800 text-xs flex items-center gap-2 flex-wrap">
+                                            <span>${escapeHtml(r.invoice_number)}</span>
+                                            ${r.receiving_code ? `<span class="text-[10px] font-mono font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">${escapeHtml(r.receiving_code)}</span>` : ''}
+                                        </div>
                                         <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(r.creditor_name || r.creditor_code)} • Tgl: ${r.invoice_date ? formatDateDisplay(r.invoice_date) : '-'}</div>
                                     </div>
                                     <span class="text-[10px] font-bold text-blue-700 bg-blue-100 hover:bg-blue-200 px-2.5 py-1 rounded-xl transition-all">
@@ -1147,7 +1150,9 @@
             if (!r) return;
             selectedReceivingId = r.id;
             document.getElementById('invoiceResultsList').classList.add('hidden');
-            document.getElementById('invoiceSearchInput').value = r.invoice_number;
+            document.getElementById('invoiceSearchInput').value = r.receiving_code
+                ? `${r.invoice_number} (${r.receiving_code})`
+                : r.invoice_number;
             document.getElementById('form_invoice_number').value = r.invoice_number;
             if (r.invoice_date) document.getElementById('form_invoice_date').value = r.invoice_date.split('T')[0];
             if (r.creditor_code) document.getElementById('form_creditor_code').value = r.creditor_code;
@@ -1543,16 +1548,20 @@
                 },
                 body: JSON.stringify(payload)
             })
-            .then(res => res.json())
-            .then(data => {
+            .then(async res => {
+                const data = await res.json().catch(() => ({}));
+                return { ok: res.ok, data };
+            })
+            .then(({ ok, data }) => {
                 btn.disabled = false;
                 btn.innerText = 'Simpan & Konfirmasi Retur';
-                if (data.success !== false) {
+                if (ok && data.success !== false) {
                     iziToast.success({ title: 'Berhasil', message: 'Data retur pembelian berhasil disimpan dan langsung dikonfirmasi.' });
                     closeCreateReturnModal();
                     setTimeout(() => window.location.reload(), 600);
                 } else {
-                    iziToast.error({ title: 'Gagal', message: data.message || 'Gagal menyimpan retur.' });
+                    const validationMsg = data?.errors ? Object.values(data.errors).flat()[0] : null;
+                    iziToast.error({ title: 'Gagal', message: validationMsg || data?.message || 'Gagal menyimpan retur.' });
                 }
             })
             .catch(err => {

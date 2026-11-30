@@ -129,17 +129,7 @@ class LiphExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
     private function resolveParentTransactionType($trx): string
     {
-        $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
-        if ($rawType !== 'JASA') {
-            return $rawType;
-        }
-
-        $invoiceType = strtoupper(trim((string) ($trx->service_invoice_type ?? '')));
-        return match ($invoiceType) {
-            'RESEP TUNAI', 'UM' => 'RESEP TUNAI',
-            'HV/OTC', 'HV', 'OTC' => 'HV/OTC',
-            default => 'UPDS',
-        };
+        return LiphTransactionScope::resolveEffectiveTransactionType($trx);
     }
 
     private function buildReportData(): array

@@ -2572,16 +2572,32 @@ class FinanceController extends Controller
 
         $periodTransactions = MedicineTransactions::query()
             ->where('pharmacy_id', $pharmacyId)
+            ->with([
+                'transactions' => fn($q) => $q->where('status', 1),
+                'service:id,medicine_transaction_id,price',
+            ])
             ->tap(fn($query) => LiphTransactionScope::applySalesStatus($query))
             ->tap(fn($query) => LiphTransactionScope::applyPeriod($query, \Carbon\Carbon::parse($startDate), \Carbon\Carbon::parse($endDate)))
-            ->get(['transaction_type', 'payment_method', 'subtotal', 'discount']);
+            ->get(['id', 'transaction_type', 'service_invoice_type', 'payment_method', 'subtotal', 'discount']);
         $periodCashSales = 0.0;
         $periodEdcTransferSales = 0.0;
         $periodCreditSales = 0.0;
         foreach ($periodTransactions as $transaction) {
-            $type = strtoupper(trim((string) $transaction->transaction_type));
+            if (LiphTransactionScope::isServiceTransactionWithoutItems($transaction)) {
+                continue;
+            }
+            $type = LiphTransactionScope::resolveEffectiveTransactionType($transaction);
             $method = strtoupper(trim((string) $transaction->payment_method));
-            $amount = max(0, (float) $transaction->subtotal - (float) $transaction->discount);
+            $isService = strtoupper(trim((string) $transaction->transaction_type)) === 'JASA';
+            $serviceFee = $isService ? max(0, (float) ($transaction->service?->price ?? 0)) : 0.0;
+            $itemsNet = $isService
+                ? (float) $transaction->transactions
+                    ->where('status', 1)
+                    ->sum(fn($i) => (float) ($i->final_price ?? $i->total_price ?? (((float) ($i->item_price ?? 0) * (float) ($i->quantity ?? 0)) - (float) ($i->discount ?? 0))))
+                : null;
+            $amount = $isService
+                ? max(0, ($itemsNet !== null ? $itemsNet : max(0, (float) $transaction->subtotal - $serviceFee)) - (float) $transaction->discount)
+                : max(0, (float) $transaction->subtotal - (float) $transaction->discount);
             if (in_array($type, ['RETUR JUAL', 'RETUR KREDIT'], true)) {
                 if ($type === 'RETUR KREDIT')
                     $periodCreditSales -= abs($amount);
@@ -3050,6 +3066,9 @@ class FinanceController extends Controller
         } elseif ($p->payment_type === 'ONGKIR') {
             $direction = 'OUT';
             $tipeLabel = 'Ongkir';
+        } elseif ($p->payment_type === 'JASA') {
+            $direction = 'OUT';
+            $tipeLabel = 'Jasa';
         } else {
             $direction = $isMasuk ? 'IN' : 'OUT';
             $tipeLabel = $isMasuk ? 'Masuk (Debit)' : 'Keluar (Kredit)';
@@ -3135,6 +3154,12 @@ class FinanceController extends Controller
             $noDokumen = $doc ?: ('ONG-' . str_pad($p->id, 5, '0', STR_PAD_LEFT));
             if (!$deskripsi)
                 $deskripsi = 'Pengeluaran talangan ongkir dari Kas Apotek';
+        } elseif ($p->payment_type === 'JASA') {
+            $pihakTerkait = $p->transaction->patients->name ?? ($p->transaction->debtors->name ?? 'Pelanggan Umum');
+            $doc = $p->transaction->transaction_code ?? $p->reference_number;
+            $noDokumen = $doc ?: ('JSA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT));
+            if (!$deskripsi)
+                $deskripsi = 'Pengeluaran pembayaran jasa dari Kas Apotek';
         } elseif ($isSaldoAwal) {
             $pihakTerkait = $p->account->name ?? 'Kas / Bank';
             $noDokumen = 'SA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT);
@@ -3224,7 +3249,7 @@ class FinanceController extends Controller
                 })
                 ->orWhere(function ($sub) use ($targetPharmacyIds) {
                     $sub
-                        ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR'])
+                        ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
                         ->whereIn('pharmacy_id', $targetPharmacyIds);
                 })
                 ->orWhere('payment_type', 'SALDO AWAL')
@@ -3285,11 +3310,11 @@ class FinanceController extends Controller
             }
         }
 
-        // 2. Outflows: KREDIT, CASH, KONSINYASI, BIAYA, RETUR PENJUALAN, ONGKIR
+        // 2. Outflows: KREDIT, CASH, KONSINYASI, BIAYA, RETUR PENJUALAN, ONGKIR, JASA
         $regularOutflowsQuery = FinancePayment::query()
             ->select('account_id', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('account_id', $accountIds)
-            ->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR'])
+            ->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($regularOutflowsQuery, $targetPharmacyIds);
         $regularOutflows = $regularOutflowsQuery->groupBy('account_id')->get();
@@ -3454,7 +3479,7 @@ class FinanceController extends Controller
             });
         } elseif ($filterDirection === 'OUT') {
             $query->where(function ($q) use ($filterAccountId) {
-                $q->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR']);
+                $q->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA']);
                 if ($filterAccountId) {
                     $q->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
@@ -4202,7 +4227,11 @@ class FinanceController extends Controller
             ->whereIn('pharmacy_id', $targetPharmacyIds)
             ->sum('amount');
 
-        $kasKeluar = $kasKeluarHutangCash + $kasKeluarBiaya + $kasKeluarReturJual + $kasKeluarOngkir;
+        $kasKeluarJasa = (float) FinancePayment::where('payment_type', 'JASA')
+            ->whereIn('pharmacy_id', $targetPharmacyIds)
+            ->sum('amount');
+
+        $kasKeluar = $kasKeluarHutangCash + $kasKeluarBiaya + $kasKeluarReturJual + $kasKeluarOngkir + $kasKeluarJasa;
 
         $netCashflow = $kasMasuk - $kasKeluar;
 

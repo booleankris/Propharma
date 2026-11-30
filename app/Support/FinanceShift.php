@@ -41,6 +41,10 @@ class FinanceShift
 
     public static function sqlOperationalDate(string $column): string
     {
-        return "CASE WHEN TIME({$column}) < '".self::MORNING_START."' THEN DATE(DATE_SUB({$column}, INTERVAL 1 DAY)) ELSE DATE({$column}) END";
+        $prevDayExpr = \Illuminate\Support\Facades\DB::connection()->getDriverName() === 'sqlite'
+            ? "DATE({$column}, '-1 day')"
+            : "DATE(DATE_SUB({$column}, INTERVAL 1 DAY))";
+
+        return "CASE WHEN TIME({$column}) < '".self::MORNING_START."' THEN {$prevDayExpr} ELSE DATE({$column}) END";
     }
 }

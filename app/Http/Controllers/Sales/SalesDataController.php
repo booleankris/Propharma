@@ -677,7 +677,48 @@ class SalesDataController extends Controller
                     $existingPayment->delete();
                 }
 
+                // Pastikan mutasi keluar pembayaran JASA dari Kas Apotek tetap sinkron jika berubah status lunas <-> belum bayar
+                if (strtoupper((string) $transaction->transaction_type) === 'JASA') {
+                    $serviceRow = \App\Models\TransactionService::where('medicine_transaction_id', $transaction->id)->first();
+                    $servicePrice = $serviceRow ? round((float) ($serviceRow->price ?? 0), 2) : 0.0;
+                    $existingJasaOutflow = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                        ->where('payment_type', 'JASA')
+                        ->lockForUpdate()
+                        ->first();
+
+                    if (in_array($newPaymentMethod, ['BELUM BAYAR', 'KREDIT'], true) && $existingJasaOutflow) {
+                        if ($existingJasaOutflow->account_id) {
+                            $jasaAcc = FinanceAccount::where('id', $existingJasaOutflow->account_id)->lockForUpdate()->first();
+                            if ($jasaAcc) {
+                                $jasaAcc->increment('balance', $existingJasaOutflow->amount);
+                            }
+                        }
+                        $existingJasaOutflow->delete();
+                    } elseif ($newTargetAccount && $servicePrice > 0 && !$existingJasaOutflow) {
+                        $drawerAcc = FinanceAccount::resolveBranchCashAccount($pharmacyId, true);
+                        if ($drawerAcc) {
+                            $jasaLabel = $newPaymentMethod === 'CASH'
+                                ? 'CASH'
+                                : trim($newPaymentMethod . ' melalui ' . FinanceAccount::extractShortBankName($newBankName));
+                            FinancePayment::create([
+                                'pharmacy_id' => $pharmacyId,
+                                'medicine_transaction_id' => $transaction->id,
+                                'account_id' => $drawerAcc->id,
+                                'payment_type' => 'JASA',
+                                'payment_date' => FinanceShift::operationalDate(Carbon::parse($transaction->created_at ?? $transaction->updated_at))
+                                    ?? Carbon::parse($transaction->created_at ?? $transaction->updated_at)->toDateString(),
+                                'amount' => $servicePrice,
+                                'reference_number' => $transaction->transaction_code,
+                                'notes' => "Pengeluaran pembayaran jasa ({$serviceRow->service_name}) dari Kas Apotek ({$jasaLabel})",
+                                'created_by' => $currentUser->id,
+                            ]);
+                            $drawerAcc->decrement('balance', $servicePrice);
+                        }
+                    }
+                }
+
                 Cache::forget('finance_stats_summary_branch_' . $pharmacyId . '_' . $pharmacyId);
+                Cache::forget('finance_stats_summary_branch_v3_' . $pharmacyId . '_' . $pharmacyId);
             }
 
             // 4. Update data transaksi

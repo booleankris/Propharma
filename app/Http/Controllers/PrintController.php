@@ -5,65 +5,25 @@ namespace App\Http\Controllers;
 use App\Models\MedicineCart;
 use App\Models\MedicineTransactions;
 use App\Models\Patients;
+use App\Support\PaymentMethod;
 use Illuminate\Http\Request;
 
 class PrintController extends Controller
 {
     public function receipt($id)
     {
-        $items = MedicineCart::with(['medicine', 'transactions'])
-            ->whereHas('transactions', fn($q) => $q->where('id', $id))
-            ->get();
-
-        // Yang pecah jadi satu-satu itulahh
-        $transactionCart = $items->groupBy(fn($recipe) => $recipe->recipe_number ?? 'single');
-
-        $transaction = MedicineTransactions::with(['patients', 'doctors'])->findOrFail($id);
-
-        // Jasa (khusus transaksi tipe JASA): tampil di struk & menambah total.
-        $service = \App\Models\TransactionService::where('medicine_transaction_id', $transaction->id)->first();
-        $serviceAmount = (float) ($service->price ?? 0);
-
-        $totalEmbalase = $items->sum('embalase');
-        $totalFinalPrice = $items->sum('final_price') - ($transaction->discount ?? 0) + $serviceAmount;
-        $totalPrice = $items->sum('total_price');
-        $discount = $items->sum('discount');
-        $operator = $transaction->user->name;
-        $pharmacy_name = $transaction->pharmacy->name;
-        $pharmacy_phone = $transaction->pharmacy->phone;
-        $pharmacy_address = $transaction->pharmacy->address;
-        $subtotaldiscount = $transaction->discount ?? 0;
-        // Tampilan struk: gunakan nilai diskon apa adanya (item + transaksi)
-        // agar "Jumlah - Diskon = Total Beli" selalu pas.
-        $totaldiscount = $discount + $subtotaldiscount;
-        $payment = $totalFinalPrice - $totaldiscount;
-
-        // Ongkir (talangan): tampil di struk, TIDAK menambah total transaksi.
-        $shippingFee = (float) ($transaction->doctor_shipping_fee ?? 0);
-        $shippingMethod = strtoupper(trim((string) ($transaction->doctor_shipping_payment_method ?? '')));
-        $shippingBank = trim((string) ($transaction->doctor_shipping_bank_name ?? ''));
-        $shippingLabel = trim($shippingMethod . ($shippingBank !== '' ? ' ' . $shippingBank : ''));
-
-        return view('kasir.receipt', compact(
-            'payment',
-            'totalEmbalase',
-            'transaction',
-            'transactionCart',
-            'totalFinalPrice',
-            'totalPrice',
-            'totaldiscount',
-            'operator',
-            'pharmacy_phone',
-            'pharmacy_name',
-            'pharmacy_address',
-            'service',
-            'serviceAmount',
-            'shippingFee',
-            'shippingLabel'
-        ));
+        return view('kasir.receipt', $this->prepareReceiptData($id));
     }
 
     public function fullReceipt($id)
+    {
+        return view('kasir.allreceipt', $this->prepareReceiptData($id));
+    }
+
+    /**
+     * Siapkan data struk penjualan (normal & full receipt) secara konsisten.
+     */
+    private function prepareReceiptData($id): array
     {
         $items = MedicineCart::with(['medicine', 'transactions'])
             ->whereHas('transactions', fn($q) => $q->where('id', $id))
@@ -72,7 +32,7 @@ class PrintController extends Controller
         // Yang pecah jadi satu-satu itulahh
         $transactionCart = $items->groupBy(fn($recipe) => $recipe->recipe_number ?? 'single');
 
-        $transaction = MedicineTransactions::with(['patients', 'doctors'])->findOrFail($id);
+        $transaction = MedicineTransactions::with(['patients', 'doctors', 'user', 'pharmacy'])->findOrFail($id);
 
         // Jasa (khusus transaksi tipe JASA): tampil di struk & menambah total.
         $service = \App\Models\TransactionService::where('medicine_transaction_id', $transaction->id)->first();
@@ -82,10 +42,10 @@ class PrintController extends Controller
         $totalFinalPrice = $items->sum('final_price') - ($transaction->discount ?? 0) + $serviceAmount;
         $totalPrice = $items->sum('total_price');
         $discount = $items->sum('discount');
-        $operator = $transaction->user->name;
-        $pharmacy_name = $transaction->pharmacy->name;
-        $pharmacy_phone = $transaction->pharmacy->phone;
-        $pharmacy_address = $transaction->pharmacy->address;
+        $operator = $transaction->user?->name ?? '-';
+        $pharmacy_name = $transaction->pharmacy?->name ?? '-';
+        $pharmacy_phone = $transaction->pharmacy?->phone ?? '-';
+        $pharmacy_address = $transaction->pharmacy?->address ?? '-';
         $subtotaldiscount = $transaction->discount ?? 0;
         // Tampilan struk: gunakan nilai diskon apa adanya (item + transaksi)
         // agar "Jumlah - Diskon = Total Beli" selalu pas.
@@ -96,9 +56,17 @@ class PrintController extends Controller
         $shippingFee = (float) ($transaction->doctor_shipping_fee ?? 0);
         $shippingMethod = strtoupper(trim((string) ($transaction->doctor_shipping_payment_method ?? '')));
         $shippingBank = trim((string) ($transaction->doctor_shipping_bank_name ?? ''));
-        $shippingLabel = trim($shippingMethod . ($shippingBank !== '' ? ' ' . $shippingBank : ''));
+        $shippingLabel = ($shippingMethod !== '' || $shippingBank !== '')
+            ? PaymentMethod::receiptLabel($shippingMethod, $shippingBank)
+            : '';
 
-        return view('kasir.allreceipt', compact(
+        $paymentMethodLabel = PaymentMethod::receiptLabel(
+            $transaction->payment_method,
+            $transaction->transfer_bank_name,
+            $transaction->transaction_type
+        );
+
+        return compact(
             'payment',
             'totalEmbalase',
             'transaction',
@@ -113,8 +81,9 @@ class PrintController extends Controller
             'service',
             'serviceAmount',
             'shippingFee',
-            'shippingLabel'
-        ));
+            'shippingLabel',
+            'paymentMethodLabel'
+        );
     }
 
     public function kwitansi($id)

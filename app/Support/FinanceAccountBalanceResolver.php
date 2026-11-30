@@ -26,6 +26,7 @@ class FinanceAccountBalanceResolver
         'TARIK TUNAI',
         'RETUR PENJUALAN',
         'ONGKIR',
+        'JASA',
     ];
 
     /**

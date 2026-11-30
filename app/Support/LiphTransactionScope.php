@@ -116,4 +116,63 @@ class LiphTransactionScope
 
         return $query;
     }
+
+    /**
+     * Petakan tipe transaksi efektif (untuk transaksi JASA, ikuti service_invoice_type:
+     * RESEP TUNAI / HV/OTC / UPDS).
+     */
+    public static function resolveEffectiveTransactionType(object $trx): string
+    {
+        $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
+        if ($rawType !== 'JASA') {
+            return $rawType;
+        }
+
+        $invoiceType = strtoupper(trim((string) ($trx->service_invoice_type ?? '')));
+        return match ($invoiceType) {
+            'RESEP TUNAI', 'UM' => 'RESEP TUNAI',
+            'HV/OTC', 'HV', 'OTC' => 'HV/OTC',
+            'KREDIT', 'UK', 'RESEP KREDIT' => 'KREDIT',
+            default => 'UPDS',
+        };
+    }
+
+    /**
+     * Petakan kode ringkas jenis harga (UP / UM / HV / UK) untuk item atau header transaksi JASA.
+     */
+    public static function resolveEffectiveCartAbbr(object $trx, ?object $item = null): string
+    {
+        if ($item !== null && !empty($item->cart_type)) {
+            return strtoupper(trim((string) $item->cart_type));
+        }
+
+        $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
+        if ($rawType !== 'JASA') {
+            return '-';
+        }
+
+        return match (self::resolveEffectiveTransactionType($trx)) {
+            'RESEP TUNAI' => 'UM',
+            'HV/OTC' => 'HV',
+            'KREDIT' => 'UK',
+            default => 'UP',
+        };
+    }
+
+    /**
+     * Cek apakah transaksi adalah tipe JASA tanpa item obat aktif (harga jasa saja),
+     * sehingga tidak boleh masuk laporan penjualan berbasis item obat/LIPH.
+     */
+    public static function isServiceTransactionWithoutItems(object $trx): bool
+    {
+        if (strtoupper(trim((string) ($trx->transaction_type ?? ''))) !== 'JASA') {
+            return false;
+        }
+
+        $items = collect($trx->transactions ?? [])->filter(
+            fn ($item) => !isset($item->status) || (int) $item->status === 1
+        );
+
+        return $items->isEmpty();
+    }
 }

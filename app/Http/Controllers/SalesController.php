@@ -28,6 +28,8 @@ use App\Models\MedicineTransferItems;
 use App\Services\MedicineTransactionCodeGenerator;
 use App\Services\StockLedgerService;
 use App\Support\FinanceShift;
+use App\Support\LiphTransactionScope;
+use App\Support\PaymentMethod;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -889,6 +891,10 @@ class SalesController extends Controller
                 ? $this->normalizeServiceInvoiceType($parentTransaction->service_invoice_type)
                 : strtoupper((string) $parentTransaction->transaction_type);
 
+            if (strtoupper((string) $parentTransaction->transaction_type) === 'JASA' && empty(trim((string) $cartType))) {
+                $cartType = LiphTransactionScope::resolveEffectiveCartAbbr($parentTransaction);
+            }
+
             $isRecipe = (int) $request->get('racikstatus') === 1;
             if ($isRecipe && !in_array($effectiveTransactionType, ['RESEP TUNAI', 'KREDIT'], true)) {
                 abort(422, 'Racikan hanya dapat ditambahkan pada resep tunai atau kredit.');
@@ -1338,6 +1344,18 @@ class SalesController extends Controller
                 ], 422);
             }
 
+            if ($checkoutService) {
+                $medicineSubtotal = round((float) ($cartSync['medicine_subtotal'] ?? 0), 2);
+                $submittedTxDiscount = round((float) ($validated['discounsubtotalvalue'] ?? 0), 2);
+                if ($submittedTxDiscount > $medicineSubtotal + 0.01) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Diskon transaksi tidak boleh melebihi subtotal obat karena jasa tidak dapat didiskon.',
+                    ], 422);
+                }
+            }
+
             $dbSubtotal = round((float) $cartSync['total_transaction'], 2);
             $clientSubtotal = round((float) $validated['totaltransaction'], 2);
             if (abs($dbSubtotal - $clientSubtotal) > 1) {
@@ -1542,6 +1560,34 @@ class SalesController extends Controller
 
                 Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
                 Cache::forget('finance_stats_summary_branch_v3_' . $txPharmacyId . '_' . $txPharmacyId);
+            }
+
+            // Pengeluaran pembayaran jasa ke dokter/pelaksana selalu keluar dari Kas Tunai (drawer),
+            // baik saat pasien membayar tunai (CASH) maupun non-tunai (QRIS/Debit/Transfer/EDC),
+            // dengan kategori mutasi khusus JASA (bukan BIAYA operasional).
+            $serviceFeeAmount = $checkoutService ? round((float) ($checkoutService->price ?? 0), 2) : 0.0;
+            if ($serviceFeeAmount > 0 && !$isCreditTransaction && !$isUnpaid) {
+                $serviceDrawerAccount = FinanceAccount::resolveBranchCashAccount($txPharmacyId, true);
+                if ($serviceDrawerAccount) {
+                    $servicePayMethodLabel = $paymentMethod === 'CASH'
+                        ? 'CASH'
+                        : trim($paymentMethod . ($bankAccount ? ' melalui ' . FinanceAccount::extractShortBankName($validated['bank_name'] ?? $bankAccount->name) : ''));
+
+                    FinancePayment::create([
+                        'pharmacy_id' => $txPharmacyId,
+                        'medicine_transaction_id' => $transaction->id,
+                        'account_id' => $serviceDrawerAccount->id,
+                        'payment_type' => 'JASA',
+                        'payment_date' => $operationalPaymentDate,
+                        'amount' => $serviceFeeAmount,
+                        'reference_number' => $transaction->transaction_code,
+                        'notes' => "Pengeluaran pembayaran jasa ({$checkoutService->service_name}) dari Kas Apotek ({$servicePayMethodLabel})",
+                        'created_by' => Auth::id(),
+                    ]);
+                    $serviceDrawerAccount->decrement('balance', $serviceFeeAmount);
+                    Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
+                    Cache::forget('finance_stats_summary_branch_v3_' . $txPharmacyId . '_' . $txPharmacyId);
+                }
             }
 
             MedicineCart::where('transaction_id', $validated['transaction_id'])
@@ -1793,9 +1839,16 @@ class SalesController extends Controller
         $cmds[] = $row('Bayar', $tx->paid);
         $cmds[] = $row('Kembalian', $tx->changes);
 
+        $paymentLabel = PaymentMethod::receiptLabel(
+            $tx->payment_method,
+            $tx->transfer_bank_name,
+            $tx->transaction_type
+        );
+        $cmds[] = $this->formatEscPosTextRow('Metode', $paymentLabel, $width);
+
         // ── Kasir ────────────────────────────────────────────────────
         $cmds[] = str_repeat('-', $width) . "\n";
-        $cmds[] = "Kasir : " . auth()->user()->name . "\n";
+        $cmds[] = "Kasir : " . (auth()->user()?->name ?? ($tx->user?->name ?? '-')) . "\n";
         $cmds[] = str_repeat('-', $width) . "\n";
 
         // ── Footer ───────────────────────────────────────────────────
@@ -1808,6 +1861,19 @@ class SalesController extends Controller
         $cmds[] = "\x1D\x56\x00";
 
         return $cmds;
+    }
+
+    /**
+     * Format 1 baris label + nilai teks rata kanan di lebar kertas thermal ESC/POS.
+     */
+    private function formatEscPosTextRow(string $label, string $value, int $width = 32): string
+    {
+        $maxValueLen = max(1, $width - mb_strlen($label) - 1);
+        $trimmedValue = mb_strlen($value) > $maxValueLen
+            ? mb_substr($value, 0, $maxValueLen)
+            : $value;
+
+        return str_pad($label, max(1, $width - mb_strlen($trimmedValue))) . $trimmedValue . "\n";
     }
     public function getTransactionItem(Request $request)
     {

@@ -65,7 +65,13 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             'shift_logs',
         ])
             ->where('pharmacy_id', $this->pharmacyId)
-            ->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT']);
+            ->where(function ($q) {
+                $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'])
+                    ->orWhere(function ($jasa) {
+                        $jasa->where('transaction_type', 'JASA')
+                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
+                    });
+            });
 
         LiphTransactionScope::applySalesStatus($query);
         LiphTransactionScope::applyPeriod(
@@ -103,7 +109,7 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             // The report follows transaction_type (resep tunai/kredit), not
             // cart_type: every item in a resep transaction belongs to the
             // doctor, including items invoiced as HV/UPDS.
-            $resepItems = $trx->transactions;
+            $resepItems = collect($trx->transactions ?? []);
             if ($resepItems->isEmpty()) continue;
 
             if (!isset($grouped[$groupKey])) {
@@ -190,7 +196,7 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             $groupDoc = strtoupper($docName);
 
             // All items of a resep transaction count, regardless of cart_type.
-            $resepItems = $trx->transactions;
+            $resepItems = collect($trx->transactions ?? []);
             if ($resepItems->isEmpty()) continue;
 
             foreach ($resepItems as $item) {

@@ -15,6 +15,8 @@
 
     .struk {
         width: 58mm;
+        font-family: monospace;
+        font-size: 11px;
     }
 
     .text-center {
@@ -79,7 +81,7 @@
     }
 
     .info-label {
-        width: 45%;
+        width: 30%;
         white-space: nowrap;
     }
 
@@ -89,9 +91,41 @@
     }
 
     .info-value {
-        width: 50%;
+        width: 65%;
         word-break: break-word;
         white-space: normal;
+    }
+
+    .summary-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    .summary-table td {
+        font-size: 11px;
+        padding: 0;
+        vertical-align: top;
+        line-height: 1.5;
+    }
+
+    .summary-label {
+        text-align: left;
+        padding-right: 6px;
+    }
+
+    .summary-value {
+        text-align: right;
+        white-space: nowrap;
+    }
+
+    .summary-value-text {
+        text-align: right;
+        word-break: break-word;
+        white-space: normal;
+    }
+
+    .nowrap {
+        white-space: nowrap;
     }
 </style>
 
@@ -207,16 +241,52 @@
 
     <hr>
 
-    Jumlah <span style="float:right">{{ number_format($totalPrice + $totalEmbalase + ($serviceAmount ?? 0)) }}</span><br>
+    @php
+        $resolvedPaymentMethod = $paymentMethodLabel ?? \App\Support\PaymentMethod::receiptLabel(
+            $transaction->payment_method,
+            $transaction->transfer_bank_name,
+            $transaction->transaction_type
+        );
+    @endphp
 
-    Diskon <span style="float:right">-{{ number_format($totaldiscount) }}</span><br>
-    <strong>Total Beli <span style="float:right">{{ number_format($totalFinalPrice) }}</span></strong><br>
-    @if (($shippingFee ?? 0) > 0)
-        Ongkir{{ ($shippingLabel ?? '') !== '' ? ' (' . $shippingLabel . ')' : '' }} <span style="float:right">{{ number_format($shippingFee) }}</span><br>
-        <strong>Total + Ongkir <span style="float:right">{{ number_format($totalFinalPrice + $shippingFee) }}</span></strong><br>
-    @endif
-    Bayar <span style="float:right">{{ number_format($transaction->paid) }}</span><br>
-    Kembalian<span style="float:right">{{ number_format($transaction->changes) }}</span>
+    <table class="summary-table">
+        <tr>
+            <td class="summary-label">Jumlah</td>
+            <td class="summary-value">{{ number_format($totalPrice + $totalEmbalase + ($serviceAmount ?? 0)) }}</td>
+        </tr>
+        <tr>
+            <td class="summary-label">Diskon</td>
+            <td class="summary-value">-{{ number_format($totaldiscount) }}</td>
+        </tr>
+        <tr>
+            <td class="summary-label"><strong>Total Beli</strong></td>
+            <td class="summary-value"><strong>{{ number_format($totalFinalPrice) }}</strong></td>
+        </tr>
+        @if (($shippingFee ?? 0) > 0)
+            <tr>
+                <td class="summary-label">Ongkir{{ ($shippingLabel ?? '') !== '' ? ' (' . $shippingLabel . ')' : '' }}</td>
+                <td class="summary-value">{{ number_format($shippingFee) }}</td>
+            </tr>
+            <tr>
+                <td class="summary-label"><strong>Total + Ongkir</strong></td>
+                <td class="summary-value"><strong>{{ number_format($totalFinalPrice + $shippingFee) }}</strong></td>
+            </tr>
+        @endif
+        <tr>
+            <td class="summary-label">Bayar</td>
+            <td class="summary-value">{{ number_format($transaction->paid) }}</td>
+        </tr>
+        <tr>
+            <td class="summary-label">Kembalian</td>
+            <td class="summary-value">{{ number_format($transaction->changes) }}</td>
+        </tr>
+        <tr>
+            <td class="summary-label nowrap">Metode</td>
+            <td class="summary-value-text">{{ $resolvedPaymentMethod }}</td>
+        </tr>
+    </table>
+
+    <hr>
 
     <div class="text-center">
         Terima Kasih<br>

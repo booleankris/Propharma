@@ -243,6 +243,7 @@ class SalesDataDetailSheet implements FromArray, WithStyles, WithColumnWidths, W
             else if ($type == "RESEP TUNAI") $typeLabel = "UM (Resep Tunai)";
             else if ($type == "HV/OTC") $typeLabel = "HV (Obat Bebas)";
             else if ($type == "UPDS") $typeLabel = "UP (UPDS)";
+            else if ($type == "JASA") $typeLabel = "JASA (" . LiphTransactionScope::resolveEffectiveCartAbbr($trx) . ")";
 
             $patientName = $trx->patients?->name ?? 'Umum / Tanpa Pasien';
 
@@ -257,11 +258,12 @@ class SalesDataDetailSheet implements FromArray, WithStyles, WithColumnWidths, W
             );
 
             if ($items->isEmpty()) {
-                $subtotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
-                $netto = $isReturn ? -abs($subtotal) : ($subtotal - $cartDiscount);
+                $isServiceWithoutItems = LiphTransactionScope::isServiceTransactionWithoutItems($trx);
+                $subtotal = $isServiceWithoutItems ? 0 : (is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0);
+                $netto = $isReturn ? -abs($subtotal) : ($isServiceWithoutItems ? 0 : max(0, $subtotal - $cartDiscount));
                 $qty = $isReturn ? -1 : 0;
-                $medName = $isReturn ? '[RETUR PENJUALAN]' : '-';
-                $price = $isReturn ? -abs($subtotal) : $subtotal;
+                $medName = $isReturn ? '[RETUR PENJUALAN]' : ($isServiceWithoutItems ? '[JASA SAJA - Non-Omzet Obat]' : '-');
+                $price = $isReturn ? -abs($subtotal) : ($isServiceWithoutItems ? 0 : $subtotal);
 
                 $rows[] = [
                     $no++,

@@ -116,8 +116,9 @@ class KinerjaOmzetService
             }
             $shift = FinanceShift::key($effectiveAt);
             $amount = BankSalesExport::calculateTransactionAmount($transaction);
+            $effectiveType = \App\Support\LiphTransactionScope::resolveEffectiveTransactionType($transaction);
 
-            $typeGroup = LiphExport::TYPE_MAP[$transaction->transaction_type][0] ?? 'tunai';
+            $typeGroup = LiphExport::TYPE_MAP[$effectiveType][0] ?? 'tunai';
 
             if ($typeGroup === 'kredit') {
                 $debtorId = (int) ($transaction->debtor_id ?? 0);

@@ -4,6 +4,7 @@ namespace App\Exports\Report;
 
 use App\Models\MedicineTransactions;
 use App\Models\Pharmacies;
+use App\Support\LiphTransactionScope;
 use Illuminate\Support\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
@@ -352,7 +353,7 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
             $dateCol = $trx->created_at ?? $trx->updated_at;
             $tgl = $dateCol ? $dateCol->format('d/m/Y H:i') : '-';
             $code = $trx->transaction_code ?? '-';
-            $type = $trx->transaction_type ?? '-';
+            $type = $this->formatDisplayTransactionType($trx);
             $pasien = $trx->patients->name ?? '-';
             $dokter = $trx->doctors->name ?? '-';
             $kasir = $trx->user->name ?? '-';
@@ -367,12 +368,41 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
             $trxDiscount = (!$isReturnTrx && is_numeric($trx->discount)) ? (int) round((float) $trx->discount) : 0;
             $items = $trx->transactions;
 
+            $isServiceTrx = strtoupper(trim((string) ($trx->transaction_type ?? ''))) === 'JASA';
+
             if ($items->isEmpty()) {
+                if ($isServiceTrx && !$isReturnTrx) {
+                    $serviceRow = $trx->service ?? null;
+                    $servicePrice = $serviceRow ? (int) round((float) $serviceRow->price) : (is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0);
+                    $serviceLabel = $serviceRow && !empty($serviceRow->service_name)
+                        ? '[CATATAN JASA - Tidak Diakumulasikan] ' . $serviceRow->service_name
+                        : '[CATATAN JASA - Tidak Diakumulasikan]';
+
+                    if ($servicePrice > 0) {
+                        $rows[] = [
+                            $no++,
+                            $tgl,
+                            $code,
+                            $type,
+                            '-',
+                            $serviceLabel,
+                            0,
+                            $servicePrice,
+                            0,
+                            $servicePrice,
+                            $pasien,
+                            $dokter,
+                            $kasir,
+                            $shift,
+                        ];
+                    }
+                    continue;
+                }
+
                 // If no cart items found, still show transaction total
                 $subtotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
                 $signedSubtotal = $isReturnTrx ? -abs($subtotal) : $subtotal;
-                // Jasa bukan qty obat → transaksi jasa tanpa obat tidak menambah qty.
-                $qty = $isReturnTrx ? -1 : (((float) ($trx->service->price ?? 0)) > 0 ? 0 : 1);
+                $qty = $isReturnTrx ? -1 : 1;
 
                 $totalQty += $qty;
                 $totalItemAmount += $signedSubtotal;
@@ -464,12 +494,15 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
                 ];
             }
 
-            // Baris jasa (transaksi tipe JASA): bukan qty obat, hanya nominal.
+            // Baris catatan jasa (transaksi tipe JASA): tampilkan di detail seperti ongkir,
+            // tetapi tidak diakumulasikan ke total omzet penjualan obat.
             $serviceRow = $trx->service ?? null;
             $serviceRowPrice = $serviceRow ? (int) round((float) $serviceRow->price) : 0;
 
             if ($serviceRow && $serviceRowPrice > 0) {
-                $totalItemAmount += $serviceRowPrice;
+                $serviceLabel = !empty($serviceRow->service_name)
+                    ? '[CATATAN JASA - Tidak Diakumulasikan] ' . $serviceRow->service_name
+                    : '[CATATAN JASA - Tidak Diakumulasikan]';
 
                 $rows[] = [
                     $no++,
@@ -477,7 +510,7 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
                     $code,
                     $type,
                     '-',
-                    '[JASA] ' . $serviceRow->service_name,
+                    $serviceLabel,
                     0,
                     $serviceRowPrice,
                     0,
@@ -538,13 +571,14 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
             $dateCol = $shipTrx->created_at ?? $shipTrx->updated_at;
             $tgl = $dateCol ? $dateCol->format('d/m/Y H:i') : '-';
             $code = $shipTrx->transaction_code ?? '-';
-            $type = $shipTrx->transaction_type ?? '-';
+            $type = $this->formatDisplayTransactionType($shipTrx);
             $pasien = $shipTrx->patients->name ?? '-';
             $dokter = $shipTrx->doctors->name ?? '-';
             $kasir = $shipTrx->user->name ?? '-';
             $shift = $shipTrx->shift_logs->shift_name ?? ($shipTrx->shift_logs_id ? 'Shift ' . $shipTrx->shift_logs_id : '-');
 
-            // Hanya sebagai note/catatan informasi, tidak diakumulasikan ke $totalItemAmount / Total Netto
+            // Tampilkan nominal ongkir pada kolom Total Item agar terbaca di detail,
+            // tetapi tetap tidak diakumulasikan ke $totalItemAmount / Total Netto.
             $rows[] = [
                 $no++,
                 $tgl,
@@ -555,7 +589,7 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
                 0,
                 $shipFee,
                 0,
-                '-',
+                $shipFee,
                 $pasien,
                 $dokter,
                 $kasir,
@@ -639,6 +673,18 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
         }
 
         return $rows;
+    }
+
+    /**
+     * Format jenis transaksi untuk tampilan detail pembayaran (memperjelas JASA + subtipe).
+     */
+    private function formatDisplayTransactionType(object $trx): string
+    {
+        $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
+
+        return ($rawType === 'JASA' && !empty($trx->service_invoice_type))
+            ? 'JASA (' . LiphTransactionScope::resolveEffectiveCartAbbr($trx) . ')'
+            : ($trx->transaction_type ?? '-');
     }
 
     public function styles(Worksheet $sheet)
