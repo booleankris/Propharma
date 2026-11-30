@@ -12,8 +12,10 @@ use App\Models\MedicineTransferItems;
 use App\Models\MedicineTransfers;
 use App\Models\Order;
 use App\Models\OrderItems;
+use App\Models\PurchaseReturn;
 use App\Models\Receiving;
 use App\Models\ReceivingDetails;
+use App\Models\ReceivingInvoiceRevision;
 use App\Models\ReceivingItems;
 use App\Models\Transfers;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -2411,6 +2413,16 @@ class ReceivingController extends Controller
                 'creditor'
             ])
             ->when(Schema::hasTable('finance_payments'), fn ($q) => $q->withCount('payments'))
+            ->when(
+                Schema::hasTable('purchase_returns'),
+                fn ($q) => $q->withCount([
+                    'purchaseReturns' => fn ($pr) => $pr->where('status', '!=', 'dibatalkan'),
+                ])
+            )
+            ->when(
+                Schema::hasTable('receiving_invoice_revisions'),
+                fn ($q) => $q->with(['invoiceRevisions.reviser:id,name'])
+            )
             ->orderBy('id', 'asc')
             ->get();
 
@@ -2440,7 +2452,19 @@ class ReceivingController extends Controller
             ];
         });
 
-        return view('orders.revision', compact('order', 'allReceivingDetails', 'orphanedItems', 'orderItemsData'));
+        $canEditPaidInvoice = hasFeatureAccess(
+            'receiving.edit_paid_invoice_number',
+            ['administrator', 'General Manager', 'Finance', 'HO'],
+            auth()->user()
+        );
+
+        return view('orders.revision', compact(
+            'order',
+            'allReceivingDetails',
+            'orphanedItems',
+            'orderItemsData',
+            'canEditPaidInvoice'
+        ));
     }
 
     public function searchMasterMedicine(Request $request)
@@ -3007,6 +3031,292 @@ class ReceivingController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal memindahkan item: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function checkInvoiceNumber(Request $request)
+    {
+        $invoiceNumber = trim((string) $request->input('invoice_number', ''));
+        $creditorCode = trim((string) $request->input('creditor_code', ''));
+        $orderId = $request->filled('order_id') ? (int) $request->input('order_id') : null;
+        $receivingId = $request->filled('receiving_id') ? (int) $request->input('receiving_id') : null;
+        $excludeDetailId = $request->filled('exclude_detail_id') ? (int) $request->input('exclude_detail_id') : null;
+
+        $pharmacyId = null;
+        if ($orderId) {
+            $pharmacyId = Order::whereKey($orderId)->value('pharmacy_id');
+        }
+        if (!$pharmacyId && $receivingId) {
+            $pharmacyId = Receiving::whereKey($receivingId)->value('pharmacy_id');
+        }
+        if (!$pharmacyId) {
+            $pharmacyId = getPurchasingPharmacyId() ?? getActivePharmacyId();
+        }
+
+        return response()->json(
+            $this->inspectInvoiceNumberQuality(
+                $invoiceNumber,
+                $creditorCode !== '' ? $creditorCode : null,
+                $pharmacyId ? (int) $pharmacyId : null,
+                $orderId,
+                $receivingId,
+                $excludeDetailId
+            )
+        );
+    }
+
+    /**
+     * Evaluasi pola nomor faktur mencurigakan (angka urut/berulang/dummy) serta cek duplikasi PBF di cabang.
+     */
+    private function inspectInvoiceNumberQuality(
+        string $invoiceNumber,
+        ?string $creditorCode = null,
+        ?int $pharmacyId = null,
+        ?int $orderId = null,
+        ?int $receivingId = null,
+        ?int $excludeDetailId = null
+    ): array {
+        $trimmed = trim($invoiceNumber);
+        if ($trimmed === '') {
+            return [
+                'invoice_number' => '',
+                'is_suspicious' => false,
+                'suspicious_reasons' => [],
+                'same_order_duplicate' => null,
+                'duplicate_match' => null,
+                'has_warning' => false,
+            ];
+        }
+
+        $suspiciousReasons = [];
+        $alnum = preg_replace('/[^A-Za-z0-9]/', '', $trimmed) ?? '';
+        $upper = mb_strtoupper($trimmed);
+
+        if (mb_strlen($trimmed) < 3) {
+            $suspiciousReasons[] = 'Nomor faktur terlalu pendek (kurang dari 3 karakter).';
+        } elseif ($alnum !== '' && preg_match('/^(.)\1{2,}$/u', $alnum)) {
+            $suspiciousReasons[] = "Nomor faktur \"{$trimmed}\" berisi karakter berulang (seperti 0000 / 1111 / AAAA).";
+        } elseif ($alnum === '' && preg_match('/^(.)\1*$/u', $trimmed)) {
+            $suspiciousReasons[] = "Nomor faktur \"{$trimmed}\" tidak valid (hanya tanda baca/simbol).";
+        } elseif (
+            preg_match('/^\d{4,}$/', $alnum)
+            && (str_contains('01234567890123456789', $alnum) || str_contains('98765432109876543210', $alnum))
+        ) {
+            $suspiciousReasons[] = "Nomor faktur \"{$trimmed}\" terlihat seperti deret angka contoh/dummy (mis. 1234567).";
+        }
+
+        $dummyWords = [
+            'TEST', 'TESTING', 'DUMMY', 'ASDF', 'QWERTY', 'TIDAK ADA', 'BELUM ADA',
+            'TANPA FAKTUR', 'N/A', 'NA', 'NONE', 'NIHIL', 'XXX', 'XXXX', 'DRAFT',
+        ];
+        if (in_array($upper, $dummyWords, true) || str_starts_with($upper, 'TEST-') || str_starts_with($upper, 'DUMMY-')) {
+            $suspiciousReasons[] = "Nomor faktur \"{$trimmed}\" terlihat seperti placeholder sementara.";
+        }
+
+        $invNorm = mb_strtoupper($trimmed);
+        $credNorm = mb_strtoupper(trim((string) ($creditorCode ?? '')));
+        $order = $orderId ? Order::with('order_items:id,order_id,order_items_code')->find($orderId) : null;
+        $orderItemIds = $order ? $order->order_items->pluck('id') : collect();
+        $orderSpCodes = $order ? $order->order_items->pluck('order_items_code')->filter() : collect();
+        $orderReceivingId = $receivingId ?: ($order?->receiving_id ? (int) $order->receiving_id : null);
+
+        $scopeToCurrentOrder = function ($q) use ($order, $orderItemIds, $orderSpCodes, $orderReceivingId) {
+            $q->where(function ($sub) use ($order, $orderItemIds, $orderSpCodes, $orderReceivingId) {
+                if ($orderReceivingId) {
+                    $sub->orWhere('receiving_id', $orderReceivingId);
+                }
+                if ($orderSpCodes->isNotEmpty()) {
+                    $sub->orWhereIn('sp_code', $orderSpCodes);
+                }
+                if ($order && $orderItemIds->isNotEmpty()) {
+                    $sub->orWhereHas('receiving_items', fn ($ri) => $ri->whereIn('order_items_id', $orderItemIds));
+                }
+            });
+        };
+
+        $sameOrderDuplicate = null;
+        if ($order && $excludeDetailId) {
+            $sameOrderQuery = ReceivingDetails::query()
+                ->where('id', '!=', $excludeDetailId)
+                ->whereRaw("UPPER(TRIM(COALESCE(invoice_number, ''))) = ?", [$invNorm]);
+            $scopeToCurrentOrder($sameOrderQuery);
+            if ($credNorm !== '') {
+                $sameOrderQuery->whereRaw("UPPER(TRIM(COALESCE(creditor_code, ''))) = ?", [$credNorm]);
+            }
+            if ($sameMatch = $sameOrderQuery->first(['id', 'receiving_details_code', 'invoice_number'])) {
+                $sameOrderDuplicate = [
+                    'id' => $sameMatch->id,
+                    'receiving_details_code' => $sameMatch->receiving_details_code,
+                    'invoice_number' => $sameMatch->invoice_number,
+                ];
+            }
+        }
+
+        $crossOrderQuery = ReceivingDetails::query()
+            ->with('receiving:id,code,pharmacy_id')
+            ->whereRaw("UPPER(TRIM(COALESCE(invoice_number, ''))) = ?", [$invNorm]);
+
+        if ($excludeDetailId) {
+            $crossOrderQuery->where('id', '!=', $excludeDetailId);
+        }
+        if ($credNorm !== '') {
+            $crossOrderQuery->whereRaw("UPPER(TRIM(COALESCE(creditor_code, ''))) = ?", [$credNorm]);
+        }
+        if ($pharmacyId) {
+            $crossOrderQuery->where(function ($pq) use ($pharmacyId) {
+                $pq->whereHas('receiving', fn ($r) => $r->where('pharmacy_id', $pharmacyId))
+                    ->orWhereHas('receiving_items.order_items.orders', fn ($oq) => $oq->where('pharmacy_id', $pharmacyId));
+            });
+        }
+        if ($orderReceivingId || $order) {
+            $crossOrderQuery->whereNot(function ($curr) use ($scopeToCurrentOrder) {
+                $scopeToCurrentOrder($curr);
+            });
+        }
+
+        $crossMatch = $crossOrderQuery->orderByDesc('id')->first(['id', 'receiving_id', 'receiving_details_code', 'invoice_number', 'invoice_date']);
+        $duplicateMatch = $crossMatch ? [
+            'id' => $crossMatch->id,
+            'receiving_details_code' => $crossMatch->receiving_details_code,
+            'receiving_code' => $crossMatch->receiving?->code,
+            'invoice_number' => $crossMatch->invoice_number,
+            'invoice_date' => $crossMatch->invoice_date,
+        ] : null;
+
+        return [
+            'invoice_number' => $trimmed,
+            'is_suspicious' => !empty($suspiciousReasons),
+            'suspicious_reasons' => $suspiciousReasons,
+            'same_order_duplicate' => $sameOrderDuplicate,
+            'duplicate_match' => $duplicateMatch,
+            'has_warning' => !empty($suspiciousReasons) || $duplicateMatch !== null,
+        ];
+    }
+
+    public function updateRevisionInvoiceNumber(Request $request, $orderId, $detailsId)
+    {
+        $validated = $request->validate([
+            'invoice_number' => 'required|string|max:150',
+            'reason' => 'required|string|min:3|max:255',
+            'confirm_warning' => 'nullable|boolean',
+        ], [
+            'invoice_number.required' => 'Nomor faktur baru wajib diisi.',
+            'reason.required' => 'Alasan perubahan nomor faktur wajib diisi.',
+            'reason.min' => 'Alasan perubahan minimal 3 karakter.',
+        ]);
+
+        try {
+            DB::beginTransaction();
+
+            $order = Order::with('order_items')->lockForUpdate()->findOrFail($orderId);
+            $detail = ReceivingDetails::with('receiving')->whereKey($detailsId)->lockForUpdate()->firstOrFail();
+            if (!$this->revisionDetailBelongsToOrder($order, $detail)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Nomor terima bukan bagian dari faktur ini.'], 422);
+            }
+
+            $newInvoice = trim((string) $validated['invoice_number']);
+            $oldInvoice = trim((string) ($detail->invoice_number ?? ''));
+            if ($newInvoice === $oldInvoice) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Nomor faktur baru sama dengan nomor faktur saat ini.',
+                ], 422);
+            }
+
+            $hasFinancePayment = ReceivingDetails::hasFinancePaymentsForDetail((int) $detail->id, true);
+            $hasPurchaseReturn = Schema::hasTable('purchase_returns')
+                && PurchaseReturn::where('receiving_id', $detail->id)
+                    ->where('status', '!=', 'dibatalkan')
+                    ->exists();
+
+            if (($hasFinancePayment || $hasPurchaseReturn)
+                && !hasFeatureAccess('receiving.edit_paid_invoice_number', ['administrator', 'General Manager', 'Finance', 'HO'], auth()->user())) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Faktur ini sudah memiliki pembayaran Finance atau retur pembelian. Hanya Admin, Finance, General Manager, atau HO yang dapat mengubah nomor faktur.',
+                ], 403);
+            }
+
+            $pharmacyId = $order->pharmacy_id
+                ?? $detail->receiving?->pharmacy_id
+                ?? getPurchasingPharmacyId()
+                ?? getActivePharmacyId();
+
+            $quality = $this->inspectInvoiceNumberQuality(
+                $newInvoice,
+                $detail->creditor_code,
+                $pharmacyId ? (int) $pharmacyId : null,
+                (int) $order->id,
+                $detail->receiving_id ? (int) $detail->receiving_id : null,
+                (int) $detail->id
+            );
+
+            if ($quality['same_order_duplicate']) {
+                DB::rollBack();
+                $dupCode = $quality['same_order_duplicate']['receiving_details_code'] ?? '#' . $quality['same_order_duplicate']['id'];
+                return response()->json([
+                    'success' => false,
+                    'message' => "Nomor faktur \"{$newInvoice}\" sudah ada pada Nomor Terima {$dupCode} di pesanan ini. Gunakan tombol Gabungkan / Pindahkan Item untuk menyatukan item.",
+                ], 422);
+            }
+
+            if ($quality['has_warning'] && !$request->boolean('confirm_warning')) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'requires_confirmation' => true,
+                    'warning' => $quality,
+                    'message' => 'Nomor faktur baru terdeteksi mencurigakan atau pernah dipakai di penerimaan lain. Konfirmasi jika tetap ingin menggunakan nomor ini.',
+                ], 409);
+            }
+
+            $detail->invoice_number = $newInvoice;
+            $detail->save();
+
+            $syncedReturnsCount = 0;
+            if (Schema::hasTable('purchase_returns')) {
+                $syncedReturnsCount = PurchaseReturn::where('receiving_id', $detail->id)
+                    ->update(['invoice_number' => $newInvoice]);
+            }
+
+            if (Schema::hasTable('receiving_invoice_revisions')) {
+                ReceivingInvoiceRevision::create([
+                    'receiving_details_id' => $detail->id,
+                    'receiving_id' => $detail->receiving_id,
+                    'order_id' => $order->id,
+                    'pharmacy_id' => $pharmacyId ? (int) $pharmacyId : null,
+                    'creditor_code' => $detail->creditor_code,
+                    'old_invoice_number' => $oldInvoice !== '' ? $oldInvoice : null,
+                    'new_invoice_number' => $newInvoice,
+                    'reason' => trim((string) $validated['reason']),
+                    'had_finance_payment' => $hasFinancePayment,
+                    'synced_purchase_returns_count' => $syncedReturnsCount,
+                    'revised_by' => auth()->id(),
+                ]);
+            }
+
+            DB::commit();
+
+            $syncNote = $syncedReturnsCount > 0
+                ? " ({$syncedReturnsCount} dokumen Retur Pembelian ikut disinkronkan)"
+                : '';
+
+            return response()->json([
+                'success' => true,
+                'invoice_number' => $newInvoice,
+                'synced_purchase_returns_count' => $syncedReturnsCount,
+                'message' => "Nomor faktur {$detail->receiving_details_code} berhasil diubah menjadi {$newInvoice}{$syncNote}.",
+            ]);
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            \Log::error('Update revision invoice number error', ['message' => $e->getMessage(), 'line' => $e->getLine()]);
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengubah nomor faktur: ' . $e->getMessage(),
             ], 500);
         }
     }

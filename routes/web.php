@@ -552,6 +552,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
     Route::get('/createreceiving', [ReceivingController::class, 'createReceiving'])->name('receiving.create');
     Route::get('/searchbpba', [ReceivingController::class, 'searchBPBA'])->name('receiving.searchbpba');
     Route::get('/receiving/getorderitems/items', [ReceivingController::class, 'getOrderItems'])->name('receiving.getorderitems');
+    Route::get('/receiving/check-invoice-number', [ReceivingController::class, 'checkInvoiceNumber'])->name('receiving.checkInvoiceNumber');
     Route::post('/receiving/addreceivingitem', [ReceivingController::class, 'addReceivingItem'])->name('receiving.addreceivingitem');
     Route::get('/receiving/print/{id}', [ReceivingController::class, 'printReceiving']);
     Route::get('/receiving/print/{id}/faktur/{faktur_id}', [ReceivingController::class, 'printReceiving']);
@@ -564,6 +565,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
     Route::post('/orders/{orderId}/revision/add-item', [ReceivingController::class, 'addRevisionItem'])->name('receiving.revision.addItem');
     Route::post('/orders/{orderId}/revision/merge-details', [ReceivingController::class, 'mergeRevisionDetails'])->name('receiving.revision.mergeDetails');
     Route::post('/orders/{orderId}/revision/move-item', [ReceivingController::class, 'moveRevisionItem'])->name('receiving.revision.moveItem');
+    Route::post('/orders/{orderId}/revision/details/{detailsId}/invoice-number', [ReceivingController::class, 'updateRevisionInvoiceNumber'])->name('receiving.revision.updateInvoiceNumber');
     Route::delete('/orders/{orderId}/revision/details/{detailsId}', [ReceivingController::class, 'deleteEmptyRevisionDetails'])->name('receiving.revision.deleteDetails');
     Route::get('/orders/{orderId}/comparison', [ReceivingController::class, 'orderComparison'])->name('orders.comparison');
     Route::get('/receiving/rincian', [ReceivingController::class, 'rincianIndex'])->name('receiving.rincian');

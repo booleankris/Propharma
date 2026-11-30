@@ -809,6 +809,114 @@
         let draftFakturSummaries = @json($draftFakturSummaries ?? []);
         let total_received = '';
         let isAddingItem = false;
+        let confirmedInvoiceWarningKey = '';
+        let isInvoiceWarningDialogOpen = false;
+
+        function getInvoiceWarningKey() {
+            const cred = (document.getElementById('creditor')?.value || '').toString().trim().toUpperCase();
+            const inv = (document.getElementById('invoice_number')?.value || '').toString().trim().toUpperCase();
+            return inv ? `${cred}::${inv}` : '';
+        }
+
+        function escapeHtmlInvoice(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        async function ensureInvoiceNumberWarningConfirmed({ moveFocusOnProceed = false } = {}) {
+            const invEl = document.getElementById('invoice_number');
+            const dateEl = document.getElementById('invoice_date');
+            const invRaw = (invEl ? invEl.value : '').trim();
+            if (!invRaw) {
+                if (moveFocusOnProceed && dateEl) dateEl.focus();
+                return true;
+            }
+
+            const currentKey = getInvoiceWarningKey();
+            if (confirmedInvoiceWarningKey && confirmedInvoiceWarningKey === currentKey) {
+                if (moveFocusOnProceed && dateEl) dateEl.focus();
+                return true;
+            }
+
+            if (isInvoiceWarningDialogOpen || (typeof Swal !== 'undefined' && Swal.isVisible())) {
+                return false;
+            }
+
+            const credVal = (document.getElementById('creditor')?.value || '').toString().trim();
+            const activeOrderId = (typeof ordersid !== 'undefined' && ordersid)
+                ? ordersid
+                : ((typeof order_id !== 'undefined' && order_id) ? order_id : '');
+
+            try {
+                const res = await axios.get("{{ route('receiving.checkInvoiceNumber') }}", {
+                    params: {
+                        invoice_number: invRaw,
+                        creditor_code: credVal,
+                        order_id: activeOrderId,
+                        receiving_id: (typeof receiving_id !== 'undefined' && receiving_id) ? receiving_id : ''
+                    }
+                });
+
+                const check = res.data || {};
+                if (!check.has_warning) {
+                    confirmedInvoiceWarningKey = currentKey;
+                    if (moveFocusOnProceed && dateEl) dateEl.focus();
+                    return true;
+                }
+
+                const warnings = Array.isArray(check.suspicious_reasons) ? check.suspicious_reasons.slice() : [];
+                if (check.duplicate_match) {
+                    const dup = check.duplicate_match;
+                    const ntCode = dup.receiving_details_code || '-';
+                    const orCode = dup.receiving_code ? ` (${dup.receiving_code})` : '';
+                    const tgl = dup.invoice_date ? `, Tgl: ${escapeHtmlInvoice(dup.invoice_date)}` : '';
+                    warnings.push(`Nomor faktur <strong>${escapeHtmlInvoice(invRaw)}</strong> sudah pernah tercatat di PBF & cabang ini pada penerimaan <strong>${escapeHtmlInvoice(ntCode + orCode)}</strong>${tgl}.`);
+                }
+
+                isInvoiceWarningDialogOpen = true;
+                const result = await Swal.fire({
+                    icon: 'warning',
+                    title: 'Periksa Kembali Nomor Faktur',
+                    html: `<div class="text-left text-xs leading-relaxed space-y-2 text-slate-700">
+                        <ul class="list-disc pl-5 space-y-1 text-amber-800">${warnings.map(msg => `<li>${msg}</li>`).join('')}</ul>
+                        <p class="text-[11px] text-slate-500 pt-1">Jika nomor faktur sudah benar sesuai dokumen fisik PBF, tekan <strong>Enter</strong> (atau klik <strong>Tetap Gunakan</strong>) untuk melanjutkan.</p>
+                    </div>`,
+                    showCancelButton: true,
+                    confirmButtonText: 'Tetap Gunakan (Enter)',
+                    cancelButtonText: 'Perbaiki Nomor',
+                    confirmButtonColor: '#d97706',
+                    cancelButtonColor: '#2563eb',
+                    focusConfirm: true,
+                    allowEnterKey: true,
+                    returnFocus: false,
+                });
+                isInvoiceWarningDialogOpen = false;
+
+                if (result.isConfirmed) {
+                    confirmedInvoiceWarningKey = currentKey;
+                    if (moveFocusOnProceed && dateEl) {
+                        setTimeout(() => dateEl.focus(), 40);
+                    }
+                    return true;
+                }
+
+                setTimeout(() => {
+                    if (invEl) {
+                        invEl.focus();
+                        invEl.select();
+                    }
+                }, 40);
+                return false;
+            } catch (e) {
+                isInvoiceWarningDialogOpen = false;
+                if (moveFocusOnProceed && dateEl) dateEl.focus();
+                return true;
+            }
+        }
 
         function syncActiveDraftFakturSummary() {
             const credEl = document.getElementById('creditor');
@@ -1877,7 +1985,7 @@
             calculateVisualTotal();
         }
 
-        function addItem() {
+        async function addItem() {
             if (isAddingItem) return;
 
             if (!receiving_id) {
@@ -1886,6 +1994,11 @@
                     message: 'ID Penerimaan tidak ditemukan. Silakan muat ulang halaman!',
                     position: 'topRight'
                 });
+                return;
+            }
+
+            const invoiceConfirmed = await ensureInvoiceNumberWarningConfirmed({ moveFocusOnProceed: false });
+            if (!invoiceConfirmed) {
                 return;
             }
 
@@ -2315,11 +2428,22 @@
                 addItem();
             }
         });
-        invoice_number.addEventListener('input', syncActiveDraftFakturSummary);
+        invoice_number.addEventListener('input', function () {
+            confirmedInvoiceWarningKey = '';
+            syncActiveDraftFakturSummary();
+        });
         invoice_number.addEventListener('change', syncActiveDraftFakturSummary);
+        invoice_number.addEventListener('blur', function () {
+            if (!isInvoiceWarningDialogOpen && !(typeof Swal !== 'undefined' && Swal.isVisible())) {
+                ensureInvoiceNumberWarningConfirmed({ moveFocusOnProceed: false });
+            }
+        });
         invoice_number.addEventListener('keydown', function (e) {
             if (e.key == 'Enter') {
-                invoice_date.focus();
+                e.preventDefault();
+                setTimeout(() => {
+                    ensureInvoiceNumberWarningConfirmed({ moveFocusOnProceed: true });
+                }, 20);
             }
         });
         invoice_date.addEventListener('keydown', function (e) {

@@ -112,6 +112,10 @@
                                 @php
                                     $itemsCount = $rd->receiving_items->count();
                                     $isPaidLocked = (int) ($rd->payments_count ?? 0) > 0;
+                                    $hasReturnLocked = (int) ($rd->purchase_returns_count ?? 0) > 0;
+                                    $isInvoiceLocked = $isPaidLocked || $hasReturnLocked;
+                                    $canChangeInvoiceNumber = !$isInvoiceLocked || !empty($canEditPaidInvoice);
+                                    $latestInvoiceRevision = $rd->relationLoaded('invoiceRevisions') ? $rd->invoiceRevisions->first() : null;
                                 @endphp
                                 <!-- Group Header for this Nomor Terima -->
                                 <tr class="bg-blue-50/70 border-t border-b border-blue-100" data-revision-detail-header data-detail-id="{{ $rd->id }}"
@@ -121,12 +125,10 @@
                                             <span class="text-xs font-bold text-blue-900 font-mono tracking-wide">
                                                 Nomor Terima: {{ $rd->receiving_details_code }}
                                             </span>
-                                            @if ($rd->invoice_number)
-                                                <span
-                                                    class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-blue-100 text-blue-800">
-                                                    No Faktur: {{ $rd->invoice_number }}
-                                                </span>
-                                            @endif
+                                            <span
+                                                class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium {{ $rd->invoice_number ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-600' }}">
+                                                No Faktur: {{ $rd->invoice_number ?: '-' }}
+                                            </span>
                                             @if ($rd->invoice_date)
                                                 <span class="text-[11px] text-gray-500">
                                                     (Tgl: {{ $rd->invoice_date }})
@@ -140,17 +142,55 @@
                                                     Sudah Dibayar di Finance (Terkunci)
                                                 </span>
                                             @endif
+                                            @if ($hasReturnLocked)
+                                                <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-100 text-rose-800 border border-rose-200">
+                                                    Ada Retur Pembelian ({{ (int) $rd->purchase_returns_count }})
+                                                </span>
+                                            @endif
+                                            @if ($latestInvoiceRevision)
+                                                <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200"
+                                                    title="Direvisi oleh {{ $latestInvoiceRevision->reviser?->name ?? 'User' }} pada {{ $latestInvoiceRevision->created_at?->format('d/m/Y H:i') }} — Alasan: {{ $latestInvoiceRevision->reason }}">
+                                                    Revisi No. Faktur ({{ $latestInvoiceRevision->old_invoice_number ?: '-' }} &rarr; {{ $latestInvoiceRevision->new_invoice_number }})
+                                                </span>
+                                            @endif
                                         </div>
                                     </td>
                                     <td colspan="3" class="px-4 py-2.5 text-right">
                                         @if ($isPaidLocked)
-                                            <span
-                                                class="inline-flex items-center px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"
-                                                title="Batalkan pembayaran di menu Finance terlebih dahulu untuk merevisi atau menghapus Nomor Terima ini">
-                                                Terkunci (Sudah Dibayar)
-                                            </span>
+                                            <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                                @if ($canChangeInvoiceNumber)
+                                                    <button type="button"
+                                                        data-detail-id="{{ $rd->id }}"
+                                                        data-receiving-code="{{ $rd->receiving_details_code }}"
+                                                        data-invoice-number="{{ $rd->invoice_number ?? '' }}"
+                                                        data-is-locked="1"
+                                                        data-return-count="{{ (int) ($rd->purchase_returns_count ?? 0) }}"
+                                                        onclick="openEditInvoiceModal(this)"
+                                                        class="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold rounded-lg shadow-xs transition-all flex items-center gap-1 cursor-pointer"
+                                                        title="Koreksi Nomor Faktur khusus Admin/Finance/GM/HO tanpa mengubah item atau nominal">
+                                                        Ubah No. Faktur
+                                                    </button>
+                                                @endif
+                                                <span
+                                                    class="inline-flex items-center px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"
+                                                    title="Batalkan pembayaran di menu Finance terlebih dahulu untuk merevisi item atau menghapus Nomor Terima ini">
+                                                    Terkunci (Sudah Dibayar)
+                                                </span>
+                                            </div>
                                         @else
-                                            <div class="inline-flex items-center gap-1.5">
+                                            <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                                @if ($canChangeInvoiceNumber)
+                                                    <button type="button"
+                                                        data-detail-id="{{ $rd->id }}"
+                                                        data-receiving-code="{{ $rd->receiving_details_code }}"
+                                                        data-invoice-number="{{ $rd->invoice_number ?? '' }}"
+                                                        data-is-locked="{{ $hasReturnLocked ? '1' : '0' }}"
+                                                        data-return-count="{{ (int) ($rd->purchase_returns_count ?? 0) }}"
+                                                        onclick="openEditInvoiceModal(this)"
+                                                        class="px-2.5 py-1 bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-semibold rounded-lg shadow-xs transition-all flex items-center gap-1 cursor-pointer">
+                                                        Ubah No. Faktur
+                                                    </button>
+                                                @endif
                                                 <!-- Tambah Obat button -->
                                                 <button type="button" data-details-id="{{ $rd->id }}"
                                                     data-details-code="{{ $rd->receiving_details_code }}"
@@ -699,6 +739,51 @@
                                 </svg>
                             </button>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== MODAL UBAH NOMOR FAKTUR ==================== -->
+            <div id="editInvoiceNumberModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center z-50 p-4">
+                <div class="bg-white rounded-2xl p-6 w-full max-w-lg space-y-4 shadow-2xl">
+                    <div class="flex items-center justify-between border-b pb-3">
+                        <div>
+                            <h2 class="text-base font-bold text-gray-800">Ubah Nomor Faktur</h2>
+                            <p class="text-xs text-gray-500">Nomor Terima: <span id="edit_inv_receiving_code" class="font-mono font-semibold text-blue-700"></span></p>
+                        </div>
+                        <button type="button" onclick="closeEditInvoiceModal()"
+                            class="text-gray-400 hover:text-gray-600 text-lg font-bold">&times;</button>
+                    </div>
+
+                    <input type="hidden" id="edit_inv_detail_id">
+
+                    <div id="edit_inv_locked_notice" class="hidden rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 leading-relaxed">
+                        <strong>Mode Koreksi Admin/Finance/GM:</strong> Faktur ini sudah memiliki pembayaran Finance atau Retur Pembelian. Perubahan hanya mengganti nomor faktur (dan menyinkronkan Retur Pembelian terkait) tanpa mengubah item maupun nominal hutang.
+                    </div>
+
+                    <div class="space-y-3">
+                        <div>
+                            <label class="block text-xs font-semibold text-gray-500 mb-1">Nomor Faktur Saat Ini</label>
+                            <input id="edit_inv_old_number" type="text" readonly
+                                class="w-full rounded-lg border border-gray-200 bg-gray-100 px-3 py-2 text-xs font-mono text-gray-600">
+                        </div>
+                        <div>
+                            <label for="edit_inv_new_number" class="block text-xs font-semibold text-gray-700 mb-1">Nomor Faktur Baru <span class="text-red-500">*</span></label>
+                            <input id="edit_inv_new_number" type="text" placeholder="Masukkan nomor faktur fisik dari PBF..."
+                                class="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                        </div>
+                        <div>
+                            <label for="edit_inv_reason" class="block text-xs font-semibold text-gray-700 mb-1">Alasan Perubahan <span class="text-red-500">*</span></label>
+                            <input id="edit_inv_reason" type="text" placeholder="Contoh: Salah ketik input awal (sebelumnya 1234567)"
+                                class="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end gap-2 pt-3 border-t">
+                        <button type="button" onclick="closeEditInvoiceModal()"
+                            class="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700">Batal</button>
+                        <button type="button" id="submitEditInvoiceBtn" onclick="submitEditInvoiceNumber()"
+                            class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs">Simpan Nomor Faktur</button>
                     </div>
                 </div>
             </div>

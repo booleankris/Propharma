@@ -147,6 +147,11 @@ class PermissionCatalog
                         'description' => 'Menggabungkan atau membatalkan pemindahan item antar BPBA pada faktur gabungan.',
                         'roles' => ['HO', 'administrator', 'General Manager', 'manager', 'Manager', 'Koordinator', 'koordinator', 'operator', 'Operator', 'Gudang PMI'],
                     ],
+                    'receiving.edit_paid_invoice_number' => [
+                        'label' => 'Ubah Nomor Faktur yang Sudah Dibayar / Diretur',
+                        'description' => 'Mengoreksi nomor faktur (tanpa mengubah item/nominal) pada faktur yang sudah memiliki pembayaran Finance atau retur pembelian.',
+                        'roles' => ['administrator', 'General Manager', 'Finance', 'HO'],
+                    ],
                     'orders.retur' => [
                         'label' => 'Retur Pembelian (Order Lama)',
                         'description' => 'Proses retur barang pembelian ke PBF/Supplier (/returorder).',

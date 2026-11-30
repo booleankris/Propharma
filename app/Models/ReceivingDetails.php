@@ -75,6 +75,16 @@ class ReceivingDetails extends Model
         return $this->hasMany(FinancePayment::class, 'receiving_detail_id');
     }
 
+    public function purchaseReturns()
+    {
+        return $this->hasMany(PurchaseReturn::class, 'receiving_id');
+    }
+
+    public function invoiceRevisions()
+    {
+        return $this->hasMany(ReceivingInvoiceRevision::class, 'receiving_details_id')->orderByDesc('id');
+    }
+
     /**
      * Faktur dianggap 100% pasti sudah diterima/masuk stok jika memiliki minimal
      * satu item dengan batches_id terisi.

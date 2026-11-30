@@ -870,6 +870,173 @@
         }
 
 
+        // ================== UBAH NOMOR FAKTUR ==================
+        function openEditInvoiceModal(btn) {
+            const detailId = btn?.dataset?.detailId || '';
+            const receivingCode = btn?.dataset?.receivingCode || '-';
+            const oldNumber = btn?.dataset?.invoiceNumber || '';
+            const isLocked = btn?.dataset?.isLocked === '1';
+
+            document.getElementById('edit_inv_detail_id').value = detailId;
+            document.getElementById('edit_inv_receiving_code').textContent = receivingCode;
+            document.getElementById('edit_inv_old_number').value = oldNumber || '-';
+
+            const newInput = document.getElementById('edit_inv_new_number');
+            const reasonInput = document.getElementById('edit_inv_reason');
+            const notice = document.getElementById('edit_inv_locked_notice');
+            if (newInput) newInput.value = oldNumber;
+            if (reasonInput) reasonInput.value = '';
+            if (notice) notice.classList.toggle('hidden', !isLocked);
+
+            const modal = document.getElementById('editInvoiceNumberModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => {
+                if (newInput) {
+                    newInput.focus();
+                    newInput.select();
+                }
+            }, 40);
+        }
+
+        function closeEditInvoiceModal() {
+            const modal = document.getElementById('editInvoiceNumberModal');
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        }
+
+        async function submitEditInvoiceNumber(confirmWarning = false) {
+            const detailId = document.getElementById('edit_inv_detail_id')?.value;
+            const newNumber = (document.getElementById('edit_inv_new_number')?.value || '').trim();
+            const reason = (document.getElementById('edit_inv_reason')?.value || '').trim();
+            const submitBtn = document.getElementById('submitEditInvoiceBtn');
+
+            if (!detailId) return;
+            if (!newNumber) {
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({ icon: 'warning', title: 'Perhatian', text: 'Nomor faktur baru wajib diisi.', confirmButtonColor: '#2563eb' });
+                } else {
+                    alert('Nomor faktur baru wajib diisi.');
+                }
+                return;
+            }
+            if (reason.length < 3) {
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({ icon: 'warning', title: 'Perhatian', text: 'Alasan perubahan wajib diisi (minimal 3 karakter).', confirmButtonColor: '#2563eb' });
+                } else {
+                    alert('Alasan perubahan wajib diisi (minimal 3 karakter).');
+                }
+                return;
+            }
+
+            const originalText = submitBtn ? submitBtn.textContent : '';
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = 'Menyimpan...';
+            }
+
+            try {
+                const res = await axios.post(`/orders/${ORDER_ID}/revision/details/${detailId}/invoice-number`, {
+                    invoice_number: newNumber,
+                    reason,
+                    confirm_warning: confirmWarning ? 1 : 0,
+                }, {
+                    headers: {
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content
+                    }
+                });
+
+                if (res.data?.success) {
+                    closeEditInvoiceModal();
+                    if (typeof Swal !== 'undefined') {
+                        await Swal.fire({
+                            icon: 'success',
+                            title: 'Berhasil',
+                            text: res.data.message,
+                            confirmButtonColor: '#2563eb'
+                        });
+                    } else {
+                        alert(res.data.message);
+                    }
+                    location.reload();
+                }
+            } catch (err) {
+                const status = err.response?.status;
+                const data = err.response?.data || {};
+                if (status === 409 && data.requires_confirmation) {
+                    const warn = data.warning || {};
+                    const items = Array.isArray(warn.suspicious_reasons) ? warn.suspicious_reasons.slice() : [];
+                    if (warn.duplicate_match) {
+                        const dup = warn.duplicate_match;
+                        items.push(`Sudah dipakai di penerimaan lain: ${dup.receiving_details_code || '-'}${dup.receiving_code ? ' (' + dup.receiving_code + ')' : ''}`);
+                    }
+                    if (typeof Swal !== 'undefined') {
+                        const confirmRes = await Swal.fire({
+                            icon: 'warning',
+                            title: 'Konfirmasi Nomor Faktur',
+                            html: `<div class="text-left text-xs space-y-2 text-slate-700"><ul class="list-disc pl-5 space-y-1 text-amber-800">${items.map(i => `<li>${i}</li>`).join('')}</ul><p class="text-[11px] text-slate-500">Tekan <strong>Enter</strong> atau klik <strong>Tetap Simpan</strong> untuk melanjutkan.</p></div>`,
+                            showCancelButton: true,
+                            confirmButtonText: 'Tetap Simpan (Enter)',
+                            cancelButtonText: 'Perbaiki Nomor',
+                            confirmButtonColor: '#d97706',
+                            cancelButtonColor: '#2563eb',
+                            focusConfirm: true,
+                            allowEnterKey: true,
+                        });
+                        if (confirmRes.isConfirmed) {
+                            if (submitBtn) {
+                                submitBtn.disabled = false;
+                                submitBtn.textContent = originalText;
+                            }
+                            return submitEditInvoiceNumber(true);
+                        }
+                    } else if (confirm(items.join('\n') || data.message)) {
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                            submitBtn.textContent = originalText;
+                        }
+                        return submitEditInvoiceNumber(true);
+                    }
+                    return;
+                }
+
+                const msg = data.message || 'Gagal mengubah nomor faktur.';
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({ icon: 'error', title: 'Gagal', text: msg, confirmButtonColor: '#2563eb' });
+                } else {
+                    alert(msg);
+                }
+            } finally {
+                if (submitBtn) {
+                    submitBtn.disabled = false;
+                    submitBtn.textContent = originalText;
+                }
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function () {
+            const newInvInput = document.getElementById('edit_inv_new_number');
+            const reasonInvInput = document.getElementById('edit_inv_reason');
+            if (newInvInput) {
+                newInvInput.addEventListener('keydown', function (e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (reasonInvInput) reasonInvInput.focus();
+                    }
+                });
+            }
+            if (reasonInvInput) {
+                reasonInvInput.addEventListener('keydown', function (e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        submitEditInvoiceNumber();
+                    }
+                });
+            }
+        });
+
     Object.assign(window, {
         parseRupiah,
         formatRupiah,
@@ -899,6 +1066,9 @@
         submitUnifiedMerge,
         openMoveItemModal,
         openMergeModal,
-        deleteEmptyDetails
+        deleteEmptyDetails,
+        openEditInvoiceModal,
+        closeEditInvoiceModal,
+        submitEditInvoiceNumber
     });
 })();
