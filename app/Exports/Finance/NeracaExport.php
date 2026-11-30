@@ -264,21 +264,12 @@ class NeracaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             $sheet->getStyle("A{$bRow}:E{$bRow}")->getFont()->setBold(true);
         }
 
-        // 7. Number format: tampilkan desimal apa adanya jika ada pecahan (tanpa dibulatkan ke integer)
+        // 7. Number format: tampilkan bilangan bulat tanpa 2 angka di belakang koma
         $numFormatInt = '#,##0;(#,##0);"-"';
-        $numFormatDec = '#,##0.00;(#,##0.00);"-"';
         $labaNumFormatInt = '#,##0;(#,##0);0';
-        $labaNumFormatDec = '#,##0.00;(#,##0.00);0';
         for ($r = $dataStartRow; $r <= $this->lastRow; $r++) {
-            $isYellow = in_array($r, $this->yellowRows, true);
+            $fmt = in_array($r, $this->yellowRows, true) ? $labaNumFormatInt : $numFormatInt;
             foreach (['C', 'D', 'E'] as $col) {
-                $val = $sheet->getCell("{$col}{$r}")->getValue();
-                $hasDecimals = is_numeric($val) && abs((float) $val - round((float) $val)) >= 0.005;
-                if ($isYellow) {
-                    $fmt = $hasDecimals ? $labaNumFormatDec : $labaNumFormatInt;
-                } else {
-                    $fmt = $hasDecimals ? $numFormatDec : $numFormatInt;
-                }
                 $sheet->getStyle("{$col}{$r}")->getNumberFormat()->setFormatCode($fmt);
             }
         }

@@ -900,9 +900,9 @@ class SuppliesController extends Controller
 
         $query = DB::table('medicine_transfer_items as mti')
             ->join('medicine_transfers as mt', 'mt.id', '=', 'mti.medicine_transfer_id')
-            ->leftJoin('pharmacies as dest_pharmacy', 'dest_pharmacy.id', '=', 'mt.destination_pharmacy_id')
             ->leftJoin('batches as src_batch', 'src_batch.id', '=', 'mti.source_batches_id')
             ->leftJoin('batches as dst_batch', 'dst_batch.id', '=', 'mti.batches_id')
+            ->leftJoin('pharmacies as dest_pharmacy', 'dest_pharmacy.id', '=', DB::raw('COALESCE(mt.destination_pharmacy_id, dst_batch.pharmacy_id)'))
             ->leftJoin('pharmacies as src_pharmacy', 'src_pharmacy.id', '=', DB::raw('COALESCE(mt.source_pharmacy_id, src_batch.pharmacy_id)'))
             ->leftJoin('users as sender_user', 'sender_user.id', '=', 'mt.sent_by')
             ->leftJoin('users as creator_user', 'creator_user.id', '=', 'mt.user_id')
@@ -934,16 +934,12 @@ class SuppliesController extends Controller
             ->where(DB::raw('COALESCE(mti.original_qty, mti.qty)'), '>', 0);
 
         if ($canSeeWarehouse) {
-            $query->where(function ($q) use ($warehouseId) {
-                $q->whereNull('mt.destination_pharmacy_id')
-                  ->orWhere('mt.destination_pharmacy_id', '!=', $warehouseId);
-            });
+            $query->whereRaw('COALESCE(mt.destination_pharmacy_id, dst_batch.pharmacy_id, 0) != ?', [$warehouseId]);
         }
 
-        $query->where(function ($q) {
-            $q->whereNull('mt.destination_pharmacy_id')
-              ->orWhereRaw('COALESCE(mt.source_pharmacy_id, src_batch.pharmacy_id, 0) != mt.destination_pharmacy_id');
-        });
+        $query->whereRaw(
+            'COALESCE(mt.destination_pharmacy_id, dst_batch.pharmacy_id, 0) != 0 AND COALESCE(mt.source_pharmacy_id, src_batch.pharmacy_id, 0) != COALESCE(mt.destination_pharmacy_id, dst_batch.pharmacy_id, 0)'
+        );
 
         if (!$hasDateFilter && $opDate) {
             $query->whereDate('mt.created_at', '>', $opDate);
@@ -961,7 +957,7 @@ class SuppliesController extends Controller
             'mt.created_at as transfer_date',
             DB::raw('COALESCE(mt.source_pharmacy_id, src_batch.pharmacy_id) as effective_source_pharmacy_id'),
             'src_pharmacy.name as source_name',
-            'mt.destination_pharmacy_id',
+            DB::raw('COALESCE(mt.destination_pharmacy_id, dst_batch.pharmacy_id) as destination_pharmacy_id'),
             'dest_pharmacy.name as destination_name',
             DB::raw('COALESCE(src_batch.name, dst_batch.name, "-") as batch_name'),
             DB::raw('COALESCE(mti.original_qty, mti.qty) as qty'),

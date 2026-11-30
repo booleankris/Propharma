@@ -4,6 +4,12 @@ import TransactionCategory from './Components/TransactionCategory';
 import CashFlowChart from './Components/CashFlowChart';
 import FinanceLayout from './Layouts/FinanceLayout';
 import { formatRupiah } from './Components/Utils';
+
+const formatRingkasanRupiah = (num) => formatRupiah(num, { roundToInteger: true });
+const formatSignedRingkasan = (val) => {
+    const rounded = Math.round(Number(val || 0)) || 0;
+    return `${rounded < 0 ? '−' : ''}${formatRingkasanRupiah(Math.abs(rounded))}`;
+};
 import {
     CreditCard,
     Landmark,
@@ -148,11 +154,11 @@ export default function Dashboard({
     const pendapatan = realtime.pendapatan || { total: 0, pendapatanLain: 0, diskonOff: 0, akumulasi: 0 };
     const laba = realtime.laba || { total: 0, labaDenganStok: 0, selisihPersediaan: 0, marginPersen: 0, akumulasi: 0 };
     const hpp = realtime.hpp || { persen: 0, total: 0, persenAkumulasi: 0, totalAkumulasi: 0 };
-    const isProfitable = Number(laba.total || 0) >= 0;
-    const isAccumulationProfitable = Number(laba.akumulasi || 0) >= 0;
-    const labaDenganStok = Number(laba.labaDenganStok || 0);
-    const selisihPersediaan = Number(laba.selisihPersediaan || 0);
-    const netCashflow = Number(stats.netCashflow || 0);
+    const isProfitable = (Math.round(Number(laba.total || 0)) || 0) >= 0;
+    const isAccumulationProfitable = (Math.round(Number(laba.akumulasi || 0)) || 0) >= 0;
+    const labaDenganStok = Math.round(Number(laba.labaDenganStok || 0)) || 0;
+    const selisihPersediaan = Math.round(Number(laba.selisihPersediaan || 0)) || 0;
+    const netCashflow = Math.round(Number(stats.netCashflow || 0)) || 0;
 
     return (
         <FinanceLayout
@@ -245,16 +251,16 @@ export default function Dashboard({
                         title="Penjualan"
                         icon={ShoppingBag}
                         iconTone="bg-emerald-50 text-emerald-700 border border-emerald-200/70"
-                        value={formatRupiah(penjualan.total)}
+                        value={formatRingkasanRupiah(penjualan.total)}
                         accumulation={(
                             <>
                                 <span>Akumulasi:</span>
-                                <strong className="font-semibold text-slate-700">{formatRupiah(penjualan.akumulasi || 0)}</strong>
+                                <strong className="font-semibold text-slate-700">{formatRingkasanRupiah(penjualan.akumulasi || 0)}</strong>
                             </>
                         )}
                         rows={[
-                            { label: 'Tunai & Bank', value: formatRupiah(penjualan.tunaiBank) },
-                            { label: 'Kredit', value: formatRupiah(penjualan.kredit) },
+                            { label: 'Tunai & Bank', value: formatRingkasanRupiah(penjualan.tunaiBank) },
+                            { label: 'Kredit', value: formatRingkasanRupiah(penjualan.kredit) },
                         ]}
                     />
 
@@ -263,16 +269,16 @@ export default function Dashboard({
                         title="Pembelian"
                         icon={PackageCheck}
                         iconTone="bg-blue-50 text-blue-700 border border-blue-200/70"
-                        value={formatRupiah(pembelian.total)}
+                        value={formatRingkasanRupiah(pembelian.total)}
                         accumulation={(
                             <>
                                 <span>Akumulasi:</span>
-                                <strong className="font-semibold text-slate-700">{formatRupiah(pembelian.akumulasi || 0)}</strong>
+                                <strong className="font-semibold text-slate-700">{formatRingkasanRupiah(pembelian.akumulasi || 0)}</strong>
                             </>
                         )}
                         rows={[
-                            { label: 'Total Faktur', value: formatRupiah(pembelian.fakturBruto) },
-                            { label: 'Retur Beli', value: `−${formatRupiah(pembelian.retur)}`, valueClassName: 'text-rose-600' },
+                            { label: 'Total Faktur', value: formatRingkasanRupiah(pembelian.fakturBruto) },
+                            { label: 'Retur Beli', value: `−${formatRingkasanRupiah(pembelian.retur)}`, valueClassName: 'text-rose-600' },
                         ]}
                     />
 
@@ -281,12 +287,12 @@ export default function Dashboard({
                         title="Biaya"
                         icon={Wallet}
                         iconTone="bg-rose-50 text-rose-700 border border-rose-200/70"
-                        value={formatRupiah(biaya.total)}
+                        value={formatRingkasanRupiah(biaya.total)}
                         valueClassName="text-rose-700"
                         accumulation={(
                             <>
                                 <span>Akumulasi:</span>
-                                <strong className="font-semibold text-rose-600">{formatRupiah(biaya.akumulasi || 0)}</strong>
+                                <strong className="font-semibold text-rose-600">{formatRingkasanRupiah(biaya.akumulasi || 0)}</strong>
                             </>
                         )}
                         note="Pengeluaran biaya operasional"
@@ -299,17 +305,17 @@ export default function Dashboard({
                         title="Pendapatan"
                         icon={CircleDollarSign}
                         iconTone="bg-teal-50 text-teal-700 border border-teal-200/70"
-                        value={formatRupiah(pendapatan.total)}
+                        value={formatRingkasanRupiah(pendapatan.total)}
                         valueClassName="text-teal-700"
                         accumulation={(
                             <>
                                 <span>Akumulasi:</span>
-                                <strong className="font-semibold text-teal-700">{formatRupiah(pendapatan.akumulasi || 0)}</strong>
+                                <strong className="font-semibold text-teal-700">{formatRingkasanRupiah(pendapatan.akumulasi || 0)}</strong>
                             </>
                         )}
                         rows={[
-                            { label: 'Lain-lain', value: formatRupiah(pendapatan.pendapatanLain) },
-                            { label: 'Diskon Off', value: formatRupiah(pendapatan.diskonOff), valueClassName: 'text-indigo-600' },
+                            { label: 'Lain-lain', value: formatRingkasanRupiah(pendapatan.pendapatanLain) },
+                            { label: 'Diskon Off', value: formatRingkasanRupiah(pendapatan.diskonOff), valueClassName: 'text-indigo-600' },
                         ]}
                         footerLabel="Tambahkan Pendapatan"
                         footerTone="text-teal-700"
@@ -324,25 +330,25 @@ export default function Dashboard({
                                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
                                 : 'bg-rose-50 text-rose-700 border border-rose-200/70'
                         }
-                        value={`${isProfitable ? '' : '−'}${formatRupiah(Math.abs(laba.total))}`}
+                        value={formatSignedRingkasan(laba.total)}
                         valueClassName={isProfitable ? 'text-emerald-700' : 'text-rose-600'}
                         accumulation={(
                             <>
                                 <span>Akumulasi:</span>
                                 <strong className={`font-semibold ${isAccumulationProfitable ? 'text-emerald-700' : 'text-rose-600'}`}>
-                                    {isAccumulationProfitable ? '' : '−'}{formatRupiah(Math.abs(laba.akumulasi || 0))}
+                                    {formatSignedRingkasan(laba.akumulasi || 0)}
                                 </strong>
                             </>
                         )}
                         rows={[
                             {
                                 label: 'Laba Dengan Stok',
-                                value: `${labaDenganStok >= 0 ? '' : '−'}${formatRupiah(Math.abs(labaDenganStok))}`,
+                                value: formatSignedRingkasan(labaDenganStok),
                                 valueClassName: labaDenganStok >= 0 ? 'text-slate-700' : 'text-rose-600',
                             },
                             {
                                 label: 'Selisih Persediaan',
-                                value: `${selisihPersediaan >= 0 ? '' : '−'}${formatRupiah(Math.abs(selisihPersediaan))}`,
+                                value: formatSignedRingkasan(selisihPersediaan),
                                 valueClassName: selisihPersediaan >= 0 ? 'text-emerald-700' : 'text-rose-600',
                             },
                             {
@@ -368,7 +374,7 @@ export default function Dashboard({
                             </>
                         )}
                         rows={[
-                            { label: 'Nominal HPP', value: formatRupiah(pembelian.total) },
+                            { label: 'Nominal HPP', value: formatRingkasanRupiah(pembelian.total) },
                         ]}
                         formula="Total Pembelian / Penjualan"
                     />
@@ -381,7 +387,7 @@ export default function Dashboard({
                         title="Saldo Kas & Bank"
                         icon={Landmark}
                         iconTone="bg-blue-50 text-blue-700 border border-blue-200/70"
-                        value={formatRupiah(stats.totalSaldoKasBank || 0)}
+                        value={formatRingkasanRupiah(stats.totalSaldoKasBank || 0)}
                         valueClassName={Number(stats.totalSaldoKasBank || 0) < 0 ? 'text-rose-600' : 'text-slate-900'}
                         valueSizeClass="fin-balance-value"
                         footerLabel={`Lihat ${stats.accountsCount || accounts.length || 0} akun kas & bank`}
@@ -393,7 +399,7 @@ export default function Dashboard({
                         title="Hutang Dagang (Pembelian)"
                         icon={CreditCard}
                         iconTone="bg-rose-50 text-rose-700 border border-rose-200/70"
-                        value={formatRupiah(stats.totalSisaHutang || 0)}
+                        value={formatRingkasanRupiah(stats.totalSisaHutang || 0)}
                         valueClassName="text-rose-600"
                         valueSizeClass="fin-balance-value"
                         footerLabel={`${stats.countHutangBelumLunas || 0} Faktur Belum Lunas`}
@@ -405,7 +411,7 @@ export default function Dashboard({
                         title="Piutang Dagang (Penjualan Kredit)"
                         icon={ShoppingCart}
                         iconTone="bg-amber-50 text-amber-700 border border-amber-200/70"
-                        value={formatRupiah(stats.totalSisaPiutang || 0)}
+                        value={formatRingkasanRupiah(stats.totalSisaPiutang || 0)}
                         valueClassName="text-amber-700"
                         valueSizeClass="fin-balance-value"
                         footerLabel={`${stats.countPiutangBelumBayar || 0} Tagihan Belum Dibayar`}
@@ -417,14 +423,14 @@ export default function Dashboard({
                         title="Nilai Stok"
                         icon={Boxes}
                         iconTone="bg-purple-50 text-purple-700 border border-purple-200/70"
-                        value={formatRupiah(stats.totalNilaiStok || stats.nilaiStok?.total || 0)}
+                        value={formatRingkasanRupiah(stats.totalNilaiStok || stats.nilaiStok?.total || 0)}
                         valueClassName="text-purple-700"
                         valueSizeClass="fin-balance-value"
                         rows={
                             stats.nilaiStok?.isPmi
                                 ? [
-                                    { label: 'Etalase', value: formatRupiah(stats.nilaiStok?.etalase || 0) },
-                                    { label: 'Gudang', value: formatRupiah(stats.nilaiStok?.gudang || 0) },
+                                    { label: 'Etalase', value: formatRingkasanRupiah(stats.nilaiStok?.etalase || 0) },
+                                    { label: 'Gudang', value: formatRingkasanRupiah(stats.nilaiStok?.gudang || 0) },
                                 ]
                                 : undefined
                         }
@@ -453,7 +459,7 @@ export default function Dashboard({
                         </div>
 
                         <div className="mt-4">
-                            <CashFlowChart incoming={stats.kasMasuk} outgoing={stats.kasKeluar} />
+                            <CashFlowChart incoming={stats.kasMasuk} outgoing={stats.kasKeluar} roundDecimals />
                         </div>
 
                         <div className="fin-flow-summary">
@@ -463,7 +469,7 @@ export default function Dashboard({
                                     <span className="fin-flow-stat-label text-emerald-900">Kas Masuk (Debit)</span>
                                 </div>
                                 <div className="fin-flow-stat-value text-emerald-700">
-                                    +{formatRupiah(stats.kasMasuk || 0)}
+                                    +{formatRingkasanRupiah(stats.kasMasuk || 0)}
                                 </div>
                                 <p className="text-[11px] text-slate-500 mt-0.5">Piutang, penjualan &amp; pendapatan</p>
                             </div>
@@ -474,7 +480,7 @@ export default function Dashboard({
                                     <span className="fin-flow-stat-label text-rose-900">Kas Keluar (Kredit)</span>
                                 </div>
                                 <div className="fin-flow-stat-value text-rose-700">
-                                    −{formatRupiah(stats.kasKeluar || 0)}
+                                    −{formatRingkasanRupiah(stats.kasKeluar || 0)}
                                 </div>
                                 <p className="text-[11px] text-slate-500 mt-0.5">Hutang, pembelian tunai &amp; biaya</p>
                             </div>
@@ -489,7 +495,7 @@ export default function Dashboard({
                                     <span className="fin-flow-stat-label text-slate-800">Arus Bersih (Net Flow)</span>
                                 </div>
                                 <div className={`fin-flow-stat-value ${netCashflow >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                    {netCashflow >= 0 ? '+ ' : ''}{formatRupiah(netCashflow)}
+                                    {netCashflow >= 0 ? '+ ' : ''}{formatRingkasanRupiah(netCashflow)}
                                 </div>
                                 <p className="text-[11px] text-slate-500 mt-0.5">Selisih kas masuk &amp; keluar</p>
                             </div>
@@ -544,7 +550,7 @@ export default function Dashboard({
 
                                         <div className="fin-due-amount">
                                             <div className="font-bold text-red-600 text-sm fin-tabular">
-                                                {formatRupiah(h.sisa_bayar)}
+                                                {formatRingkasanRupiah(h.sisa_bayar)}
                                             </div>
                                             <Link
                                                 href={`/finance/hutang?search=${encodeURIComponent(h.no_faktur || h.no_penerimaan || '')}`}
@@ -625,7 +631,7 @@ export default function Dashboard({
                                             <td className="text-right whitespace-nowrap">
                                                 {m.direction === 'IN' ? (
                                                     <span className="font-bold text-emerald-600 inline-flex items-center gap-1">
-                                                        <ArrowDownLeft className="w-3 h-3" />+{formatRupiah(m.amount)}
+                                                        <ArrowDownLeft className="w-3 h-3" />+{formatRingkasanRupiah(m.amount)}
                                                     </span>
                                                 ) : (
                                                     <span className="text-slate-400">-</span>
@@ -634,7 +640,7 @@ export default function Dashboard({
                                             <td className="text-right whitespace-nowrap">
                                                 {m.direction === 'OUT' ? (
                                                     <span className="font-bold text-rose-600 inline-flex items-center gap-1">
-                                                        <ArrowUpRight className="w-3 h-3" />-{formatRupiah(m.amount)}
+                                                        <ArrowUpRight className="w-3 h-3" />-{formatRingkasanRupiah(m.amount)}
                                                     </span>
                                                 ) : (
                                                     <span className="text-slate-400">-</span>

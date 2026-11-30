@@ -101,11 +101,18 @@ class StockDataReportService
             }
         }
 
-        // 4. Movements from items_log (statuses 1..9)
+        // 4. Movements from items_log (statuses 1..9), termasuk log tanpa batches_id (mis. REV-DEL-* / penjualan untracked)
         $logsQuery = DB::table('items_log')
-            ->join('batches', 'batches.id', '=', 'items_log.batches_id')
+            ->leftJoin('batches', 'batches.id', '=', 'items_log.batches_id')
+            ->leftJoin('users', 'users.id', '=', 'items_log.user_id')
             ->when(!$allMedicines, fn($q) => $q->whereIn('items_log.medicine_id', $medicineIds))
-            ->whereIn('batches.pharmacy_id', $allPharmacyIds)
+            ->where(function ($q) use ($allPharmacyIds) {
+                $q->whereIn('batches.pharmacy_id', $allPharmacyIds)
+                  ->orWhere(function ($noBatch) use ($allPharmacyIds) {
+                      $noBatch->whereNull('items_log.batches_id')
+                              ->whereIn('users.pharmacy_id', $allPharmacyIds);
+                  });
+            })
             ->whereIn('items_log.status', [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
         if ($startDate) {
@@ -117,7 +124,7 @@ class StockDataReportService
 
         $logs = $logsQuery->select([
             'items_log.medicine_id',
-            'batches.pharmacy_id',
+            DB::raw('COALESCE(batches.pharmacy_id, users.pharmacy_id) as pharmacy_id'),
             'items_log.status',
             'items_log.type',
             'items_log.date',
@@ -212,18 +219,14 @@ class StockDataReportService
                 $q->whereNull('mti.source_type')
                   ->orWhere('mti.source_type', '!=', 'retur_gudang');
             })
-            ->where(function ($q) {
-                $q->whereNull('mt.destination_pharmacy_id')
-                  ->orWhereRaw('COALESCE(mt.source_pharmacy_id, src_batches.pharmacy_id, 0) != mt.destination_pharmacy_id');
-            })
+            ->whereRaw(
+                'COALESCE(mt.destination_pharmacy_id, dst_batches.pharmacy_id, 0) != 0 AND COALESCE(mt.source_pharmacy_id, src_batches.pharmacy_id, 0) != COALESCE(mt.destination_pharmacy_id, dst_batches.pharmacy_id, 0)'
+            )
             ->where(DB::raw('COALESCE(mti.original_qty, mti.qty)'), '>', 0);
 
         if ($canSeeWarehouse) {
             // Exclude returns back to Gudang PMI (warehouse consolidation)
-            $transferQuery->where(function ($q) use ($warehouseId) {
-                $q->whereNull('mt.destination_pharmacy_id')
-                  ->orWhere('mt.destination_pharmacy_id', '!=', $warehouseId);
-            });
+            $transferQuery->whereRaw('COALESCE(mt.destination_pharmacy_id, dst_batches.pharmacy_id, 0) != ?', [$warehouseId]);
         }
 
         if ($startDate) {
@@ -236,7 +239,7 @@ class StockDataReportService
         $transfers = $transferQuery->select([
             DB::raw('COALESCE(src_batches.medicine_id, dst_batches.medicine_id, mti.requested_medicine_id) as medicine_id'),
             DB::raw('DATE(mt.created_at) as transfer_date'),
-            'mt.destination_pharmacy_id',
+            DB::raw('COALESCE(mt.destination_pharmacy_id, dst_batches.pharmacy_id) as destination_pharmacy_id'),
             DB::raw('COALESCE(mti.original_qty, mti.qty) as qty'),
         ])->get();
 
@@ -284,6 +287,7 @@ class StockDataReportService
                     $q->whereNull('mti.source_type')
                       ->orWhere('mti.source_type', '!=', 'retur_gudang');
                 })
+                ->whereRaw('COALESCE(mt.source_pharmacy_id, src_batches.pharmacy_id, 0) != 0')
                 ->whereRaw('COALESCE(mt.source_pharmacy_id, src_batches.pharmacy_id, 0) != ?', [$pharmacyId])
                 ->where(DB::raw('COALESCE(mti.original_qty, mti.qty)'), '>', 0);
 

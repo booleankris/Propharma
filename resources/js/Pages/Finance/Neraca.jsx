@@ -3,14 +3,13 @@ import { CircleHelp } from 'lucide-react';
 
 function formatNeracaNumber(val, showZero = false) {
     if (val === '-' || val === null || val === undefined) return showZero ? '0' : '-';
-    const num = Number(val || 0);
-    if (Math.abs(num) < 0.005) return showZero ? '0' : '-';
-    const isNegative = num < 0;
-    const absVal = Math.abs(num);
-    const hasDecimals = Math.abs(absVal - Math.trunc(absVal)) >= 0.005;
+    const rounded = Math.round(Number(val || 0)) || 0;
+    if (rounded === 0) return showZero ? '0' : '-';
+    const isNegative = rounded < 0;
+    const absVal = Math.abs(rounded);
     const formatted = new Intl.NumberFormat('id-ID', {
-        minimumFractionDigits: hasDecimals ? 2 : 0,
-        maximumFractionDigits: 2,
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
     }).format(absVal);
     return isNegative ? `(${formatted})` : formatted;
 }
