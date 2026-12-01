@@ -223,19 +223,19 @@
         {{-- ======================================================== --}}
         {{-- 2. METRIC CARDS (DIPINDAHKAN KE ATAS)                   --}}
         {{-- ======================================================== --}}
-        <div class="grid grid-cols-1 sm:grid-cols-2 {{ isOnlineRole() ? 'lg:grid-cols-3' : 'lg:grid-cols-4' }} gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 {{ isOnlineRole() ? 'lg:grid-cols-3' : 'lg:grid-cols-3 xl:grid-cols-5' }} gap-4">
 
             {{-- Card 1: Penjualan Hari Ini --}}
             <div
                 class="stat-card-glow relative overflow-hidden rounded-2xl border border-blue-200/70 bg-gradient-to-br from-blue-600 via-blue-600 to-indigo-700 p-4 sm:p-5 text-white shadow-md shadow-blue-500/10">
-                <div class="flex items-start justify-between">
-                    <div>
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
                         <span
                             class="text-[11px] font-bold uppercase tracking-wider text-blue-100 flex items-center gap-1.5">
                             <span class="w-1.5 h-1.5 rounded-full bg-blue-300"></span>
                             {{ isOnlineRole() ? 'Penjualan Hari Ini' : 'Penjualan Hari Ini' }}
                         </span>
-                        <h3 class="text-xl sm:text-2xl font-extrabold text-white mt-1 tracking-tight truncate">
+                        <h3 class="{{ isOnlineRole() ? 'text-xl sm:text-2xl' : 'text-xl sm:text-2xl xl:text-lg 2xl:text-xl' }} font-extrabold text-white mt-1 tracking-tight truncate">
                             {{ $today_sales_rp }}</h3>
                     </div>
                     <div
@@ -261,14 +261,14 @@
             {{-- Card 2: Penjualan Bulan Ini --}}
             <div
                 class="stat-card-glow relative overflow-hidden rounded-2xl border border-indigo-200/70 bg-white p-4 sm:p-5 shadow-sm hover:border-indigo-300">
-                <div class="flex items-start justify-between">
-                    <div>
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
                         <span
                             class="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                             <span class="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                            Bulan Ini ({{ date('M Y') }})
+                            Penjualan Bulan Ini ({{ date('M Y') }})
                         </span>
-                        <h3 class="text-xl sm:text-2xl font-extrabold text-slate-800 mt-1 tracking-tight truncate">
+                        <h3 class="{{ isOnlineRole() ? 'text-xl sm:text-2xl' : 'text-xl sm:text-2xl xl:text-lg 2xl:text-xl' }} font-extrabold text-slate-800 mt-1 tracking-tight truncate">
                             {{ $month_sales_rp }}</h3>
                     </div>
                     <div
@@ -321,21 +321,21 @@
                     </div>
                 </div>
             @else
-                {{-- Card 3 (Offline / Gudang): Total Pembelian --}}
+                {{-- Card 3 (Offline / Gudang): Pembelian Hari Ini --}}
                 <div
-                    class="stat-card-glow relative overflow-hidden rounded-2xl border border-emerald-200/70 bg-white p-4 sm:p-5 shadow-sm hover:border-emerald-300">
-                    <div class="flex items-start justify-between">
-                        <div>
+                    class="stat-card-glow relative overflow-hidden rounded-2xl border border-emerald-200/70 bg-gradient-to-br from-emerald-600 via-emerald-600 to-teal-700 p-4 sm:p-5 text-white shadow-md shadow-emerald-500/10">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
                             <span
-                                class="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                                Total Pembelian
+                                class="text-[11px] font-bold uppercase tracking-wider text-emerald-100 flex items-center gap-1.5">
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-300"></span>
+                                Pembelian Hari Ini
                             </span>
-                            <h3 class="text-xl sm:text-2xl font-extrabold text-slate-800 mt-1 tracking-tight truncate">
-                                {{ $total_orders_rp }}</h3>
+                            <h3 class="text-xl sm:text-2xl xl:text-lg 2xl:text-xl font-extrabold text-white mt-1 tracking-tight truncate">
+                                {{ $today_orders_rp }}</h3>
                         </div>
                         <div
-                            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100">
+                            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white backdrop-blur-sm">
                             <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" viewBox="0 0 24 24" fill="none"
                                 stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                                 <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -346,23 +346,56 @@
                         </div>
                     </div>
                     <div
-                        class="mt-3 flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-                        <span>Pengadaan Logistik:</span>
-                        <span class="font-bold text-emerald-600">Pesanan Selesai</span>
+                        class="mt-3 flex items-center justify-between pt-2 border-t border-white/15 text-[11px] text-emerald-100">
+                        <span>Faktur hari ini:</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-800/60 font-bold text-white">{{ $today_qty_orders ?? 0 }} Faktur</span>
                     </div>
                 </div>
 
-                {{-- Card 4 (Offline / Gudang): Total Retur / Ditolak --}}
+                {{-- Card 4 (Offline / Gudang): Pembelian Bulan Ini --}}
+                <div
+                    class="stat-card-glow relative overflow-hidden rounded-2xl border border-teal-200/70 bg-white p-4 sm:p-5 shadow-sm hover:border-teal-300">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <span
+                                class="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                                <span class="w-1.5 h-1.5 rounded-full bg-teal-500"></span>
+                                Pembelian Bulan Ini ({{ date('M Y') }})
+                            </span>
+                            <h3 class="text-xl sm:text-2xl xl:text-lg 2xl:text-xl font-extrabold text-slate-800 mt-1 tracking-tight truncate">
+                                {{ $month_orders_rp }}</h3>
+                        </div>
+                        <div
+                            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-600 border border-teal-100">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" viewBox="0 0 24 24" fill="none"
+                                stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                                <path d="M14 3v4a1 1 0 0 0 1 1h4" />
+                                <path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z" />
+                                <path d="M9 7l1 0" />
+                                <path d="M9 13l6 0" />
+                                <path d="M13 17l2 0" />
+                            </svg>
+                        </div>
+                    </div>
+                    <div
+                        class="mt-3 flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                        <span>Total Akumulasi:</span>
+                        <span class="font-bold text-teal-600">{{ $total_orders_rp }}</span>
+                    </div>
+                </div>
+
+                {{-- Card 5 (Offline / Gudang): Total Retur / Ditolak --}}
                 <div
                     class="stat-card-glow relative overflow-hidden rounded-2xl border border-rose-200/70 bg-white p-4 sm:p-5 shadow-sm hover:border-rose-300">
-                    <div class="flex items-start justify-between">
-                        <div>
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
                             <span
                                 class="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                                 <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
                                 Total Retur
                             </span>
-                            <h3 class="text-xl sm:text-2xl font-extrabold text-slate-800 mt-1 tracking-tight truncate">
+                            <h3 class="text-xl sm:text-2xl xl:text-lg 2xl:text-xl font-extrabold text-slate-800 mt-1 tracking-tight truncate">
                                 {{ $total_reject_rp }}</h3>
                         </div>
                         <div

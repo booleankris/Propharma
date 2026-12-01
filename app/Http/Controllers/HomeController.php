@@ -125,16 +125,54 @@ class HomeController extends Controller
 
         $month_sales = $calcNetSales($monthQuery);
 
-        $total_orders = OrderItems::whereHas('orders', function ($query) use ($pharmacyId) {
-            $targetPharmacyIds = in_array((int) $pharmacyId, [1, 6, 9]) ? [9, 1] : [(int) $pharmacyId];
-            $query->where('status', 2)->whereIn('pharmacy_id', $targetPharmacyIds);
-        })->sum('total');
+        $purchaseToday = Carbon::today();
+        $purchaseTodayStr = $purchaseToday->toDateString();
+        $purchaseMonthStartStr = $purchaseToday->copy()->startOfMonth()->toDateString();
+        $purchaseMonthEndStr = $purchaseToday->copy()->endOfMonth()->toDateString();
+        $targetPurchasePharmacyIds = in_array((int) $pharmacyId, [1, 6, 9], true) ? [9, 1] : [(int) $pharmacyId];
+
+        $today_orders = 0.0;
+        $today_qty_orders = 0;
+        $month_orders = 0.0;
+        $total_orders = 0.0;
+
+        if (!isOnlineRole()) {
+            $dailyInvoices = \App\Exports\Orders\InvoiceSingleSheetExport::queryDailyInvoices(
+                $targetPurchasePharmacyIds,
+                '2000-01-01',
+                $purchaseMonthEndStr
+            );
+
+            foreach ($dailyInvoices as $dayKey => $row) {
+                $dayTotal = (float) ($row['total'] ?? 0.0);
+                $total_orders += $dayTotal;
+                if ($dayKey === $purchaseTodayStr) {
+                    $today_orders += $dayTotal;
+                }
+                if ($dayKey >= $purchaseMonthStartStr && $dayKey <= $purchaseMonthEndStr) {
+                    $month_orders += $dayTotal;
+                }
+            }
+
+            $today_qty_orders = (int) DB::table('receiving_items')
+                ->join('receiving_details', 'receiving_details.id', '=', 'receiving_items.receiving_details_id')
+                ->join('receiving', 'receiving.id', '=', 'receiving_details.receiving_id')
+                ->join('order_items', 'order_items.id', '=', 'receiving_items.order_items_id')
+                ->join('orders', 'orders.id', '=', 'order_items.order_id')
+                ->whereIn('receiving.pharmacy_id', $targetPurchasePharmacyIds)
+                ->whereNotNull('receiving_items.batches_id')
+                ->tap(fn ($q) => \App\Support\ReceivingDateFilter::applyToReceiptDetails($q, $purchaseToday, $purchaseToday))
+                ->distinct('receiving_details.id')
+                ->count('receiving_details.id');
+        }
 
         $total_reject = Reject::sum('total');
 
         $today_sales_rp = formatRupiah($today_sales);
         $month_sales_rp = formatRupiah($month_sales);
         $total_sales_rp = formatRupiah($total_sales);
+        $today_orders_rp = formatRupiah($today_orders);
+        $month_orders_rp = formatRupiah($month_orders);
         $total_orders_rp = formatRupiah($total_orders);
         $total_reject_rp = formatRupiah($total_reject);
 
@@ -146,6 +184,9 @@ class HomeController extends Controller
             'today_qty_sales',
             'month_sales_rp',
             'total_sales_rp',
+            'today_orders_rp',
+            'today_qty_orders',
+            'month_orders_rp',
             'total_orders_rp',
             'total_reject_rp',
             'nearExpiry',
