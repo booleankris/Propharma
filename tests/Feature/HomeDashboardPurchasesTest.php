@@ -408,6 +408,8 @@ class HomeDashboardPurchasesTest extends TestCase
             ->assertViewHas('today_qty_orders', 2)
             ->assertViewHas('month_orders_rp', 'Rp 572.000')
             ->assertViewHas('total_orders_rp', 'Rp 1.572.000')
+            ->assertViewMissing('total_reject_rp')
+            ->assertSee('lg:grid-cols-4')
             ->assertSee('Penjualan Hari Ini')
             ->assertSee('Penjualan Bulan Ini (Dec 2026)')
             ->assertSee('Pembelian Hari Ini')
@@ -417,7 +419,9 @@ class HomeDashboardPurchasesTest extends TestCase
             ->assertSee('Rp 572.000')
             ->assertSee('Total Akumulasi:')
             ->assertSee('Rp 1.572.000')
-            ->assertDontSee('Total Pembelian');
+            ->assertDontSee('Total Pembelian')
+            ->assertDontSee('Total Retur')
+            ->assertDontSee('xl:grid-cols-5');
     }
 
     public function test_pmi_cashier_dashboard_aggregates_pmi_and_gudang_pmi_purchases(): void

@@ -8,7 +8,6 @@ use App\Models\Item;
 use App\Models\ItemCart;
 use App\Models\MedicineTransactions;
 use App\Models\OrderItems;
-use App\Models\Reject;
 use App\Models\Sales;
 use App\Models\Shifts;
 use App\Models\TicketTransaction;
@@ -166,15 +165,12 @@ class HomeController extends Controller
                 ->count('receiving_details.id');
         }
 
-        $total_reject = Reject::sum('total');
-
         $today_sales_rp = formatRupiah($today_sales);
         $month_sales_rp = formatRupiah($month_sales);
         $total_sales_rp = formatRupiah($total_sales);
         $today_orders_rp = formatRupiah($today_orders);
         $month_orders_rp = formatRupiah($month_orders);
         $total_orders_rp = formatRupiah($total_orders);
-        $total_reject_rp = formatRupiah($total_reject);
 
         // 5 barang dengan ED terdekat
         $nearExpiry = $this->queryNearExpiry(null, 5);
@@ -188,7 +184,6 @@ class HomeController extends Controller
             'today_qty_orders',
             'month_orders_rp',
             'total_orders_rp',
-            'total_reject_rp',
             'nearExpiry',
             'qty_sales'
         ));
