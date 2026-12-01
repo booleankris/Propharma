@@ -679,6 +679,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::get('/saldo-awal/estimate', [\App\Http\Controllers\FinanceController::class, 'estimateSaldoAwal'])->name('saldoAwal.estimate');
         Route::get('/opening-balance-preview', [\App\Http\Controllers\FinanceController::class, 'previewOpeningBalance'])->name('opening.preview');
         Route::post('/saldo-awal', [\App\Http\Controllers\FinanceController::class, 'storeSaldoAwal'])->name('saldoAwal.store');
+        Route::get('/kas-bank/opname-preview', [\App\Http\Controllers\FinanceController::class, 'previewOpnameBalances'])->name('kasBank.opnamePreview');
         Route::post('/kas-bank/adjust-balance', [\App\Http\Controllers\FinanceController::class, 'adjustBalance'])->name('kasBank.adjustBalance');
         Route::post('/kas-bank/backfill-penjualan-tunai', [\App\Http\Controllers\FinanceController::class, 'backfillPenjualanTunai'])->name('kasBank.backfillPenjualanTunai');
         Route::post('/kas-bank/backfill-penjualan-non-tunai', [\App\Http\Controllers\FinanceController::class, 'backfillPenjualanNonTunai'])->name('kasBank.backfillPenjualanNonTunai');

@@ -7,6 +7,7 @@ use App\Models\FinanceBalanceAdjustment;
 use App\Models\FinancePayment;
 use App\Models\User;
 use App\Support\FinanceAccountBalanceResolver;
+use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -32,6 +33,7 @@ class FinanceSaldoAwalOpnameTest extends TestCase
 
         DB::table('pharmacies')->insert([
             ['id' => 1, 'name' => 'SAHABAT PMI', 'status' => 1],
+            ['id' => 2, 'name' => 'SAHABAT MULAWARMAN', 'status' => 1],
         ]);
 
         $this->financeUser = User::create([
@@ -383,6 +385,319 @@ class FinanceSaldoAwalOpnameTest extends TestCase
         $this->assertSame(476000.0, round($closingNov - $openingNov, 2));
     }
 
+    public function test_backdated_opname_saldo_akhir_with_saldo_awal_excludes_later_transactions_and_preserves_live_balance(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 15, 0));
+
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'SALDO AWAL',
+            'payment_date' => '2026-11-01',
+            'amount' => 6870400,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'PENJUALAN TUNAI',
+            'payment_date' => '2026-11-15',
+            'amount' => 5151913,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Transaksi berjalan tanggal 1 Desember sudah ada (net +1.200.000)
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'PENJUALAN TUNAI',
+            'payment_date' => '2026-12-01',
+            'amount' => 1500000,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'BIAYA',
+            'payment_date' => '2026-12-01',
+            'amount' => 300000,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Saldo sistem Nov 30 = 12.022.313, Saldo live Des 1 = 13.222.313
+        $this->kasAccount->update(['balance' => 13222313]);
+
+        $response = $this->post('/finance/kas-bank/adjust-balance', [
+            'account_id' => $this->kasAccount->id,
+            'real_balance' => 2614000,
+            'adjustment_date' => '2026-11-30',
+            'as_opening_balance' => false,
+            'notes' => 'Opname akhir November per rekening koran',
+        ]);
+
+        $response->assertRedirect();
+
+        $opnamePayment = FinancePayment::where('account_id', $this->kasAccount->id)
+            ->where('payment_type', 'PENYESUAIAN SALDO')
+            ->first();
+
+        $this->assertNotNull($opnamePayment);
+        $this->assertSame('2026-11-30', $opnamePayment->payment_date->format('Y-m-d'));
+        $this->assertSame('OPNAME-OUT', $opnamePayment->reference_number);
+        // Selisih dihitung dari 12.022.313 (akhir Nov), bukan 13.222.313 (Des 1)
+        $this->assertSame(9408313.0, (float) $opnamePayment->amount);
+
+        $log = FinanceBalanceAdjustment::where('account_id', $this->kasAccount->id)->first();
+        $this->assertNotNull($log);
+        $this->assertSame(12022313.0, (float) $log->system_balance);
+        $this->assertSame(2614000.0, (float) $log->real_balance);
+        $this->assertSame(-9408313.0, (float) $log->difference);
+
+        // Saldo live Des 1 wajib = 2.614.000 + 1.500.000 - 300.000 = 3.814.000 (transaksi Des 1 tidak terhapus!)
+        $freshKas = $this->kasAccount->fresh();
+        $this->assertSame(3814000.0, (float) $freshKas->balance);
+
+        // Neraca Nov AKHIR dan Neraca Des AWAL sama-sama = 2.614.000
+        $this->assertSame(
+            2614000.0,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($freshKas, '2026-11-30', '2026-12-01')
+        );
+        $this->assertSame(
+            2614000.0,
+            FinanceAccountBalanceResolver::resolveOpeningBalanceAtStartDate($freshKas, '2026-12-01', '2026-12-01')
+        );
+    }
+
+    public function test_backdated_opname_saldo_akhir_without_saldo_awal_preserves_running_transactions(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 15, 0));
+
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->bankAccount->id,
+            'payment_type' => 'PENJUALAN NON TUNAI',
+            'payment_date' => '2026-12-01',
+            'amount' => 1200000,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Akhir Nov = 10.000.000, + Des 1 1.200.000 = 11.200.000
+        $this->bankAccount->update(['balance' => 11200000]);
+
+        $response = $this->post('/finance/kas-bank/adjust-balance', [
+            'account_id' => $this->bankAccount->id,
+            'real_balance' => 4000000,
+            'adjustment_date' => '2026-11-30',
+            'as_opening_balance' => false,
+        ]);
+
+        $response->assertRedirect();
+
+        $opnamePayment = FinancePayment::where('account_id', $this->bankAccount->id)
+            ->where('payment_type', 'PENYESUAIAN SALDO')
+            ->first();
+        $this->assertNotNull($opnamePayment);
+        $this->assertSame(6000000.0, (float) $opnamePayment->amount);
+        $this->assertSame('OPNAME-OUT', $opnamePayment->reference_number);
+
+        $freshBank = $this->bankAccount->fresh();
+        $this->assertSame(5200000.0, (float) $freshBank->balance);
+        $this->assertSame(
+            4000000.0,
+            FinanceAccountBalanceResolver::resolveOpeningBalanceAtStartDate($freshBank, '2026-12-01', '2026-12-01')
+        );
+    }
+
+    public function test_cutoff_saldo_awal_on_dec_1_cleans_duplicates_and_avoids_double_counting(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 15, 0));
+
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        // Duplikat SALDO AWAL lama yang harus dibersihkan
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'SALDO AWAL',
+            'payment_date' => '2026-11-01',
+            'amount' => 5000000,
+            'created_by' => $this->financeUser->id,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'SALDO AWAL',
+            'payment_date' => '2026-11-01',
+            'amount' => 1000000,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Transaksi berjalan 1 Desember
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'PENJUALAN TUNAI',
+            'payment_date' => '2026-12-01',
+            'amount' => 2000000,
+            'created_by' => $this->financeUser->id,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'BIAYA',
+            'payment_date' => '2026-12-01',
+            'amount' => 500000,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Penyesuaian hari yang sama harus terhapus saat cut-off
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'PENYESUAIAN SALDO',
+            'payment_date' => '2026-12-01',
+            'amount' => 999999,
+            'reference_number' => 'OPNAME-IN',
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        $this->kasAccount->update(['balance' => 7499999]);
+
+        $response = $this->post('/finance/kas-bank/adjust-balance', [
+            'account_id' => $this->kasAccount->id,
+            'real_balance' => '2,614,000',
+            'adjustment_date' => '2026-12-01',
+            'as_opening_balance' => true,
+            'notes' => 'Cut-off awal Desember',
+        ]);
+
+        $response->assertRedirect();
+
+        $openings = FinancePayment::where('account_id', $this->kasAccount->id)
+            ->where('payment_type', 'SALDO AWAL')
+            ->get();
+        $this->assertCount(1, $openings);
+        $this->assertSame(2614000.0, (float) $openings->first()->amount);
+        $this->assertSame('2026-12-01', $openings->first()->payment_date->format('Y-m-d'));
+
+        $this->assertSame(
+            0,
+            FinancePayment::where('account_id', $this->kasAccount->id)
+                ->where('payment_type', 'PENYESUAIAN SALDO')
+                ->whereDate('payment_date', '2026-12-01')
+                ->count()
+        );
+
+        // Live balance = 2.614.000 + 2.000.000 - 500.000 = 4.114.000
+        $this->assertSame(4114000.0, (float) $this->kasAccount->fresh()->balance);
+    }
+
+    public function test_adjust_balance_blocks_cross_branch_accounts_and_normalizes_currency_formats(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 15, 0));
+
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        $otherBranchKas = FinanceAccount::create([
+            'code' => '1-10001',
+            'pharmacy_id' => 2,
+            'name' => 'Kas Mulawarman',
+            'category' => 'Kas & Bank',
+            'account_type' => 'kas_apotek',
+            'balance' => 5555555,
+            'is_active' => true,
+        ]);
+
+        // Cross-branch target ditolak dan saldo cabang lain tidak tersentuh
+        $blocked = $this->post('/finance/kas-bank/adjust-balance', [
+            'account_id' => $otherBranchKas->id,
+            'real_balance' => 1000,
+            'adjustment_date' => '2026-12-01',
+            'as_opening_balance' => false,
+        ]);
+        $blocked->assertSessionHasErrors('account_id');
+        $this->assertSame(5555555.0, (float) $otherBranchKas->fresh()->balance);
+
+        // Bulk opname dengan campuran format koma ribuan US & format rupiah Indonesia
+        $ok = $this->post('/finance/kas-bank/adjust-balance', [
+            'adjustment_date' => '2026-12-01',
+            'as_opening_balance' => false,
+            'adjustments' => [
+                ['account_id' => $this->kasAccount->id, 'real_balance' => '29,278,624'],
+                ['account_id' => $this->bankAccount->id, 'real_balance' => 'Rp 16.531.925,50'],
+                ['account_id' => $otherBranchKas->id, 'real_balance' => 999],
+            ],
+        ]);
+        $ok->assertRedirect();
+
+        $this->assertSame(29278624.0, (float) $this->kasAccount->fresh()->balance);
+        $this->assertSame(16531925.5, (float) $this->bankAccount->fresh()->balance);
+        $this->assertSame(5555555.0, (float) $otherBranchKas->fresh()->balance);
+    }
+
+    public function test_opname_preview_endpoint_returns_date_scoped_balances_and_running_net(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 1, 14, 15, 0));
+
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        $otherBranchKas = FinanceAccount::create([
+            'code' => '1-10001',
+            'pharmacy_id' => 2,
+            'name' => 'Kas Mulawarman',
+            'category' => 'Kas & Bank',
+            'account_type' => 'kas_apotek',
+            'balance' => 9999999,
+            'is_active' => true,
+        ]);
+
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'SALDO AWAL',
+            'payment_date' => '2026-11-01',
+            'amount' => 10000000,
+            'created_by' => $this->financeUser->id,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'PENJUALAN TUNAI',
+            'payment_date' => '2026-12-01',
+            'amount' => 2500000,
+            'created_by' => $this->financeUser->id,
+        ]);
+        $this->kasAccount->update(['balance' => 12500000]);
+
+        $resBackdate = $this->getJson('/finance/kas-bank/opname-preview?date=2026-11-30&as_opening_balance=0');
+        $resBackdate->assertOk()
+            ->assertJsonPath("accounts.{$this->kasAccount->id}.system_balance", 10000000)
+            ->assertJsonPath("accounts.{$this->kasAccount->id}.running_net_after", 2500000)
+            ->assertJsonMissingPath("accounts.{$otherBranchKas->id}");
+
+        $resCutoff = $this->getJson('/finance/kas-bank/opname-preview?date=2026-12-01&as_opening_balance=1');
+        $resCutoff->assertOk()
+            ->assertJsonPath("accounts.{$this->kasAccount->id}.system_balance", 10000000)
+            ->assertJsonPath("accounts.{$this->kasAccount->id}.running_net_after", 2500000);
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
     private function createSchema(): void
     {
         Schema::create('pharmacies', function (Blueprint $table) {
@@ -399,6 +714,37 @@ class FinanceSaldoAwalOpnameTest extends TestCase
             $table->string('secret_pin')->nullable();
             $table->unsignedBigInteger('pharmacy_id')->nullable();
             $table->timestamps();
+        });
+
+        Schema::create('roles', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('guard_name')->default('web');
+            $table->timestamps();
+        });
+
+        Schema::create('permissions', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('guard_name')->default('web');
+            $table->timestamps();
+        });
+
+        Schema::create('model_has_roles', function (Blueprint $table) {
+            $table->unsignedBigInteger('role_id');
+            $table->string('model_type');
+            $table->unsignedBigInteger('model_id');
+        });
+
+        Schema::create('role_has_permissions', function (Blueprint $table) {
+            $table->unsignedBigInteger('permission_id');
+            $table->unsignedBigInteger('role_id');
+        });
+
+        Schema::create('model_has_permissions', function (Blueprint $table) {
+            $table->unsignedBigInteger('permission_id');
+            $table->string('model_type');
+            $table->unsignedBigInteger('model_id');
         });
 
         Schema::create('finance_accounts', function (Blueprint $table) {

@@ -60,10 +60,56 @@ const localToday = () => {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
 
+const normalizePastedMoneyString = (value) => {
+    const raw = String(value ?? '').replace(/rp/gi, '').replace(/[\s\u00A0]/g, '').trim();
+    if (!raw) return '';
+
+    const hasDot = raw.includes('.');
+    const hasComma = raw.includes(',');
+    let cleaned = raw;
+
+    if (hasDot && hasComma) {
+        if (raw.lastIndexOf(',') > raw.lastIndexOf('.')) {
+            // Format Indonesia: 29.278.624,50
+            cleaned = raw.replace(/\./g, '');
+        } else {
+            // Format Excel / US: 29,278,624.50
+            cleaned = raw.replace(/,/g, '').replace('.', ',');
+        }
+    } else if (hasComma) {
+        const commaCount = (raw.match(/,/g) || []).length;
+        const afterLastComma = raw.slice(raw.lastIndexOf(',') + 1);
+        if (commaCount > 1 || /^\d{3}$/.test(afterLastComma)) {
+            cleaned = raw.replace(/,/g, '');
+        }
+    } else if (hasDot) {
+        const dotCount = (raw.match(/\./g) || []).length;
+        const afterLastDot = raw.slice(raw.lastIndexOf('.') + 1);
+        if (dotCount === 1 && /^\d{1,2}$/.test(afterLastDot)) {
+            cleaned = raw.replace('.', ',');
+        } else {
+            cleaned = raw.replace(/\./g, '');
+        }
+    }
+
+    return formatDepositAmount(cleaned);
+};
+
 const formatDepositAmount = (value) => {
-    const normalized = typeof value === 'number'
+    let normalized = typeof value === 'number'
         ? (Number.isFinite(value) ? String(value).replace('.', ',') : '')
         : String(value ?? '');
+
+    if (typeof value !== 'number') {
+        const hasDot = normalized.includes('.');
+        const hasComma = normalized.includes(',');
+        if (hasDot && hasComma && normalized.lastIndexOf('.') > normalized.lastIndexOf(',')) {
+            normalized = normalized.replace(/,/g, '').replace('.', ',');
+        } else if ((normalized.match(/,/g) || []).length > 1) {
+            normalized = normalized.replace(/,/g, '');
+        }
+    }
+
     const cleaned = normalized.replace(/[^\d,]/g, '');
     const [whole = '', ...fractionParts] = cleaned.split(',');
     const fraction = fractionParts.join('').slice(0, 2);
@@ -255,6 +301,10 @@ export default function KasBank({
     const [opnameNotes, setOpnameNotes] = useState('');
     const [opnameValues, setOpnameValues] = useState({});
     const [opnameNotesMap, setOpnameNotesMap] = useState({});
+    const [opnamePreviewMap, setOpnamePreviewMap] = useState({});
+    const [isLoadingOpnamePreview, setIsLoadingOpnamePreview] = useState(false);
+    const [opnamePreviewError, setOpnamePreviewError] = useState('');
+    const opnameDirtyRef = useRef({});
     const [isSubmittingOpname, setIsSubmittingOpname] = useState(false);
 
     // State Log Riwayat Opname
@@ -531,7 +581,94 @@ export default function KasBank({
         });
     };
 
+    const getOpnamePreviewRow = (acc) => {
+        if (!acc) {
+            return { system_balance: 0, current_balance: 0, running_net_after: 0 };
+        }
+        const row = opnamePreviewMap[acc.id] || opnamePreviewMap[String(acc.id)];
+        if (row) {
+            return row;
+        }
+        return {
+            account_id: acc.id,
+            system_balance: Number(acc.balance || 0),
+            current_balance: Number(acc.balance || 0),
+            running_net_after: 0,
+        };
+    };
+
+    const updateOpnameInputValue = (accountId, formattedValue) => {
+        opnameDirtyRef.current[accountId] = true;
+        setOpnameValues((prev) => ({
+            ...prev,
+            [accountId]: formattedValue,
+        }));
+    };
+
+    const handleOpnameAmountPaste = (accountId, event) => {
+        const pasted = event.clipboardData?.getData('text') ?? '';
+        if (!pasted) return;
+        event.preventDefault();
+        updateOpnameInputValue(accountId, normalizePastedMoneyString(pasted));
+    };
+
+    useEffect(() => {
+        if (!isOpnameModalOpen || !opnameDate) {
+            return undefined;
+        }
+
+        const controller = new AbortController();
+        setIsLoadingOpnamePreview(true);
+        setOpnamePreviewError('');
+
+        const params = new URLSearchParams({
+            date: opnameDate,
+            as_opening_balance: opnameAsOpening ? '1' : '0',
+        });
+
+        fetch(`/finance/kas-bank/opname-preview?${params.toString()}`, {
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+        })
+            .then((res) => {
+                if (!res.ok) {
+                    throw new Error('Gagal memuat saldo sistem pada tanggal terpilih.');
+                }
+                return res.json();
+            })
+            .then((data) => {
+                const accountMap = data?.accounts || {};
+                setOpnamePreviewMap(accountMap);
+                setOpnameValues((prev) => {
+                    const next = { ...prev };
+                    kasBankAccounts.forEach((acc) => {
+                        if (!opnameDirtyRef.current[acc.id]) {
+                            const row = accountMap[acc.id] || accountMap[String(acc.id)];
+                            const sysVal = row ? Number(row.system_balance ?? 0) : Number(acc.balance ?? 0);
+                            next[acc.id] = formatDepositAmount(sysVal);
+                        }
+                    });
+                    return next;
+                });
+            })
+            .catch((err) => {
+                if (err?.name !== 'AbortError') {
+                    setOpnamePreviewError(err?.message || 'Gagal memuat pratinjau saldo.');
+                }
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) {
+                    setIsLoadingOpnamePreview(false);
+                }
+            });
+
+        return () => controller.abort();
+    }, [isOpnameModalOpen, opnameDate, opnameAsOpening]);
+
     const openOpnameModal = (targetAccount = null) => {
+        opnameDirtyRef.current = {};
+        setOpnamePreviewMap({});
+        setOpnamePreviewError('');
         if (targetAccount) {
             setOpnameMode('single');
             setOpnameTargetAccountId(String(targetAccount.id));
@@ -568,23 +705,32 @@ export default function KasBank({
                 return;
             }
             const cleanVal = parseDepositAmount(rawVal);
-            if (isNaN(Number(cleanVal)) || Number(cleanVal) < 0) {
-                alert('Nominal saldo riil tidak boleh bernilai negatif.');
+            const numericVal = Number(cleanVal);
+            if (cleanVal === '' || !Number.isFinite(numericVal) || numericVal < 0) {
+                alert('Nominal saldo riil tidak valid atau bernilai negatif.');
                 return;
             }
 
             const targetAcc = kasBankAccounts.find((a) => String(a.id) === String(opnameTargetAccountId));
-            const diff = Number(cleanVal) - Number(targetAcc?.balance || 0);
+            const previewRow = getOpnamePreviewRow(targetAcc);
+            const sysBalance = Number(previewRow.system_balance ?? targetAcc?.balance ?? 0);
+            const runningNet = Number(previewRow.running_net_after || 0);
+            const projectedLive = numericVal + runningNet;
+            const diff = numericVal - sysBalance;
             const diffFmt = (diff >= 0 ? '+' : '-') + formatRupiah(Math.abs(diff));
+            const runningNote = Math.abs(runningNet) >= 0.01
+                ? `\n\nMutasi berjalan (${runningNet >= 0 ? '+' : '-'}${formatRupiah(Math.abs(runningNet))}) tetap dihitung otomatis -> Proyeksi saldo sekarang: ${formatRupiah(projectedLive)}.`
+                : '';
+
             const confirmMsg = opnameAsOpening
-                ? `Tetapkan saldo riil ${formatRupiah(Number(cleanVal))} sebagai SALDO AWAL (Cut-off) untuk ${targetAcc?.name} per tanggal ${opnameDate}?\n\nSaldo buku hingga hari ini akan dihitung ulang otomatis dari tanggal tersebut.`
-                : `Sesuaikan saldo ${targetAcc?.name} dari ${formatRupiah(targetAcc?.balance || 0)} menjadi ${formatRupiah(Number(cleanVal))} (Selisih: ${diffFmt})?\n\nPerubahan ini akan langsung dicatat di Riwayat Log Opname.`;
+                ? `Tetapkan saldo riil ${formatRupiah(numericVal)} sebagai SALDO AWAL (Cut-off) untuk ${targetAcc?.name} per tanggal ${opnameDate}?${runningNote}\n\nPastikan nominal yang diisi adalah posisi awal pagi SEBELUM mutasi tanggal ${opnameDate}.`
+                : `Sesuaikan saldo ${targetAcc?.name} per tanggal ${opnameDate} dari ${formatRupiah(sysBalance)} menjadi ${formatRupiah(numericVal)} (Selisih: ${diffFmt})?${runningNote}\n\nPerubahan ini akan langsung dicatat di Riwayat Log Opname.`;
             if (!window.confirm(confirmMsg)) return;
 
             setIsSubmittingOpname(true);
             router.post('/finance/kas-bank/adjust-balance', {
                 account_id: opnameTargetAccountId,
-                real_balance: Number(cleanVal),
+                real_balance: numericVal,
                 adjustment_date: opnameDate,
                 as_opening_balance: opnameAsOpening,
                 notes: opnameNotes,
@@ -597,28 +743,49 @@ export default function KasBank({
                 onError: (errs) => alert(Object.values(errs)[0] || 'Gagal menyesuaikan saldo.'),
             });
         } else {
-            const payloadAdjustments = kasBankAccounts.map((acc) => {
+            const payloadAdjustments = [];
+            for (const acc of kasBankAccounts) {
                 const rawVal = opnameValues[acc.id];
-                const cleanVal = rawVal !== undefined && rawVal !== ''
-                    ? Number(parseDepositAmount(rawVal))
-                    : Number(acc.balance || 0);
-                return {
+                if (rawVal === undefined || String(rawVal).trim() === '') {
+                    alert(`Silakan masukkan nominal saldo riil yang valid (atau 0) untuk ${acc.name}.`);
+                    return;
+                }
+                const cleanStr = parseDepositAmount(rawVal);
+                const numericVal = Number(cleanStr);
+                if (cleanStr === '' || !Number.isFinite(numericVal) || numericVal < 0) {
+                    alert(`Nominal saldo riil untuk ${acc.name} tidak valid atau bernilai negatif.`);
+                    return;
+                }
+                payloadAdjustments.push({
                     account_id: acc.id,
-                    real_balance: cleanVal,
+                    real_balance: numericVal,
                     notes: opnameNotesMap[acc.id] || opnameNotes || null,
-                };
+                });
+            }
+
+            let changedCount = 0;
+            let hasRunningTransactions = false;
+            payloadAdjustments.forEach((item) => {
+                const acc = kasBankAccounts.find((a) => a.id === item.account_id);
+                const previewRow = getOpnamePreviewRow(acc);
+                const sysBalance = Number(previewRow.system_balance ?? acc?.balance ?? 0);
+                if (Math.abs(Number(item.real_balance) - sysBalance) >= 0.01) {
+                    changedCount += 1;
+                }
+                if (Math.abs(Number(previewRow.running_net_after || 0)) >= 0.01) {
+                    hasRunningTransactions = true;
+                }
             });
 
-            const changedCount = payloadAdjustments.filter((item) => {
-                const acc = kasBankAccounts.find((a) => a.id === item.account_id);
-                return Math.abs(Number(item.real_balance) - Number(acc?.balance || 0)) >= 0.01;
-            }).length;
+            const runningReminder = hasRunningTransactions
+                ? `\n\nMutasi berjalan setelah/pada periode cut-off akan tetap terhitung otomatis di atas saldo hasil opname.`
+                : '';
 
             const confirmMsg = opnameAsOpening
-                ? `Tetapkan hasil opname ini sebagai SALDO AWAL (Cut-off) per tanggal ${opnameDate} untuk ${payloadAdjustments.length} rekening Kas & Bank?\n\nSaldo buku hingga hari ini akan dihitung ulang otomatis dan tercatat di Log Opname.`
+                ? `Tetapkan hasil opname ini sebagai SALDO AWAL (Cut-off) per tanggal ${opnameDate} untuk ${payloadAdjustments.length} rekening Kas & Bank?${runningReminder}\n\nPastikan seluruh angka adalah posisi awal sebelum mutasi tanggal ${opnameDate}.`
                 : changedCount > 0
-                    ? `Simpan penyesuaian saldo riil untuk ${changedCount} rekening yang mengalami perubahan saldo?\n\nRiwayat lengkap perubahan dan nama staf akan dicatat di Log Opname.`
-                    : 'Simpan penyesuaian saldo riil untuk seluruh rekening kas & bank?';
+                    ? `Simpan penyesuaian saldo riil per ${opnameDate} untuk ${changedCount} rekening yang mengalami perubahan saldo?${runningReminder}\n\nRiwayat lengkap perubahan dan nama staf akan dicatat di Log Opname.`
+                    : `Simpan konfirmasi saldo riil per ${opnameDate} untuk seluruh rekening kas & bank?`;
             if (!window.confirm(confirmMsg)) return;
 
             setIsSubmittingOpname(true);
@@ -2579,11 +2746,16 @@ export default function KasBank({
                                     type="button"
                                     onClick={() => {
                                         setOpnameMode('bulk');
-                                        const initialValues = {};
-                                        kasBankAccounts.forEach((acc) => {
-                                            initialValues[acc.id] = formatDepositAmount(acc.balance ?? 0);
+                                        setOpnameValues((prev) => {
+                                            const next = { ...prev };
+                                            kasBankAccounts.forEach((acc) => {
+                                                if (next[acc.id] === undefined) {
+                                                    const previewRow = getOpnamePreviewRow(acc);
+                                                    next[acc.id] = formatDepositAmount(previewRow.system_balance ?? 0);
+                                                }
+                                            });
+                                            return next;
                                         });
-                                        setOpnameValues(initialValues);
                                     }}
                                     className={`px-3.5 py-1.5 rounded-lg transition ${opnameMode === 'bulk' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'}`}
                                 >
@@ -2594,8 +2766,16 @@ export default function KasBank({
                                     onClick={() => {
                                         setOpnameMode('single');
                                         if (!opnameTargetAccountId && kasBankAccounts[0]) {
-                                            setOpnameTargetAccountId(String(kasBankAccounts[0].id));
-                                            setOpnameValues({ [kasBankAccounts[0].id]: formatDepositAmount(kasBankAccounts[0].balance ?? 0) });
+                                            const firstAcc = kasBankAccounts[0];
+                                            setOpnameTargetAccountId(String(firstAcc.id));
+                                            setOpnameValues((prev) => {
+                                                if (prev[firstAcc.id] !== undefined) return prev;
+                                                const previewRow = getOpnamePreviewRow(firstAcc);
+                                                return {
+                                                    ...prev,
+                                                    [firstAcc.id]: formatDepositAmount(previewRow.system_balance ?? 0),
+                                                };
+                                            });
                                         }
                                     }}
                                     className={`px-3.5 py-1.5 rounded-lg transition ${opnameMode === 'single' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'}`}
@@ -2619,7 +2799,7 @@ export default function KasBank({
                         </div>
 
                         {/* Tujuan Opname: Penyesuaian Saldo Akhir vs Cut-off Saldo Awal */}
-                        <div className="px-6 py-3 border-b border-slate-100 bg-slate-50/70">
+                        <div className="px-6 py-3 border-b border-slate-100 bg-slate-50/70 space-y-2.5">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 <button
                                     type="button"
@@ -2633,7 +2813,7 @@ export default function KasBank({
                                         {!opnameAsOpening && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
                                     </div>
                                     <p className="mt-0.5 text-[11px] text-slate-500">
-                                        Mencocokkan saldo buku saat ini dengan uang fisik / rekening koran tanpa mengubah Saldo Awal.
+                                        Mencocokkan saldo sistem pada tanggal opname dengan saldo riil. Mutasi setelah tanggal opname tetap dipertahankan otomatis.
                                     </p>
                                 </button>
                                 <button
@@ -2648,10 +2828,42 @@ export default function KasBank({
                                         {opnameAsOpening && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
                                     </div>
                                     <p className="mt-0.5 text-[11px] text-slate-500">
-                                        Menyimpan hasil opname sebagai Saldo Awal per tanggal terpilih, lalu menghitung ulang saldo berjalan sampai hari ini.
+                                        Mengatur Saldo Awal per tanggal terpilih (sebelum mutasi hari tsb), lalu menghitung ulang mutasi berjalan sampai hari ini.
                                     </p>
                                 </button>
                             </div>
+
+                            {isLoadingOpnamePreview && (
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1.5 px-1">
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                                    <span>Menyesuaikan pratinjau saldo sistem untuk tanggal {opnameDate}...</span>
+                                </div>
+                            )}
+
+                            {opnamePreviewError && (
+                                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700 flex items-center gap-2">
+                                    <AlertCircle className="w-4 h-4 shrink-0" />
+                                    <span>{opnamePreviewError}</span>
+                                </div>
+                            )}
+
+                            {opnameAsOpening && (
+                                <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-3.5 py-2 text-[11px] text-blue-900 flex items-start gap-2">
+                                    <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                                    <div>
+                                        <strong>Mode Cut-off Saldo Awal:</strong> Isikan saldo posisi <strong>awal pagi sebelum transaksi tanggal {opnameDate}</strong> (bukan saldo tengah hari setelah transaksi masuk). Jika Anda memegang saldo akhir bulan lalu (misal akhir 30 Nov) saat sudah masuk bulan baru, lebih aman gunakan <strong>Opname Saldo Akhir</strong> dengan tanggal akhir bulan kemarin agar Neraca bulan lalu tetap rapi.
+                                    </div>
+                                </div>
+                            )}
+
+                            {!opnameAsOpening && opnameDate < localToday() && (
+                                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-[11px] text-emerald-900 flex items-start gap-2">
+                                    <AlertCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                                    <div>
+                                        <strong>Opname Tanggal Lampau ({opnameDate}):</strong> Selisih dihitung terhadap saldo buku akhir tanggal <strong>{opnameDate}</strong>. Seluruh transaksi setelah tanggal {opnameDate} sampai hari ini otomatis ditambahkan kembali ke saldo live saat ini.
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         {/* Modal Body */}
@@ -2669,30 +2881,49 @@ export default function KasBank({
                                                 const accId = e.target.value;
                                                 setOpnameTargetAccountId(accId);
                                                 const acc = kasBankAccounts.find((a) => String(a.id) === String(accId));
-                                                setOpnameValues({ [accId]: formatDepositAmount(acc?.balance ?? 0) });
+                                                const previewRow = getOpnamePreviewRow(acc);
+                                                setOpnameValues((prev) => {
+                                                    if (prev[accId] !== undefined) return prev;
+                                                    return {
+                                                        ...prev,
+                                                        [accId]: formatDepositAmount(previewRow.system_balance ?? 0),
+                                                    };
+                                                });
                                             }}
                                             className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 focus:ring-2 focus:ring-emerald-500"
                                         >
-                                            {kasBankAccounts.map((acc) => (
-                                                <option key={acc.id} value={acc.id}>
-                                                    {acc.code} — {acc.name} ({acc.account_type === 'kas_apotek' ? 'Kas Apotek' : 'Bank'}) • Saldo: {formatRupiah(acc.balance || 0)}
-                                                </option>
-                                            ))}
+                                            {kasBankAccounts.map((acc) => {
+                                                const previewRow = getOpnamePreviewRow(acc);
+                                                return (
+                                                    <option key={acc.id} value={acc.id}>
+                                                        {acc.code} — {acc.name} ({acc.account_type === 'kas_apotek' ? 'Kas Apotek' : 'Bank'}) • Saldo: {formatRupiah(previewRow.system_balance ?? acc.balance ?? 0)}
+                                                    </option>
+                                                );
+                                            })}
                                         </select>
                                     </div>
 
                                     {(() => {
                                         const acc = kasBankAccounts.find((a) => String(a.id) === String(opnameTargetAccountId)) || kasBankAccounts[0];
-                                        const currentSysBalance = Number(acc?.balance || 0);
+                                        const previewRow = getOpnamePreviewRow(acc);
+                                        const currentSysBalance = Number(previewRow.system_balance ?? acc?.balance ?? 0);
+                                        const runningNet = Number(previewRow.running_net_after || 0);
                                         const rawInput = opnameValues[opnameTargetAccountId] ?? '';
-                                        const cleanNum = rawInput !== '' ? Number(parseDepositAmount(rawInput)) : currentSysBalance;
+                                        const parsedInput = Number(parseDepositAmount(rawInput));
+                                        const cleanNum = rawInput !== '' && Number.isFinite(parsedInput) ? parsedInput : currentSysBalance;
                                         const diff = cleanNum - currentSysBalance;
+                                        const projectedLive = cleanNum + runningNet;
+                                        const sysLabel = opnameAsOpening
+                                            ? `Saldo Awal Tercatat (${opnameDate})`
+                                            : opnameDate < localToday()
+                                                ? `Saldo Sistem (${opnameDate})`
+                                                : 'Saldo Sistem Saat Ini';
 
                                         return (
                                             <div className="space-y-4">
                                                 <div className="grid grid-cols-2 gap-3 p-4 bg-slate-50 rounded-2xl border border-slate-200">
                                                     <div>
-                                                        <span className="text-[11px] font-medium text-slate-400 block">Saldo Sistem Saat Ini</span>
+                                                        <span className="text-[11px] font-medium text-slate-400 block">{sysLabel}</span>
                                                         <span className="text-base font-bold text-slate-800 mt-0.5 block">
                                                             {formatRupiah(currentSysBalance)}
                                                         </span>
@@ -2715,13 +2946,19 @@ export default function KasBank({
                                                                 </span>
                                                             )}
                                                         </div>
-                                                        <span className="text-[10px] text-slate-400">Otomatis dihitung live</span>
+                                                        {Math.abs(runningNet) >= 0.01 ? (
+                                                            <span className="text-[10px] text-indigo-600 font-semibold block mt-1">
+                                                                Mutasi berjalan ({runningNet >= 0 ? '+' : '-'}{formatRupiah(Math.abs(runningNet))}) → Saldo live jadi {formatRupiah(projectedLive)}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-[10px] text-slate-400">Otomatis dihitung live</span>
+                                                        )}
                                                     </div>
                                                 </div>
 
                                                 <div>
                                                     <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                                                        Saldo Riil Hasil Pengecekan / Opname (Rupiah) <span className="text-rose-500">*</span>
+                                                        {opnameAsOpening ? `Saldo Awal Pagi per ${opnameDate} (Rupiah)` : 'Saldo Riil Hasil Pengecekan / Opname (Rupiah)'} <span className="text-rose-500">*</span>
                                                     </label>
                                                     <div className="relative">
                                                         <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
@@ -2731,17 +2968,17 @@ export default function KasBank({
                                                             required
                                                             placeholder="0"
                                                             value={opnameValues[opnameTargetAccountId] ?? ''}
+                                                            onPaste={(e) => handleOpnameAmountPaste(opnameTargetAccountId, e)}
                                                             onChange={(e) => {
-                                                                setOpnameValues({
-                                                                    ...opnameValues,
-                                                                    [opnameTargetAccountId]: formatDepositAmount(e.target.value),
-                                                                });
+                                                                updateOpnameInputValue(opnameTargetAccountId, formatDepositAmount(e.target.value));
                                                             }}
                                                             className="w-full pl-10 pr-4 py-2.5 text-base font-bold text-slate-900 rounded-xl border border-emerald-500 ring-2 ring-emerald-100 focus:outline-hidden"
                                                         />
                                                     </div>
                                                     <p className="text-[11px] text-slate-400 mt-1">
-                                                        Ketikkan saldo aktual yang ada di mutasi m-Banking / uang fisik laci kasir saat ini.
+                                                        {opnameAsOpening
+                                                            ? `Ketikkan posisi saldo awal sebelum ada transaksi pada ${opnameDate} (bisa copy-paste angka dari Excel/m-Banking).`
+                                                            : 'Ketikkan atau copy-paste saldo aktual di mutasi m-Banking / uang fisik laci kasir sesuai tanggal opname.'}
                                                     </p>
                                                 </div>
 
@@ -2765,22 +3002,34 @@ export default function KasBank({
                                 /* Bulk / Lembar Kerja Mode */
                                 <div className="space-y-4">
                                     <div className="overflow-x-auto rounded-xl border border-slate-200">
-                                        <table className="w-full min-w-[700px] text-left text-xs">
+                                        <table className="w-full min-w-[760px] text-left text-xs">
                                             <thead className="bg-[#F8FAFC] border-b border-slate-200 text-slate-600 font-semibold">
                                                 <tr>
                                                     <th className="px-4 py-3">Rekening Kas / Bank</th>
-                                                    <th className="px-4 py-3 text-right">Saldo di Sistem</th>
-                                                    <th className="px-4 py-3 w-56 text-left">Input Saldo Riil (Rp)</th>
-                                                    <th className="px-4 py-3 text-right">Selisih Otomatis</th>
-                                                    <th className="px-4 py-3 w-56">Catatan Singkat</th>
+                                                    <th className="px-4 py-3 text-right">
+                                                        {opnameAsOpening
+                                                            ? `Saldo Awal (${opnameDate})`
+                                                            : opnameDate < localToday()
+                                                                ? `Saldo Sistem (${opnameDate})`
+                                                                : 'Saldo di Sistem'}
+                                                    </th>
+                                                    <th className="px-4 py-3 w-56 text-left">
+                                                        {opnameAsOpening ? `Input Saldo Awal (Rp)` : 'Input Saldo Riil (Rp)'}
+                                                    </th>
+                                                    <th className="px-4 py-3 text-right">Selisih & Proyeksi Live</th>
+                                                    <th className="px-4 py-3 w-52">Catatan Singkat</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
                                                 {kasBankAccounts.map((acc) => {
-                                                    const sysBalance = Number(acc.balance || 0);
+                                                    const previewRow = getOpnamePreviewRow(acc);
+                                                    const sysBalance = Number(previewRow.system_balance ?? acc.balance ?? 0);
+                                                    const runningNet = Number(previewRow.running_net_after || 0);
                                                     const rawVal = opnameValues[acc.id] ?? '';
-                                                    const cleanNum = rawVal !== '' ? Number(parseDepositAmount(rawVal)) : sysBalance;
+                                                    const parsedNum = Number(parseDepositAmount(rawVal));
+                                                    const cleanNum = rawVal !== '' && Number.isFinite(parsedNum) ? parsedNum : sysBalance;
                                                     const diff = cleanNum - sysBalance;
+                                                    const projectedLive = cleanNum + runningNet;
                                                     const hasChange = Math.abs(diff) >= 0.01;
 
                                                     return (
@@ -2794,8 +3043,13 @@ export default function KasBank({
                                                                     {acc.code} {acc.account_number ? `• ${acc.account_number}` : ''} ({acc.account_type === 'kas_apotek' ? 'Kas Apotek' : 'Bank'})
                                                                 </div>
                                                             </td>
-                                                            <td className="px-4 py-3 text-right whitespace-nowrap font-medium text-slate-700">
-                                                                {formatRupiah(sysBalance)}
+                                                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                                                                <div className="font-medium text-slate-700">{formatRupiah(sysBalance)}</div>
+                                                                {Math.abs(runningNet) >= 0.01 && (
+                                                                    <div className="text-[10px] text-slate-400">
+                                                                        Live skrg: {formatRupiah(acc.balance || 0)}
+                                                                    </div>
+                                                                )}
                                                             </td>
                                                             <td className="px-4 py-3">
                                                                 <div className="relative">
@@ -2804,11 +3058,9 @@ export default function KasBank({
                                                                         type="text"
                                                                         inputMode="decimal"
                                                                         value={opnameValues[acc.id] ?? ''}
+                                                                        onPaste={(e) => handleOpnameAmountPaste(acc.id, e)}
                                                                         onChange={(e) => {
-                                                                            setOpnameValues({
-                                                                                ...opnameValues,
-                                                                                [acc.id]: formatDepositAmount(e.target.value),
-                                                                            });
+                                                                            updateOpnameInputValue(acc.id, formatDepositAmount(e.target.value));
                                                                         }}
                                                                         className={`w-full pl-8 pr-2.5 py-1.5 text-xs font-semibold rounded-lg border transition ${hasChange ? 'border-emerald-500 bg-white ring-1 ring-emerald-200' : 'border-slate-200 bg-white'}`}
                                                                     />
@@ -2825,6 +3077,11 @@ export default function KasBank({
                                                                     <span className="font-bold text-rose-600 inline-flex items-center gap-0.5">
                                                                         -{formatRupiah(Math.abs(diff))}
                                                                     </span>
+                                                                )}
+                                                                {Math.abs(runningNet) >= 0.01 && (
+                                                                    <div className="text-[10px] text-indigo-600 font-medium mt-0.5">
+                                                                        Jadi skrg: {formatRupiah(projectedLive)}
+                                                                    </div>
                                                                 )}
                                                             </td>
                                                             <td className="px-4 py-3">
@@ -2869,7 +3126,7 @@ export default function KasBank({
                                     <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                                     <div>
                                         <strong>Mode Cut-off Saldo Awal:</strong> Nominal riil yang Anda masukkan akan dicatat sebagai <strong>SALDO AWAL</strong> per tanggal <strong>{opnameDate}</strong> (bukan mutasi penyesuaian selisih).
-                                        Saldo buku hingga hari ini akan dihitung ulang otomatis dari transaksi setelah tanggal tersebut, dan tercatat di <strong>Log Opname</strong>.
+                                        Saldo buku hingga hari ini akan dihitung ulang otomatis dari transaksi <strong>mulai tanggal tersebut</strong> (pastikan nominal diinput sebagai saldo awal sebelum transaksi masuk hari itu), dan tercatat di <strong>Log Opname</strong>.
                                     </div>
                                 </div>
                             ) : (

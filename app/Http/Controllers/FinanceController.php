@@ -1077,6 +1077,160 @@ class FinanceController extends Controller
     /**
      * Sesuaikan saldo riil (Opname Kas & Bank) kapan saja dan catat riwayat log lengkap.
      */
+    /**
+     * Normalisasi string nominal rupiah atau format koma ribuan ke float >= 0.
+     */
+    private function parseNormalizedMoneyAmount($rawValue): float
+    {
+        if (is_int($rawValue) || is_float($rawValue) || is_numeric($rawValue)) {
+            return round(max(0, (float) $rawValue), 2);
+        }
+
+        $rawString = trim((string) ($rawValue ?? ''));
+        if ($rawString === '') {
+            return 0.0;
+        }
+
+        $cleaned = preg_replace('/[^\d.,\-]/', '', str_ireplace(['Rp', 'rp', "\xc2\xa0", ' '], '', $rawString)) ?? '';
+        if ($cleaned === '' || $cleaned === '-' || str_starts_with($cleaned, '-')) {
+            if (str_starts_with($cleaned, '-')) {
+                return 0.0;
+            }
+            return 0.0;
+        }
+
+        $lastDot = strrpos($cleaned, '.');
+        $lastComma = strrpos($cleaned, ',');
+
+        if ($lastDot !== false && $lastComma !== false) {
+            if ($lastComma > $lastDot) {
+                $normalized = str_replace('.', '', $cleaned);
+                $normalized = str_replace(',', '.', $normalized);
+            } else {
+                $normalized = str_replace(',', '', $cleaned);
+            }
+        } elseif ($lastComma !== false) {
+            $commaCount = substr_count($cleaned, ',');
+            $afterComma = substr($cleaned, $lastComma + 1);
+            if ($commaCount > 1 || strlen($afterComma) === 3) {
+                $normalized = str_replace(',', '', $cleaned);
+            } else {
+                $normalized = str_replace(',', '.', $cleaned);
+            }
+        } elseif ($lastDot !== false) {
+            $dotCount = substr_count($cleaned, '.');
+            $afterDot = substr($cleaned, $lastDot + 1);
+            if ($dotCount > 1 || strlen($afterDot) === 3) {
+                $normalized = str_replace('.', '', $cleaned);
+            } else {
+                $normalized = $cleaned;
+            }
+        } else {
+            $normalized = $cleaned;
+        }
+
+        return round(max(0, (float) $normalized), 2);
+    }
+
+    /**
+     * Preview saldo sistem historis per tanggal & mutasi berjalan hingga hari ini untuk modal Opname Kas & Bank.
+     */
+    public function previewOpnameBalances(Request $request)
+    {
+        $todayDate = now()->toDateString();
+        $rawDate = trim((string) $request->query('date', $todayDate));
+        try {
+            $targetDate = $rawDate !== '' ? \Carbon\Carbon::parse($rawDate)->toDateString() : $todayDate;
+        } catch (\Throwable $e) {
+            $targetDate = $todayDate;
+        }
+        if ($targetDate > $todayDate) {
+            $targetDate = $todayDate;
+        }
+
+        $asOpeningBalance = filter_var($request->query('as_opening_balance', false), FILTER_VALIDATE_BOOLEAN);
+        $accounts = $this->branchKasBankAccountsQuery(false)
+            ->where(fn($query) => $query->where('is_active', true)->orWhere('balance', '!=', 0))
+            ->orderBy('code')
+            ->get();
+
+        $accountIds = $accounts->pluck('id')->all();
+        $openingsByAccount = !empty($accountIds)
+            ? FinancePayment::where('payment_type', 'SALDO AWAL')
+                ->whereIn('account_id', $accountIds)
+                ->orderByDesc('payment_date')
+                ->orderByDesc('id')
+                ->get()
+                ->unique('account_id')
+                ->keyBy('account_id')
+            : collect();
+
+        $dayBeforeTarget = \Carbon\Carbon::parse($targetDate)->subDay()->toDateString();
+        $rows = [];
+
+        foreach ($accounts as $account) {
+            $currentBalance = round((float) $account->balance, 2);
+            $opening = $openingsByAccount->get($account->id);
+            $openingDate = $opening?->payment_date?->format('Y-m-d');
+
+            if ($asOpeningBalance) {
+                $systemBalance = round(
+                    FinanceAccountBalanceResolver::resolveOpeningBalanceAtStartDate($account, $targetDate, $todayDate),
+                    2
+                );
+                $grossSinceDate = FinanceAccountBalanceResolver::netLedgerChangeBetween(
+                    $account->id,
+                    $dayBeforeTarget,
+                    $todayDate
+                );
+                $sameDayOpnameNet = FinanceAccountBalanceResolver::netOpnameAdjustmentBetween(
+                    [$account->id],
+                    $targetDate,
+                    $targetDate
+                );
+                $runningNetAfter = round($grossSinceDate - $sameDayOpnameNet, 2);
+            } else {
+                $isBackdated = $targetDate < $todayDate;
+                $systemBalance = $isBackdated
+                    ? round(FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($account, $targetDate, $todayDate), 2)
+                    : $currentBalance;
+
+                if (!$isBackdated) {
+                    $runningNetAfter = 0.0;
+                } elseif ($openingDate && $openingDate > $targetDate) {
+                    $runningNetAfter = 0.0;
+                } else {
+                    $hasLaterOpname = !$opening && FinanceBalanceAdjustment::where('account_id', $account->id)
+                        ->whereDate('adjustment_date', '>', $targetDate)
+                        ->whereDate('adjustment_date', '<=', $todayDate)
+                        ->exists();
+                    $runningNetAfter = $hasLaterOpname
+                        ? 0.0
+                        : round(FinanceAccountBalanceResolver::netLedgerChangeBetween($account->id, $targetDate, $todayDate), 2);
+                }
+            }
+
+            $rows[$account->id] = [
+                'account_id' => $account->id,
+                'system_balance' => $systemBalance,
+                'current_balance' => $currentBalance,
+                'running_net_after' => $runningNetAfter,
+                'opening_date' => $openingDate,
+                'opening_amount' => $opening ? round((float) $opening->amount, 2) : null,
+            ];
+        }
+
+        return response()->json([
+            'date' => $targetDate,
+            'today' => $todayDate,
+            'as_opening_balance' => $asOpeningBalance,
+            'accounts' => $rows,
+        ]);
+    }
+
+    /**
+     * Penyesuaian Saldo Riil (Opname Kas & Bank) beserta Log Riwayat Lengkap (User, Tanggal, Jam, Selisih).
+     */
     public function adjustBalance(Request $request)
     {
         $validated = $request->validate([
@@ -1094,9 +1248,10 @@ class FinanceController extends Controller
         ]);
 
         $pharmacyId = (int) getActivePharmacyId();
+        $todayDate = now()->toDateString();
         $adjustmentDate = !empty($validated['adjustment_date'])
-            ? $validated['adjustment_date']
-            : now()->toDateString();
+            ? \Carbon\Carbon::parse($validated['adjustment_date'])->toDateString()
+            : $todayDate;
         $asOpeningBalance = (bool) ($validated['as_opening_balance'] ?? false);
 
         $items = [];
@@ -1114,13 +1269,21 @@ class FinanceController extends Controller
             return back()->withErrors(['account_id' => 'Pilih rekening dan masukkan saldo riil yang akan disesuaikan.']);
         }
 
+        $allowedAccountIds = array_map('intval', $this->branchKasBankAccountsQuery(false)->pluck('id')->all());
         $processedCount = 0;
         $totalDifference = 0.0;
 
-        DB::transaction(function () use ($items, $pharmacyId, $adjustmentDate, $asOpeningBalance, &$processedCount, &$totalDifference) {
+        DB::transaction(function () use ($items, $allowedAccountIds, $pharmacyId, $todayDate, $adjustmentDate, $asOpeningBalance, &$processedCount, &$totalDifference) {
+            $isBackdated = $adjustmentDate < $todayDate;
+
             foreach ($items as $item) {
                 $accId = (int) $item['account_id'];
+                if (!in_array($accId, $allowedAccountIds, true)) {
+                    continue;
+                }
+
                 $account = FinanceAccount::whereKey($accId)
+                    ->where('pharmacy_id', $pharmacyId)
                     ->where('category', 'Kas & Bank')
                     ->lockForUpdate()
                     ->first();
@@ -1129,21 +1292,16 @@ class FinanceController extends Controller
                     continue;
                 }
 
-                // Normalisasi nominal jika berformat rupiah string atau angka
-                if (is_int($item['real_balance']) || is_float($item['real_balance']) || is_numeric($item['real_balance'])) {
-                    $realBalance = round(max(0, (float) $item['real_balance']), 2);
-                } else {
-                    $rawReal = (string) ($item['real_balance'] ?? '');
-                    $cleanReal = str_replace(['Rp', ' ', '.'], '', $rawReal);
-                    $cleanReal = str_replace(',', '.', $cleanReal);
-                    $realBalance = round(max(0, (float) $cleanReal), 2);
-                }
-
-                $systemBalance = (float) $account->balance;
-                $diff = round($realBalance - $systemBalance, 2);
+                $realBalance = $this->parseNormalizedMoneyAmount($item['real_balance'] ?? 0);
                 $itemNotes = trim((string) ($item['notes'] ?? ''));
 
                 if ($asOpeningBalance) {
+                    $systemBalance = round(
+                        FinanceAccountBalanceResolver::resolveOpeningBalanceAtStartDate($account, $adjustmentDate, $todayDate),
+                        2
+                    );
+                    $diff = round($realBalance - $systemBalance, 2);
+
                     // Mode Cut-off Saldo Awal: simpan sebagai SALDO AWAL pada adjustment_date
                     // dan hitung ulang saldo berjalan sampai hari ini tanpa membuat PENYESUAIAN SALDO.
                     FinancePayment::where('account_id', $account->id)
@@ -1151,10 +1309,15 @@ class FinanceController extends Controller
                         ->whereDate('payment_date', $adjustmentDate)
                         ->delete();
 
-                    $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
+                    $openings = FinancePayment::where('payment_type', 'SALDO AWAL')
                         ->where('account_id', $account->id)
+                        ->orderBy('id')
                         ->lockForUpdate()
-                        ->first();
+                        ->get();
+                    $opening = $openings->first();
+                    if ($openings->count() > 1) {
+                        FinancePayment::whereIn('id', $openings->slice(1)->pluck('id')->all())->delete();
+                    }
 
                     $openingNotes = 'Cut-off Saldo Awal dari Opname Kas & Bank' . ($itemNotes !== '' ? ' | ' . $itemNotes : '');
                     $openingPayload = [
@@ -1173,7 +1336,7 @@ class FinanceController extends Controller
                         $opening = FinancePayment::create($openingPayload);
                     }
 
-                    $recalculatedBalance = $this->calculateBalanceFromOpening($account->id, $opening, now()->toDateString());
+                    $recalculatedBalance = $this->calculateBalanceFromOpening($account->id, $opening, $todayDate);
                     $account->update([
                         'balance' => $recalculatedBalance,
                     ]);
@@ -1191,12 +1354,12 @@ class FinanceController extends Controller
                         'created_by' => Auth::id(),
                     ]);
                 } else {
-                    // 1. Update Saldo Akun ke Saldo Riil saat ini
-                    $account->update([
-                        'balance' => $realBalance,
-                    ]);
+                    $systemBalance = $isBackdated
+                        ? round(FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($account, $adjustmentDate, $todayDate), 2)
+                        : (float) $account->balance;
+                    $diff = round($realBalance - $systemBalance, 2);
 
-                    // 2. Catat Mutasi Kas & Bank jika ada selisih
+                    // 1. Catat Mutasi Kas & Bank jika ada selisih terhadap posisi per tanggal opname
                     $payment = null;
                     if (abs($diff) >= 0.01) {
                         $directionLabel = $diff > 0 ? '+' : '-';
@@ -1221,7 +1384,7 @@ class FinanceController extends Controller
                         ]);
                     }
 
-                    // 3. Catat di Audit Log Lengkap (FinanceBalanceAdjustment)
+                    // 2. Catat di Audit Log Lengkap (FinanceBalanceAdjustment)
                     FinanceBalanceAdjustment::create([
                         'pharmacy_id' => $account->pharmacy_id ?: ($pharmacyId > 0 ? $pharmacyId : null),
                         'account_id' => $account->id,
@@ -1234,6 +1397,42 @@ class FinanceController extends Controller
                         'finance_payment_id' => $payment?->id,
                         'created_by' => Auth::id(),
                     ]);
+
+                    // 3. Perbarui saldo buku saat ini (jika backdated, hitung maju transaksi setelah adjustment_date s/d hari ini)
+                    if (!$isBackdated) {
+                        $newAccountBalance = $realBalance;
+                    } else {
+                        $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
+                            ->where('account_id', $account->id)
+                            ->orderByDesc('payment_date')
+                            ->orderByDesc('id')
+                            ->lockForUpdate()
+                            ->first();
+
+                        if ($opening) {
+                            $newAccountBalance = $this->calculateBalanceFromOpening($account->id, $opening, $todayDate);
+                        } else {
+                            $hasLaterOpname = FinanceBalanceAdjustment::where('account_id', $account->id)
+                                ->whereDate('adjustment_date', '>', $adjustmentDate)
+                                ->whereDate('adjustment_date', '<=', $todayDate)
+                                ->exists();
+
+                            if ($hasLaterOpname) {
+                                $newAccountBalance = (float) $account->balance;
+                            } else {
+                                $netAfterAdjustment = FinanceAccountBalanceResolver::netLedgerChangeBetween(
+                                    $account->id,
+                                    $adjustmentDate,
+                                    $todayDate
+                                );
+                                $newAccountBalance = round($realBalance + $netAfterAdjustment, 2);
+                            }
+                        }
+                    }
+
+                    $account->update([
+                        'balance' => $newAccountBalance,
+                    ]);
                 }
 
                 $processedCount++;
@@ -1242,6 +1441,12 @@ class FinanceController extends Controller
 
             $this->clearStatsCache();
         });
+
+        if ($processedCount === 0) {
+            return back()->withErrors([
+                'account_id' => 'Rekening Kas & Bank tidak ditemukan pada cabang aktif.',
+            ]);
+        }
 
         if ($asOpeningBalance) {
             $msg = $processedCount === 1
@@ -1268,12 +1473,11 @@ class FinanceController extends Controller
     {
         $pharmacyId = (int) getActivePharmacyId();
         $query = FinanceBalanceAdjustment::with(['account', 'creator.roles'])
-            ->where(function ($q) use ($pharmacyId, $accountIds) {
+            ->when(!empty($accountIds), function ($q) use ($accountIds) {
+                $q->whereIn('account_id', $accountIds);
+            }, function ($q) use ($pharmacyId) {
                 if ($pharmacyId > 0) {
                     $q->where('pharmacy_id', $pharmacyId);
-                }
-                if (!empty($accountIds)) {
-                    $q->orWhereIn('account_id', $accountIds);
                 }
             })
             ->latest('adjusted_at')
