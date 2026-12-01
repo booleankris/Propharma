@@ -140,16 +140,16 @@ class KinerjaOmzetTest extends TestCase
         $this->assertEquals(50000, $day1[14]); // CASH
         $this->assertEquals(0, $day1[15]); // DISKON OFF
         $this->assertEquals(0, $day1[16]); // DISKON OFF S/D
-        $this->assertEquals(250000, $day1[17]); // TOTAL PEMBELIAN = 200k + 50k - 0 - 0
+        $this->assertEquals(250000, $day1[17]); // TOTAL PEMBELIAN = 200k + 50k
         $this->assertEquals(250000, $day1[18]); // TOTAL PEMBELIAN S/D
-        $this->assertEquals(300000, $day1[19]); // MARGIN = Omzet S/D (550k) - Pembelian S/D (250k) + diskon off (0)
+        $this->assertEquals(300000, $day1[19]); // MARGIN = Omzet S/D (550k) - Pembelian S/D (250k) + Diskon Off S/D (0)
 
         $this->assertEquals(300000, $day2[11]); // PBF
         $this->assertEquals(100000, $day2[15]); // DISKON OFF
         $this->assertEquals(100000, $day2[16]); // DISKON OFF S/D = 0 + 100k
-        $this->assertEquals(200000, $day2[17]); // TOTAL PEMBELIAN = 300k - 100k (diskon off)
+        $this->assertEquals(200000, $day2[17]); // TOTAL PEMBELIAN
         $this->assertEquals(450000, $day2[18]); // TOTAL PEMBELIAN S/D = 250k + 200k
-        $this->assertEquals(950000, $day2[19]); // MARGIN = 1.3M - 450k + 100k (diskon off harian)
+        $this->assertEquals(950000, $day2[19]); // MARGIN = 1.3M - 450k + 100k (diskon off S/D)
 
         // HPP % = Total Pembelian S/D / Total Omzet S/D * 100
         $this->assertEqualsWithDelta(45.4545, (float) $day1[20], 0.01); // 250k / 550k * 100
@@ -165,7 +165,7 @@ class KinerjaOmzetTest extends TestCase
         $this->assertEquals(100000, $totalRow[16]); // Diskon Off S/D = nilai kumulatif terakhir
         $this->assertEquals(450000, $totalRow[17]); // Total Pembelian periode = 250k + 200k
         $this->assertEquals(450000, $totalRow[18]); // Total Pembelian S/D = nilai kumulatif terakhir
-        $this->assertEquals(950000, $totalRow[19]); // Margin = Omzet S/D - Pembelian S/D + Diskon Off harian
+        $this->assertEquals(950000, $totalRow[19]); // Margin = Omzet S/D - Pembelian S/D + Diskon Off S/D
         $this->assertEqualsWithDelta(34.6153, (float) $totalRow[20], 0.01); // HPP % = Pembelian S/D / Omzet S/D * 100
     }
 

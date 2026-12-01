@@ -159,6 +159,7 @@ class NeracaOpnameAndOpeningAdjustmentTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('order_id')->nullable();
             $table->unsignedBigInteger('medicine_id')->nullable();
+            $table->string('creditor_code')->nullable();
             $table->decimal('price', 15, 2)->default(0);
             $table->timestamps();
         });
@@ -816,5 +817,195 @@ class NeracaOpnameAndOpeningAdjustmentTest extends TestCase
         $this->assertSame(16000000.0, $itemsByLabel['BANK BNI']['akhir']);
         $this->assertSame(30000000.0, $neraca['harta']['akhir']);
         $this->assertSame(0.0, $neraca['laba_tanpa_stok']['selisih']);
+    }
+
+    public function test_ringkasan_keuangan_akumulasi_calculates_per_year_regardless_of_selected_month(): void
+    {
+        session(['active_pharmacy_id' => 2, 'ho_pharmacy_id' => 2]);
+
+        DB::connection('sqlite')->getPdo()->sqliteCreateFunction('STR_TO_DATE', function ($value, $format) {
+            if ($value === null || trim((string) $value) === '') {
+                return null;
+            }
+            $phpFormat = str_replace(['%Y', '%m', '%d'], ['Y', 'm', 'd'], (string) $format);
+            $dt = \DateTime::createFromFormat($phpFormat, trim((string) $value));
+            return $dt ? $dt->format('Y-m-d') : null;
+        }, 2);
+
+        // Tahun 2025: Biaya Rp 500.000, Pendapatan Rp 100.000
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->kas->id,
+            'payment_type' => 'BIAYA',
+            'payment_date' => '2025-11-15',
+            'amount' => 500000,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->kas->id,
+            'payment_type' => 'PENDAPATAN',
+            'payment_date' => '2025-11-20',
+            'amount' => 100000,
+        ]);
+
+        // Tahun 2026: November (Biaya Rp 1.000.000, Pendapatan Rp 300.000) + Desember (Biaya Rp 400.000, Pendapatan Rp 200.000)
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->kas->id,
+            'payment_type' => 'BIAYA',
+            'payment_date' => '2026-11-15',
+            'amount' => 1000000,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->kas->id,
+            'payment_type' => 'PENDAPATAN',
+            'payment_date' => '2026-11-18',
+            'amount' => 300000,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->kas->id,
+            'payment_type' => 'BIAYA',
+            'payment_date' => '2026-12-03',
+            'amount' => 400000,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->kas->id,
+            'payment_type' => 'PENDAPATAN',
+            'payment_date' => '2026-12-03',
+            'amount' => 200000,
+        ]);
+
+        // Saldo Kas live per 2026-12-05
+        $this->kas->update(['balance' => -1300000.00]);
+
+        $controller = new class extends FinanceController {
+            public function __construct()
+            {
+            }
+
+            public function metrics(string $start, string $end, int $year, int $month): array
+            {
+                return $this->buildRealtimeSummaryMetrics([2], $start, $end, 'monthly', '', $year, $month);
+            }
+        };
+
+        // Saat memilih November 2026 -> nilai utama November, namun akumulasi mencakup seluruh tahun 2026 (Nov + Des) dan tidak tercampur 2025
+        $nov2026 = $controller->metrics('2026-11-01', '2026-11-30', 2026, 11);
+        $this->assertSame(1000000.0, $nov2026['biaya']['total']);
+        $this->assertSame(1400000.0, $nov2026['biaya']['akumulasi']);
+        $this->assertSame(300000.0, $nov2026['pendapatan']['total']);
+        $this->assertSame(500000.0, $nov2026['pendapatan']['akumulasi']);
+
+        $neraca2026 = app(NeracaReportService::class)->build([2], '2026-01-01', '2026-12-31', 2);
+        $this->assertSame(round($neraca2026['laba_tanpa_stok']['selisih'], 2), $nov2026['laba']['akumulasi']);
+
+        // Saat memilih Juni 2025 -> nilai utama Juni 2025 = 0, namun akumulasi tetap total 1 tahun 2025 (terisolasi dari 2026)
+        $jun2025 = $controller->metrics('2025-06-01', '2025-06-30', 2025, 6);
+        $this->assertSame(0.0, $jun2025['biaya']['total']);
+        $this->assertSame(500000.0, $jun2025['biaya']['akumulasi']);
+        $this->assertSame(0.0, $jun2025['pendapatan']['total']);
+        $this->assertSame(100000.0, $jun2025['pendapatan']['akumulasi']);
+    }
+
+    public function test_kinerja_omzet_service_margin_uses_sales_excluding_jasa_ongkir_minus_purchase_sd_plus_discount_off_sd(): void
+    {
+        if (!Schema::hasTable('transaction_services')) {
+            Schema::create('transaction_services', function (Blueprint $table) {
+                $table->id();
+                $table->unsignedBigInteger('medicine_transaction_id');
+                $table->unsignedBigInteger('doctor_service_id')->nullable();
+                $table->string('service_name');
+                $table->decimal('price', 15, 2)->default(0);
+                $table->timestamps();
+            });
+        }
+
+        DB::connection('sqlite')->getPdo()->sqliteCreateFunction('STR_TO_DATE', function ($value, $format) {
+            if ($value === null || trim((string) $value) === '') {
+                return null;
+            }
+            $phpFormat = str_replace(['%Y', '%m', '%d'], ['Y', 'm', 'd'], (string) $format);
+            $dt = \DateTime::createFromFormat($phpFormat, trim((string) $value));
+            return $dt ? $dt->format('Y-m-d') : null;
+        }, 2);
+
+        // Penjualan obat tanggal 1 Nov = Rp 1.000.000 (JASA Rp 150.000 harus dikecualikan dari omzet)
+        $trxObatId = DB::table('medicine_transactions')->insertGetId([
+            'pharmacy_id' => 2,
+            'transaction_code' => '2611TR001',
+            'transaction_type' => 'UPDS',
+            'payment_method' => 'CASH',
+            'subtotal' => 1000000,
+            'paid' => 1000000,
+            'status' => 1,
+            'created_at' => '2026-11-01 10:00:00',
+            'updated_at' => '2026-11-01 10:00:00',
+        ]);
+        DB::table('medicine_cart')->insert([
+            'transaction_id' => $trxObatId,
+            'medicine_id' => 1,
+            'quantity' => 1,
+            'item_price' => 1000000,
+            'total_price' => 1000000,
+            'final_price' => 1000000,
+            'status' => 1,
+        ]);
+
+        DB::table('medicine_transactions')->insert([
+            'pharmacy_id' => 2,
+            'transaction_code' => '2611JS001',
+            'transaction_type' => 'JASA',
+            'payment_method' => 'CASH',
+            'subtotal' => 150000,
+            'paid' => 150000,
+            'status' => 1,
+            'created_at' => '2026-11-01 11:00:00',
+            'updated_at' => '2026-11-01 11:00:00',
+        ]);
+
+        // Pembelian Cash Rp 400.000 pada 1 Nov + Diskon Off Rp 50.000 pada 2 Nov (tidak ada Penjualan baru 2 Nov)
+        DB::table('finance_payments')->insert([
+            [
+                'pharmacy_id' => 2,
+                'account_id' => $this->kas->id,
+                'payment_type' => 'CASH',
+                'payment_date' => '2026-11-01',
+                'amount' => 400000,
+            ],
+            [
+                'pharmacy_id' => 2,
+                'account_id' => $this->kas->id,
+                'payment_type' => 'DISKON',
+                'payment_date' => '2026-11-02',
+                'amount' => 50000,
+            ],
+            [
+                'pharmacy_id' => 2,
+                'account_id' => $this->kas->id,
+                'payment_type' => 'BIAYA',
+                'payment_date' => '2026-11-02',
+                'amount' => 100000,
+            ],
+        ]);
+
+        $built = app(\App\Services\Finance\KinerjaOmzetService::class)->build([2], '2026-11-01', '2026-11-02');
+        $day1 = $built['days'][0];
+        $day2 = $built['days'][1];
+
+        // Hari 1: Penjualan 1.000.000 (exclude JASA 150k) - Pembelian S/D 400.000 + Diskon Off S/D 0 = 600.000
+        $this->assertSame(1000000.0, $day1['sales']['total_sd']);
+        $this->assertSame(400000.0, $day1['purchases']['sd']);
+        $this->assertSame(0.0, $day1['purchases']['discountOffSd']);
+        $this->assertSame(600000.0, $day1['margin']);
+
+        // Hari 2: Penjualan S/D 1.000.000 - Pembelian S/D 400.000 + Diskon Off S/D 50.000 = 650.000
+        // R/L S/D = Margin S/D (650.000) - Biaya S/D (100.000) = 550.000 (diskon off tidak terhitung ganda!)
+        $this->assertSame(50000.0, $day2['purchases']['discountOffSd']);
+        $this->assertSame(650000.0, $day2['margin']);
+        $this->assertSame(650000.0, $day2['margin_sd']);
+        $this->assertSame(550000.0, $day2['profit_loss_sd']);
     }
 }

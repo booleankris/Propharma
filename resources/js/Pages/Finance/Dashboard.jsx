@@ -254,7 +254,7 @@ export default function Dashboard({
                         value={formatRingkasanRupiah(penjualan.total)}
                         accumulation={(
                             <>
-                                <span>Akumulasi:</span>
+                                <span>Akumulasi {selectedYear}:</span>
                                 <strong className="font-semibold text-slate-700">{formatRingkasanRupiah(penjualan.akumulasi || 0)}</strong>
                             </>
                         )}
@@ -272,7 +272,7 @@ export default function Dashboard({
                         value={formatRingkasanRupiah(pembelian.total)}
                         accumulation={(
                             <>
-                                <span>Akumulasi:</span>
+                                <span>Akumulasi {selectedYear}:</span>
                                 <strong className="font-semibold text-slate-700">{formatRingkasanRupiah(pembelian.akumulasi || 0)}</strong>
                             </>
                         )}
@@ -291,7 +291,7 @@ export default function Dashboard({
                         valueClassName="text-rose-700"
                         accumulation={(
                             <>
-                                <span>Akumulasi:</span>
+                                <span>Akumulasi {selectedYear}:</span>
                                 <strong className="font-semibold text-rose-600">{formatRingkasanRupiah(biaya.akumulasi || 0)}</strong>
                             </>
                         )}
@@ -309,7 +309,7 @@ export default function Dashboard({
                         valueClassName="text-teal-700"
                         accumulation={(
                             <>
-                                <span>Akumulasi:</span>
+                                <span>Akumulasi {selectedYear}:</span>
                                 <strong className="font-semibold text-teal-700">{formatRingkasanRupiah(pendapatan.akumulasi || 0)}</strong>
                             </>
                         )}
@@ -334,7 +334,7 @@ export default function Dashboard({
                         valueClassName={isProfitable ? 'text-emerald-700' : 'text-rose-600'}
                         accumulation={(
                             <>
-                                <span>Akumulasi:</span>
+                                <span>Akumulasi {selectedYear}:</span>
                                 <strong className={`font-semibold ${isAccumulationProfitable ? 'text-emerald-700' : 'text-rose-600'}`}>
                                     {formatSignedRingkasan(laba.akumulasi || 0)}
                                 </strong>
@@ -369,7 +369,7 @@ export default function Dashboard({
                         valueClassName="text-indigo-700"
                         accumulation={(
                             <>
-                                <span>Akumulasi:</span>
+                                <span>Akumulasi {selectedYear}:</span>
                                 <strong className="font-semibold text-indigo-600">{hpp.persenAkumulasi}%</strong>
                             </>
                         )}

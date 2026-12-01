@@ -4252,39 +4252,62 @@ class FinanceController extends Controller
             ? round(($pembelianNetto / $penjualanTotal) * 100, 1)
             : 0.0;
 
-        // Hitung Akumulasi (Year-To-Date dari awal tahun buku s/d periode yang dipilih)
-        $penjualanAkumulasi = $penjualanTotal;
-        $pembelianAkumulasi = $pembelianNetto;
-        $biayaAkumulasi = $biayaTotal;
-        $pendapatanAkumulasi = $pendapatanTotal;
+        // Hitung Akumulasi Per Tahun (Januari s/d Desember pada tahun buku terpilih, dibatasi hingga bulan berjalan)
+        $now = \Carbon\Carbon::now();
+        $nowYear = (int) $now->year;
+        $nowMonth = (int) $now->month;
 
-        if ($selectedMonth > 1) {
-            for ($m = 1; $m < $selectedMonth; $m++) {
-                $cacheKey = 'finance_monthly_sum_v2_' . implode('_', $pharmacyIds) . "_{$selectedYear}_{$m}";
-                $computePastTotals = function () use ($pharmacyIds, $selectedYear, $m) {
+        $penjualanAkumulasi = 0.0;
+        $pembelianAkumulasi = 0.0;
+        $biayaAkumulasi = 0.0;
+        $pendapatanAkumulasi = 0.0;
+
+        if ($selectedYear <= $nowYear) {
+            $maxMonth = ($selectedYear === $nowYear) ? $nowMonth : 12;
+
+            for ($m = 1; $m <= $maxMonth; $m++) {
+                if ($m === (int) $selectedMonth) {
+                    $penjualanAkumulasi += $penjualanTotal;
+                    $pembelianAkumulasi += $pembelianNetto;
+                    $biayaAkumulasi += $biayaTotal;
+                    $pendapatanAkumulasi += $pendapatanTotal;
+                    continue;
+                }
+
+                $computeMonthTotals = function () use ($pharmacyIds, $selectedYear, $m) {
                     $mStart = sprintf('%04d-%02d-01', $selectedYear, $m);
                     $mEnd = \Carbon\Carbon::createFromDate($selectedYear, $m, 1)->endOfMonth()->toDateString();
                     return $this->computePeriodTotals($pharmacyIds, $mStart, $mEnd);
                 };
-                try {
-                    $pastTotals = Cache::remember($cacheKey, 86400, $computePastTotals);
-                } catch (\Throwable $e) {
-                    $pastTotals = $computePastTotals();
+
+                // Bulan berjalan selalu dihitung live tanpa cache 24 jam agar transaksi hari ini langsung masuk
+                if ($selectedYear === $nowYear && $m === $nowMonth) {
+                    $monthTotals = $computeMonthTotals();
+                } else {
+                    $cacheKey = 'finance_monthly_sum_v2_' . implode('_', $pharmacyIds) . "_{$selectedYear}_{$m}";
+                    try {
+                        $monthTotals = Cache::remember($cacheKey, 86400, $computeMonthTotals);
+                    } catch (\Throwable $e) {
+                        $monthTotals = $computeMonthTotals();
+                    }
                 }
 
-                $penjualanAkumulasi += (float) ($pastTotals['penjualan'] ?? 0);
-                $pembelianAkumulasi += (float) ($pastTotals['pembelian'] ?? 0);
-                $biayaAkumulasi += (float) ($pastTotals['biaya'] ?? 0);
-                $pendapatanAkumulasi += (float) ($pastTotals['pendapatan'] ?? 0);
+                $penjualanAkumulasi += (float) ($monthTotals['penjualan'] ?? 0);
+                $pembelianAkumulasi += (float) ($monthTotals['pembelian'] ?? 0);
+                $biayaAkumulasi += (float) ($monthTotals['biaya'] ?? 0);
+                $pendapatanAkumulasi += (float) ($monthTotals['pendapatan'] ?? 0);
             }
         }
 
-        $ytdStartDate = sprintf('%04d-01-01', $selectedYear);
-        if ($startDate === $ytdStartDate) {
+        $yearStartDate = sprintf('%04d-01-01', $selectedYear);
+        $yearEndDate = sprintf('%04d-12-31', $selectedYear);
+        if ($selectedYear > $nowYear) {
+            $labaAkumulasi = 0.0;
+        } elseif ($startDate === $yearStartDate && $endDate === $yearEndDate) {
             $labaAkumulasi = $labaTotal;
         } else {
-            $neracaYtd = $neracaService->build($pharmacyIds, $ytdStartDate, $endDate, $activePharmacyId);
-            $labaAkumulasi = (float) ($neracaYtd['laba_tanpa_stok']['selisih'] ?? 0);
+            $neracaYear = $neracaService->build($pharmacyIds, $yearStartDate, $yearEndDate, $activePharmacyId);
+            $labaAkumulasi = (float) ($neracaYear['laba_tanpa_stok']['selisih'] ?? 0);
         }
         $hppPersenAkumulasi = $penjualanAkumulasi > 0
             ? round(($pembelianAkumulasi / $penjualanAkumulasi) * 100, 1)
@@ -4696,9 +4719,11 @@ class FinanceController extends Controller
             }
             $currentYear = (int) now()->year;
             $pharmKey = implode('_', $targetPharmacyIds);
-            for ($m = 1; $m <= 12; $m++) {
-                Cache::forget("finance_monthly_sum_{$pharmKey}_{$currentYear}_{$m}");
-                Cache::forget("finance_monthly_sum_v2_{$pharmKey}_{$currentYear}_{$m}");
+            foreach ([$currentYear - 1, $currentYear] as $targetYear) {
+                for ($m = 1; $m <= 12; $m++) {
+                    Cache::forget("finance_monthly_sum_{$pharmKey}_{$targetYear}_{$m}");
+                    Cache::forget("finance_monthly_sum_v2_{$pharmKey}_{$targetYear}_{$m}");
+                }
             }
             Cache::forget('finance_stats_summary_1_9');
         } catch (\Throwable $e) {

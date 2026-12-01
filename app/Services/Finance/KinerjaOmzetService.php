@@ -329,8 +329,8 @@ class KinerjaOmzetService
             $day['purchases']['discountOffSd'] = $discountOffRunningTotal;
             $day['purchases']['exVat'] = $day['purchases']['total'] - $day['purchases']['ppn'];
 
-            // Margin S/D = Total Omzet S/D - Total Pembelian Netto S/D
-            $day['margin'] = (float) $day['sales']['total_sd'] - (float) $day['purchases']['sd'];
+            // Margin S/D = Total Penjualan (Exclude Jasa & Ongkir) S/D - Total Pembelian S/D + Diskon Off S/D
+            $day['margin'] = (float) $day['sales']['total_sd'] - (float) $day['purchases']['sd'] + (float) $day['purchases']['discountOffSd'];
             $day['margin_sd'] = $day['margin'];
 
             $incomeRunningTotal += (float) ($day['other_income'] ?? 0);
@@ -341,7 +341,8 @@ class KinerjaOmzetService
 
             // Laba / Rugi S/D mengikuti rumus Halaman Ringkasan:
             // Penjualan S/D - Pembelian Netto S/D - Biaya S/D + (Pendapatan Lain-lain S/D + Diskon Off S/D)
-            $day['profit_loss_sd'] = $day['margin_sd'] - $day['expense_sd'] + $day['other_income_sd'] + $day['purchases']['discountOffSd'];
+            // Karena Margin S/D sudah menyertakan + Diskon Off S/D, cukup kurangi Biaya S/D + Pendapatan Lain-lain S/D.
+            $day['profit_loss_sd'] = $day['margin_sd'] - $day['expense_sd'] + $day['other_income_sd'];
         }
         unset($day);
 
