@@ -353,6 +353,16 @@ export default function KasBank({
     const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
     const [isSavingWithdraw, setIsSavingWithdraw] = useState(false);
     const [withdrawForm, setWithdrawForm] = useState({ account_id: '', payment_date: localToday(), amount: '', reference_number: '', notes: 'Tarik tunai dari rekening bank ke kas apotek' });
+    const [isTransferBankModalOpen, setIsTransferBankModalOpen] = useState(false);
+    const [isSavingTransferBank, setIsSavingTransferBank] = useState(false);
+    const [transferBankForm, setTransferBankForm] = useState({
+        account_id: '',
+        transfer_account_id: '',
+        payment_date: localToday(),
+        amount: '',
+        reference_number: '',
+        notes: 'Transfer dana antar rekening bank',
+    });
     const [isBackfillModalOpen, setIsBackfillModalOpen] = useState(false);
     const [isBackfillingSales, setIsBackfillingSales] = useState(false);
     const [backfillForm, setBackfillForm] = useState({ from_date: '', to_date: localToday() });
@@ -403,6 +413,66 @@ export default function KasBank({
             notes: 'Tarik tunai dari rekening bank ke kas apotek',
         });
         setIsWithdrawModalOpen(true);
+    };
+
+    const openTransferBankModal = (sourceAccount = null) => {
+        const bankList = kasBankAccounts.filter((account) => account.account_type === 'bank');
+        const source = sourceAccount?.account_type === 'bank'
+            ? sourceAccount
+            : bankList[0];
+        const destination = bankList.find((account) => String(account.id) !== String(source?.id));
+        setTransferBankForm({
+            account_id: source?.id ? String(source.id) : '',
+            transfer_account_id: destination?.id ? String(destination.id) : '',
+            payment_date: localToday(),
+            amount: '',
+            reference_number: '',
+            notes: 'Transfer dana antar rekening bank',
+        });
+        setIsTransferBankModalOpen(true);
+    };
+
+    const swapTransferBankAccounts = () => {
+        setTransferBankForm((prev) => ({
+            ...prev,
+            account_id: prev.transfer_account_id || '',
+            transfer_account_id: prev.account_id || '',
+        }));
+    };
+
+    const submitTransferBank = (event) => {
+        event.preventDefault();
+        if (!transferBankForm.account_id || !transferBankForm.transfer_account_id) {
+            return alert('Pilih rekening bank asal dan rekening bank tujuan.');
+        }
+        if (String(transferBankForm.account_id) === String(transferBankForm.transfer_account_id)) {
+            return alert('Rekening bank tujuan harus berbeda dari rekening bank asal.');
+        }
+        const numericAmount = Number(parseDepositAmount(transferBankForm.amount));
+        if (!transferBankForm.amount || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+            return alert('Masukkan nominal transfer yang valid (lebih dari Rp 0).');
+        }
+
+        setIsSavingTransferBank(true);
+        router.post('/finance/transfer-bank', {
+            ...transferBankForm,
+            amount: parseDepositAmount(transferBankForm.amount),
+        }, {
+            preserveScroll: true,
+            onSuccess: () => {
+                setIsTransferBankModalOpen(false);
+                setTransferBankForm({
+                    account_id: '',
+                    transfer_account_id: '',
+                    payment_date: localToday(),
+                    amount: '',
+                    reference_number: '',
+                    notes: 'Transfer dana antar rekening bank',
+                });
+            },
+            onFinish: () => setIsSavingTransferBank(false),
+            onError: (errors) => alert(Object.values(errors)[0] || 'Gagal mencatat transfer antar bank.'),
+        });
     };
 
     const getDefaultEstimateDate = () => {
@@ -1190,6 +1260,23 @@ export default function KasBank({
                                             <div className="text-[10px] text-slate-500">Ambil dana rekening bank ke kas apotek</div>
                                         </div>
                                     </button>
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                            setOpenToolbarMenu(null);
+                                            openTransferBankModal(null);
+                                        }}
+                                        className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-cyan-50/70 transition"
+                                    >
+                                        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-100 text-cyan-700">
+                                            <ArrowLeftRight className="w-4 h-4" />
+                                        </span>
+                                        <div>
+                                            <div className="text-xs font-semibold text-slate-800">Transfer Antar Bank</div>
+                                            <div className="text-[10px] text-slate-500">Pindahkan saldo antar rekening bank</div>
+                                        </div>
+                                    </button>
                                 </div>
                             )}
                         </div>
@@ -1549,14 +1636,24 @@ export default function KasBank({
                                             {/* Quick Actions (Adjust, Edit & Delete) */}
                                             <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover:opacity-100 transition" onClick={(e) => e.stopPropagation()}>
                                                 {acc.account_type === 'bank' && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openWithdrawModal(acc)}
-                                                        className="p-1 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition"
-                                                        title="Tarik Tunai dari Rekening Ini ke Kas Apotek"
-                                                    >
-                                                        <ArrowDownLeft className="w-3.5 h-3.5" />
-                                                    </button>
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openTransferBankModal(acc)}
+                                                            className="p-1 text-slate-400 hover:text-cyan-700 hover:bg-cyan-50 rounded-lg transition"
+                                                            title="Transfer dari Rekening Ini ke Bank Lain"
+                                                        >
+                                                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openWithdrawModal(acc)}
+                                                            className="p-1 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition"
+                                                            title="Tarik Tunai dari Rekening Ini ke Kas Apotek"
+                                                        >
+                                                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                                                        </button>
+                                                    </>
                                                 )}
                                                 <button
                                                     type="button"
@@ -2225,6 +2322,224 @@ export default function KasBank({
                     </form>
                 </div>
             )}
+
+            {/* MODAL TRANSFER ANTAR BANK */}
+            {isTransferBankModalOpen && (() => {
+                const bankList = kasBankAccounts.filter((account) => account.account_type === 'bank');
+                const sourceBank = bankList.find((account) => String(account.id) === String(transferBankForm.account_id));
+                const targetBank = bankList.find((account) => String(account.id) === String(transferBankForm.transfer_account_id));
+                const parsedAmount = Number(parseDepositAmount(transferBankForm.amount));
+                const validAmount = Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : 0;
+                const isSameAccount = sourceBank && targetBank && String(sourceBank.id) === String(targetBank.id);
+                const isOverSourceBalance = sourceBank && validAmount > Number(sourceBank.balance || 0);
+
+                return (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
+                        <form
+                            onSubmit={submitTransferBank}
+                            onKeyDown={(event) => {
+                                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                                const fields = Array.from(event.currentTarget.querySelectorAll('select, input:not([type="hidden"])'))
+                                    .filter((field) => !field.disabled);
+                                const currentIndex = fields.indexOf(event.target);
+                                if (currentIndex < 0) return;
+                                event.preventDefault();
+                                const nextField = fields[currentIndex + 1];
+                                if (nextField) nextField.focus();
+                                else event.currentTarget.requestSubmit();
+                            }}
+                            className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl animate-in fade-in duration-150"
+                        >
+                            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                                <div>
+                                    <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                                        <ArrowLeftRight className="w-5 h-5 text-cyan-600" />
+                                        Transfer Antar Bank
+                                    </h3>
+                                    <p className="mt-0.5 text-[11px] text-slate-500">
+                                        Pindahkan dana dari satu rekening bank ke rekening bank lain tanpa mengubah Laba Neraca.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsTransferBankModalOpen(false)}
+                                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                                    aria-label="Tutup modal"
+                                >
+                                    <X className="h-5 w-5" />
+                                </button>
+                            </div>
+
+                            <div className="grid gap-3 p-5">
+                                {bankList.length < 2 && (
+                                    <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                                        Minimal dibutuhkan <strong>2 rekening bank aktif</strong> untuk mencatat transfer antar bank.
+                                    </div>
+                                )}
+
+                                <div className="grid gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                                    <label className="text-xs font-semibold text-slate-600">
+                                        Rekening Bank Asal (Sumber Dana)
+                                        <select
+                                            required
+                                            value={transferBankForm.account_id}
+                                            onChange={(e) => {
+                                                const nextSourceId = e.target.value;
+                                                setTransferBankForm((prev) => {
+                                                    let nextTargetId = prev.transfer_account_id;
+                                                    if (String(nextTargetId) === String(nextSourceId)) {
+                                                        const alt = bankList.find((acc) => String(acc.id) !== String(nextSourceId));
+                                                        nextTargetId = alt ? String(alt.id) : '';
+                                                    }
+                                                    return {
+                                                        ...prev,
+                                                        account_id: nextSourceId,
+                                                        transfer_account_id: nextTargetId,
+                                                    };
+                                                });
+                                            }}
+                                            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-normal focus:ring-2 focus:ring-cyan-500"
+                                        >
+                                            <option value="">Pilih rekening bank asal</option>
+                                            {bankList.map((account) => (
+                                                <option key={account.id} value={account.id}>
+                                                    {account.code} · {account.name} (Saldo: {formatRupiah(account.balance ?? 0)})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+
+                                    <div className="flex justify-center">
+                                        <button
+                                            type="button"
+                                            onClick={swapTransferBankAccounts}
+                                            disabled={!transferBankForm.account_id || !transferBankForm.transfer_account_id}
+                                            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-cyan-700 hover:bg-cyan-50 disabled:opacity-40 transition"
+                                            title="Tukar Bank Asal dan Bank Tujuan"
+                                        >
+                                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                                            <span>Tukar Bank Asal &amp; Tujuan</span>
+                                        </button>
+                                    </div>
+
+                                    <label className="text-xs font-semibold text-slate-600">
+                                        Rekening Bank Tujuan (Penerima)
+                                        <select
+                                            required
+                                            value={transferBankForm.transfer_account_id}
+                                            onChange={(e) => setTransferBankForm({ ...transferBankForm, transfer_account_id: e.target.value })}
+                                            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-normal focus:ring-2 focus:ring-cyan-500"
+                                        >
+                                            <option value="">Pilih rekening bank tujuan</option>
+                                            {bankList
+                                                .filter((account) => String(account.id) !== String(transferBankForm.account_id))
+                                                .map((account) => (
+                                                    <option key={account.id} value={account.id}>
+                                                        {account.code} · {account.name} (Saldo: {formatRupiah(account.balance ?? 0)})
+                                                    </option>
+                                                ))}
+                                        </select>
+                                    </label>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <label className="text-xs font-semibold text-slate-600">
+                                        Tanggal Transfer
+                                        <input
+                                            required
+                                            type="date"
+                                            max={localToday()}
+                                            value={transferBankForm.payment_date}
+                                            onChange={(e) => setTransferBankForm({ ...transferBankForm, payment_date: e.target.value })}
+                                            className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-normal focus:ring-2 focus:ring-cyan-500"
+                                        />
+                                    </label>
+                                    <label className="text-xs font-semibold text-slate-600">
+                                        Nominal Transfer (Rupiah)
+                                        <input
+                                            required
+                                            type="text"
+                                            inputMode="decimal"
+                                            value={transferBankForm.amount}
+                                            onPaste={(e) => {
+                                                const pasted = e.clipboardData?.getData('text') ?? '';
+                                                if (!pasted) return;
+                                                e.preventDefault();
+                                                setTransferBankForm((prev) => ({
+                                                    ...prev,
+                                                    amount: normalizePastedMoneyString(pasted),
+                                                }));
+                                            }}
+                                            onChange={(e) => setTransferBankForm({ ...transferBankForm, amount: formatDepositAmount(e.target.value) })}
+                                            placeholder="Contoh: 5.000.000"
+                                            className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-cyan-500"
+                                        />
+                                    </label>
+                                </div>
+
+                                {sourceBank && targetBank && validAmount > 0 && (
+                                    <div className="rounded-xl border border-cyan-200 bg-cyan-50/70 p-3 text-xs space-y-1.5">
+                                        <div className="flex items-center justify-between text-slate-700">
+                                            <span>{sourceBank.name} (Keluar):</span>
+                                            <span className="font-bold text-rose-700">
+                                                {formatRupiah(sourceBank.balance ?? 0)} → {formatRupiah(Number(sourceBank.balance || 0) - validAmount)}
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center justify-between text-slate-700">
+                                            <span>{targetBank.name} (Masuk):</span>
+                                            <span className="font-bold text-emerald-700">
+                                                {formatRupiah(targetBank.balance ?? 0)} → {formatRupiah(Number(targetBank.balance || 0) + validAmount)}
+                                            </span>
+                                        </div>
+                                        {isOverSourceBalance && (
+                                            <div className="pt-1 text-[11px] font-medium text-amber-800 border-t border-cyan-200/80">
+                                                Catatan: Nominal melebihi saldo buku {sourceBank.name} saat ini. Tetap dapat dicatat jika ini mutasi susulan.
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                <label className="text-xs font-semibold text-slate-600">
+                                    No. Bukti / Ref Transfer (opsional)
+                                    <input
+                                        value={transferBankForm.reference_number}
+                                        onChange={(e) => setTransferBankForm({ ...transferBankForm, reference_number: e.target.value })}
+                                        placeholder="Opsional, contoh: TRF-20261201-001 / BIFAST"
+                                        className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-normal placeholder:text-slate-400 focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </label>
+                                <label className="text-xs font-semibold text-slate-600">
+                                    Catatan
+                                    <input
+                                        value={transferBankForm.notes}
+                                        onChange={(e) => setTransferBankForm({ ...transferBankForm, notes: e.target.value })}
+                                        placeholder="Keterangan transfer antar bank"
+                                        className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-normal focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </label>
+                            </div>
+
+                            <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-4">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsTransferBankModalOpen(false)}
+                                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={isSavingTransferBank || bankList.length < 2 || !transferBankForm.account_id || !transferBankForm.transfer_account_id || isSameAccount}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-bold text-white hover:bg-cyan-700 transition disabled:opacity-50 shadow-sm"
+                                >
+                                    <ArrowLeftRight className="w-4 h-4" />
+                                    {isSavingTransferBank ? 'Menyimpan…' : 'Catat Transfer Bank'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                );
+            })()}
 
             {/* MODAL ATUR SALDO AWAL */}
             {isOpeningModalOpen && (

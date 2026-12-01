@@ -767,4 +767,54 @@ class NeracaOpnameAndOpeningAdjustmentTest extends TestCase
         $this->assertSame(0.0, round($octPayables['openingBalance'], 2));
         $this->assertSame(0.0, round($octPayables['closingBalance'], 2));
     }
+
+    public function test_transfer_antar_bank_preserves_neraca_total_kas_bank_and_laba(): void
+    {
+        $bankBni = FinanceAccount::create([
+            'code' => '1-10004',
+            'pharmacy_id' => 2,
+            'name' => 'Rekening BNI',
+            'category' => 'Kas & Bank',
+            'account_type' => 'bank',
+            'balance' => 10000000,
+            'is_active' => true,
+        ]);
+
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->bank->id,
+            'payment_type' => 'SALDO AWAL',
+            'payment_date' => '2026-12-01',
+            'amount' => 20000000,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $bankBni->id,
+            'payment_type' => 'SALDO AWAL',
+            'payment_date' => '2026-12-01',
+            'amount' => 10000000,
+        ]);
+
+        FinancePayment::create([
+            'pharmacy_id' => 2,
+            'account_id' => $this->bank->id,
+            'transfer_account_id' => $bankBni->id,
+            'payment_type' => 'TRANSFER BANK',
+            'payment_date' => '2026-12-03',
+            'amount' => 6000000,
+        ]);
+
+        $this->bank->update(['balance' => 14000000]);
+        $bankBni->update(['balance' => 16000000]);
+
+        $neraca = app(NeracaReportService::class)->build([2], '2026-12-01', '2026-12-31', 2);
+        $itemsByLabel = collect($neraca['items'])->keyBy('label');
+
+        $this->assertSame(20000000.0, $itemsByLabel['BANK MANDIRI']['awal']);
+        $this->assertSame(14000000.0, $itemsByLabel['BANK MANDIRI']['akhir']);
+        $this->assertSame(10000000.0, $itemsByLabel['BANK BNI']['awal']);
+        $this->assertSame(16000000.0, $itemsByLabel['BANK BNI']['akhir']);
+        $this->assertSame(30000000.0, $neraca['harta']['akhir']);
+        $this->assertSame(0.0, $neraca['laba_tanpa_stok']['selisih']);
+    }
 }

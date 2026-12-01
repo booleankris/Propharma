@@ -17,6 +17,12 @@ class FinanceAccountBalanceResolver
         'PENJUALAN NON TUNAI',
     ];
 
+    public const TRANSFER_TYPES = [
+        'SETOR',
+        'TARIK TUNAI',
+        'TRANSFER BANK',
+    ];
+
     public const OUTFLOW_TYPES = [
         'KREDIT',
         'CASH',
@@ -24,6 +30,7 @@ class FinanceAccountBalanceResolver
         'BIAYA',
         'SETOR',
         'TARIK TUNAI',
+        'TRANSFER BANK',
         'RETUR PENJUALAN',
         'ONGKIR',
         'JASA',
@@ -61,7 +68,7 @@ class FinanceAccountBalanceResolver
             }
         }
 
-        $balance += (float) FinancePayment::whereIn('payment_type', ['SETOR', 'TARIK TUNAI'])
+        $balance += (float) FinancePayment::whereIn('payment_type', self::TRANSFER_TYPES)
             ->where('transfer_account_id', $accountId)
             ->whereDate('payment_date', '>=', $openingDate)
             ->whereDate('payment_date', '<=', $asOfDate)
@@ -105,7 +112,7 @@ class FinanceAccountBalanceResolver
             }
         }
 
-        $balance += (float) FinancePayment::whereIn('payment_type', ['SETOR', 'TARIK TUNAI'])
+        $balance += (float) FinancePayment::whereIn('payment_type', self::TRANSFER_TYPES)
             ->where('transfer_account_id', $accountId)
             ->whereDate('payment_date', '>', $anchorDate)
             ->whereDate('payment_date', '<=', $asOfDate)
@@ -196,7 +203,7 @@ class FinanceAccountBalanceResolver
             }
         }
 
-        $delta += (float) FinancePayment::whereIn('payment_type', ['SETOR', 'TARIK TUNAI'])
+        $delta += (float) FinancePayment::whereIn('payment_type', self::TRANSFER_TYPES)
             ->where('transfer_account_id', $accountId)
             ->whereDate('payment_date', '>', $afterDateExclusive)
             ->whereDate('payment_date', '<=', $toDateInclusive)
@@ -362,7 +369,7 @@ class FinanceAccountBalanceResolver
             }
         }
 
-        $inflow += (float) FinancePayment::whereIn('payment_type', ['SETOR', 'TARIK TUNAI'])
+        $inflow += (float) FinancePayment::whereIn('payment_type', self::TRANSFER_TYPES)
             ->where('transfer_account_id', $accountId)
             ->whereDate('payment_date', '>=', $fromDate)
             ->whereDate('payment_date', '<=', $toDate)

@@ -598,6 +598,105 @@ class FinanceController extends Controller
         return back()->with('success', 'Penarikan tunai dari rekening bank ke kas apotek berhasil dicatat.');
     }
 
+    /**
+     * Tentukan apakah mutasi pada payment_date memengaruhi saldo buku live saat ini
+     * berdasarkan anchor SALDO AWAL / Opname akun.
+     */
+    private function shouldTransferAffectLiveBalance(int $accountId, string $paymentDate): bool
+    {
+        $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
+            ->where('account_id', $accountId)
+            ->orderByDesc('payment_date')
+            ->orderByDesc('id')
+            ->first();
+
+        if ($opening && $opening->payment_date) {
+            return $paymentDate >= $opening->payment_date->format('Y-m-d');
+        }
+
+        $latestOpname = FinanceAccountBalanceResolver::latestOpnameOnOrBefore($accountId, now()->toDateString());
+        if ($latestOpname && $latestOpname->adjustment_date) {
+            $anchorDate = $latestOpname->adjustment_date->format('Y-m-d');
+            if ($anchorDate < now()->toDateString()) {
+                return $paymentDate > $anchorDate;
+            }
+            return $paymentDate >= $anchorDate;
+        }
+
+        return true;
+    }
+
+    /**
+     * Transfer dana antar rekening bank di cabang aktif.
+     */
+    public function storeTransferBank(Request $request)
+    {
+        $validated = $request->validate([
+            'account_id' => 'required|exists:finance_accounts,id',
+            'transfer_account_id' => 'required|exists:finance_accounts,id|different:account_id',
+            'payment_date' => 'required|date|before_or_equal:today',
+            'amount' => 'required',
+            'reference_number' => 'nullable|string|max:100',
+            'notes' => 'nullable|string|max:500',
+        ], [
+            'transfer_account_id.different' => 'Rekening bank tujuan harus berbeda dari rekening bank asal.',
+            'payment_date.before_or_equal' => 'Tanggal transfer tidak boleh melewati hari ini.',
+        ]);
+
+        $rawAmount = $validated['amount'];
+        $amount = is_numeric($rawAmount)
+            ? round((float) $rawAmount, 2)
+            : $this->parseNormalizedMoneyAmount($rawAmount);
+        if (!is_finite($amount) || $amount <= 0) {
+            return back()->withErrors(['amount' => 'Nominal transfer harus lebih dari Rp 0.']);
+        }
+
+        $paymentDate = \Carbon\Carbon::parse($validated['payment_date'])->toDateString();
+        $sourceBank = $this->branchKasBankAccountsQuery()->where('account_type', 'bank')->findOrFail($validated['account_id']);
+        $targetBank = $this->branchKasBankAccountsQuery()->where('account_type', 'bank')->findOrFail($validated['transfer_account_id']);
+
+        if ($sourceBank->id === $targetBank->id) {
+            return back()->withErrors(['transfer_account_id' => 'Rekening bank tujuan harus berbeda dari rekening bank asal.']);
+        }
+
+        $pharmacyId = getActivePharmacyId();
+        $notes = trim((string) ($validated['notes'] ?? ''));
+
+        DB::transaction(function () use ($sourceBank, $targetBank, $paymentDate, $amount, $validated, $pharmacyId, $notes) {
+            $lockIds = [$sourceBank->id, $targetBank->id];
+            sort($lockIds);
+            $lockedAccounts = FinanceAccount::whereIn('id', $lockIds)->lockForUpdate()->get()->keyBy('id');
+
+            $source = $lockedAccounts->get($sourceBank->id);
+            $target = $lockedAccounts->get($targetBank->id);
+            if (!$source || !$target) {
+                abort(404, 'Rekening bank asal atau tujuan tidak ditemukan.');
+            }
+
+            FinancePayment::create([
+                'pharmacy_id' => $pharmacyId ?: null,
+                'account_id' => $source->id,
+                'transfer_account_id' => $target->id,
+                'payment_type' => 'TRANSFER BANK',
+                'payment_date' => $paymentDate,
+                'amount' => $amount,
+                'reference_number' => $validated['reference_number'] ?? null,
+                'notes' => $notes !== '' ? $notes : "Transfer antar bank dari {$source->name} ke {$target->name}",
+                'created_by' => Auth::id(),
+            ]);
+
+            if ($this->shouldTransferAffectLiveBalance($source->id, $paymentDate)) {
+                $source->decrement('balance', $amount);
+            }
+            if ($this->shouldTransferAffectLiveBalance($target->id, $paymentDate)) {
+                $target->increment('balance', $amount);
+            }
+            $this->clearStatsCache();
+        });
+
+        return back()->with('success', "Transfer dana Rp " . number_format($amount, 0, ',', '.') . " dari {$sourceBank->name} ke {$targetBank->name} berhasil dicatat.");
+    }
+
     public function exportCashflow(Request $request, CashflowReportService $cashflowReport, MonitoringPenjualanService $monitoringPenjualan, KinerjaOmzetService $kinerjaOmzet, CashflowTradeReportService $tradeReport, KeuanganReportService $keuanganReport, NeracaReportService $neracaReport)
     {
         $request->merge(['download_xlsx' => true]);
@@ -3219,10 +3318,9 @@ class FinanceController extends Controller
         return $query
             ->get()
             ->flatMap(function ($p) {
-                $isSetor = $p->payment_type === 'SETOR';
-                $isTarikTunai = $p->payment_type === 'TARIK TUNAI';
+                $isTransfer = in_array($p->payment_type, FinanceAccountBalanceResolver::TRANSFER_TYPES, true);
                 $row = $this->formatMutasiRow($p);
-                if (!$isSetor && !$isTarikTunai) {
+                if (!$isTransfer) {
                     return [$row];
                 }
                 $destRow = $this->formatMutasiRow($p, $p->transfer_account_id);
@@ -3239,6 +3337,7 @@ class FinanceController extends Controller
         $isSaldoAwal = $p->payment_type === 'SALDO AWAL';
         $isSetor = $p->payment_type === 'SETOR';
         $isTarikTunai = $p->payment_type === 'TARIK TUNAI';
+        $isTransferBank = $p->payment_type === 'TRANSFER BANK';
         $isPenyesuaian = $p->payment_type === 'PENYESUAIAN SALDO';
         $isOpnameOut = $isPenyesuaian && $p->reference_number === 'OPNAME-OUT';
 
@@ -3263,6 +3362,14 @@ class FinanceController extends Controller
             } else {
                 $direction = 'OUT';
                 $tipeLabel = 'Tarik Tunai';
+            }
+        } elseif ($isTransferBank) {
+            if ($forcedAccountId && $p->transfer_account_id == $forcedAccountId) {
+                $direction = 'IN';
+                $tipeLabel = 'Transfer Masuk (Bank)';
+            } else {
+                $direction = 'OUT';
+                $tipeLabel = 'Transfer Antar Bank';
             }
         } elseif ($p->payment_type === 'RETUR PENJUALAN') {
             $direction = 'OUT';
@@ -3384,6 +3491,14 @@ class FinanceController extends Controller
                 $pihakTerkait = $p->transferAccount->name ?? 'Kas Apotek / Drawer';
                 $deskripsi = $p->notes ?: 'Tarik tunai dari rekening bank ke kas';
             }
+        } elseif ($isTransferBank) {
+            if ($forcedAccountId && $p->transfer_account_id == $forcedAccountId) {
+                $pihakTerkait = $p->account->name ?? 'Rekening Bank Asal';
+                $deskripsi = $p->notes ?: ('Transfer masuk dari ' . ($p->account->name ?? 'rekening bank'));
+            } else {
+                $pihakTerkait = $p->transferAccount->name ?? 'Rekening Bank Tujuan';
+                $deskripsi = $p->notes ?: ('Transfer keluar ke ' . ($p->transferAccount->name ?? 'rekening bank'));
+            }
         } elseif ($isPenyesuaian) {
             $pihakTerkait = $p->account->name ?? 'Kas / Bank';
             $noDokumen = 'OPN-' . str_pad($p->id, 5, '0', STR_PAD_LEFT);
@@ -3446,10 +3561,8 @@ class FinanceController extends Controller
                     $sub->where('payment_type', 'PENDAPATAN')->whereIn('pharmacy_id', $targetPharmacyIds);
                 })
                 ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub->where('payment_type', 'SETOR')->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub->where('payment_type', 'TARIK TUNAI')->whereIn('pharmacy_id', $targetPharmacyIds);
+                    $sub->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
+                        ->whereIn('pharmacy_id', $targetPharmacyIds);
                 })
                 ->orWhere(function ($sub) use ($targetPharmacyIds) {
                     $sub
@@ -3545,11 +3658,11 @@ class FinanceController extends Controller
             }
         }
 
-        // 4. Transfers: SETOR & TARIK TUNAI
+        // 4. Transfers: SETOR, TARIK TUNAI & TRANSFER BANK
         $transfersOutQuery = FinancePayment::query()
             ->select('account_id', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('account_id', $accountIds)
-            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI'])
+            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($transfersOutQuery, $targetPharmacyIds);
         $transfersOut = $transfersOutQuery->groupBy('account_id')->get();
@@ -3564,7 +3677,7 @@ class FinanceController extends Controller
         $transfersInQuery = FinancePayment::query()
             ->select('transfer_account_id as account_id', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('transfer_account_id', $accountIds)
-            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI'])
+            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($transfersInQuery, $targetPharmacyIds);
         $transfersIn = $transfersInQuery->groupBy('transfer_account_id')->get();
@@ -3664,7 +3777,7 @@ class FinanceController extends Controller
                     ->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
                             ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI']);
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
                     });
             });
         }
@@ -3677,7 +3790,7 @@ class FinanceController extends Controller
                     $q->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
                             ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI']);
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
                     });
                 }
             });
@@ -3688,7 +3801,7 @@ class FinanceController extends Controller
                     $q->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
                             ->where('account_id', $filterAccountId)
-                            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI']);
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
                     });
                 }
             });
@@ -3716,6 +3829,11 @@ class FinanceController extends Controller
                         $sub->where('invoice_number', 'like', "%{$search}%");
                     })
                     ->orWhereHas('account', function ($sub) use ($search) {
+                        $sub
+                            ->where('name', 'like', "%{$search}%")
+                            ->orWhere('code', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('transferAccount', function ($sub) use ($search) {
                         $sub
                             ->where('name', 'like', "%{$search}%")
                             ->orWhere('code', 'like', "%{$search}%");

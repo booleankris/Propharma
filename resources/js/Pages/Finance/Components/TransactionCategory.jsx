@@ -11,6 +11,7 @@ const categories = {
     PENDAPATAN: { label: 'Pendapatan Lain-lain', color: 'bg-teal-50 text-teal-700 border-teal-200' },
     SETOR: { label: 'Setor Kas ke Bank', color: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
     'TARIK TUNAI': { label: 'Tarik Tunai ke Kas', color: 'bg-amber-50 text-amber-700 border-amber-200' },
+    'TRANSFER BANK': { label: 'Transfer Antar Bank', color: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
     'SALDO AWAL': { label: 'Saldo Awal', color: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
     'PENYESUAIAN SALDO': { label: 'Opname / Penyesuaian', color: 'bg-purple-50 text-purple-700 border-purple-200' },
     'RETUR PENJUALAN': { label: 'Retur Jual (Refund)', color: 'bg-rose-50 text-rose-700 border-rose-200' },

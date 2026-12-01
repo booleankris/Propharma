@@ -646,6 +646,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::get('/cashflow/neraca-export', [\App\Http\Controllers\FinanceController::class, 'exportNeraca'])->name('cashflow.neraca-export');
         Route::post('/setoran', [\App\Http\Controllers\FinanceController::class, 'storeSetoran'])->name('setoran.store');
         Route::post('/tarik-tunai', [\App\Http\Controllers\FinanceController::class, 'storeTarikTunai'])->name('tarikTunai.store');
+        Route::post('/transfer-bank', [\App\Http\Controllers\FinanceController::class, 'storeTransferBank'])->name('transferBank.store');
         Route::get('/konsinyasi', [\App\Http\Controllers\FinanceController::class, 'konsinyasi'])->name('konsinyasi');
         Route::get('/piutang', [\App\Http\Controllers\FinanceController::class, 'piutang'])->name('piutang');
         Route::get('/piutang/{id}/detail', [\App\Http\Controllers\FinanceController::class, 'piutangDetail'])->where('id', '[0-9]+|OB-[0-9]+')->name('piutang.detail');

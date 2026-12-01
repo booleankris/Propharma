@@ -5,6 +5,7 @@ namespace App\Exports\Finance;
 use App\Models\FinanceAccount;
 use App\Models\FinancePayment;
 use App\Models\Pharmacies;
+use App\Support\FinanceAccountBalanceResolver;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
@@ -160,10 +161,8 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                         $sub->where('payment_type', 'PENDAPATAN')->whereIn('pharmacy_id', $this->targetPharmacyIds);
                     })
                     ->orWhere(function ($sub) {
-                        $sub->where('payment_type', 'SETOR')->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhere(function ($sub) {
-                        $sub->where('payment_type', 'TARIK TUNAI')->whereIn('pharmacy_id', $this->targetPharmacyIds);
+                        $sub->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
+                            ->whereIn('pharmacy_id', $this->targetPharmacyIds);
                     })
                     ->orWhere(function ($sub) {
                         $sub
@@ -191,7 +190,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                     ->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
                             ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI']);
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
                     });
             });
         }
@@ -204,7 +203,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                     $q->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
                             ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI']);
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
                     });
                 }
             });
@@ -215,7 +214,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                     $q->orWhere(function ($sub) use ($filterAccountId) {
                         $sub
                             ->where('account_id', $filterAccountId)
-                            ->whereIn('payment_type', ['SETOR', 'TARIK TUNAI']);
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
                     });
                 }
             });
@@ -247,6 +246,11 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                         $sub
                             ->where('name', 'like', "%{$s}%")
                             ->orWhere('code', 'like', "%{$s}%");
+                    })
+                    ->orWhereHas('transferAccount', function ($sub) use ($s) {
+                        $sub
+                            ->where('name', 'like', "%{$s}%")
+                            ->orWhere('code', 'like', "%{$s}%");
                     });
             });
         }
@@ -259,10 +263,9 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         $targetAccId = ($filterAccountId && $filterAccountId !== 'all') ? $filterAccountId : null;
 
         foreach ($payments as $p) {
-            $isSetor = $p->payment_type === 'SETOR';
-            $isTarikTunai = $p->payment_type === 'TARIK TUNAI';
+            $isTransfer = in_array($p->payment_type, FinanceAccountBalanceResolver::TRANSFER_TYPES, true);
 
-            if (!$isSetor && !$isTarikTunai) {
+            if (!$isTransfer) {
                 $expandedRows[] = $this->formatRowData($p, $targetAccId);
             } else {
                 if ($targetAccId) {
@@ -358,6 +361,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         $isSaldoAwal = $p->payment_type === 'SALDO AWAL';
         $isSetor = $p->payment_type === 'SETOR';
         $isTarikTunai = $p->payment_type === 'TARIK TUNAI';
+        $isTransferBank = $p->payment_type === 'TRANSFER BANK';
         $isPenyesuaian = $p->payment_type === 'PENYESUAIAN SALDO';
         $isOpnameOut = $isPenyesuaian && $p->reference_number === 'OPNAME-OUT';
 
@@ -382,6 +386,14 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             } else {
                 $direction = 'OUT';
                 $catLabel = 'Tarik Tunai dari Bank';
+            }
+        } elseif ($isTransferBank) {
+            if ($forcedAccountId && $p->transfer_account_id == $forcedAccountId) {
+                $direction = 'IN';
+                $catLabel = 'Transfer Masuk (Bank)';
+            } else {
+                $direction = 'OUT';
+                $catLabel = 'Transfer Antar Bank';
             }
         } elseif ($p->payment_type === 'RETUR PENJUALAN') {
             $direction = 'OUT';
@@ -512,6 +524,14 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             } else {
                 $pihakTerkait = $p->transferAccount->name ?? 'Kas Apotek / Drawer';
                 $deskripsi = $p->notes ?: 'Tarik tunai dari rekening bank ke kas';
+            }
+        } elseif ($isTransferBank) {
+            if ($forcedAccountId && $p->transfer_account_id == $forcedAccountId) {
+                $pihakTerkait = $p->account->name ?? 'Rekening Bank Asal';
+                $deskripsi = $p->notes ?: ('Transfer masuk dari ' . ($p->account->name ?? 'rekening bank'));
+            } else {
+                $pihakTerkait = $p->transferAccount->name ?? 'Rekening Bank Tujuan';
+                $deskripsi = $p->notes ?: ('Transfer keluar ke ' . ($p->transferAccount->name ?? 'rekening bank'));
             }
         } elseif ($isPenyesuaian) {
             $pihakTerkait = $p->account->name ?? 'Kas / Bank';
