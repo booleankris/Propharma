@@ -58,13 +58,17 @@ class BiayaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         $filterKasName = 'Semua Akun Kas/Bank';
         if (!empty($this->filters['account_id'])) {
             $val = $this->filters['account_id'];
-            $kas = is_numeric($val)
-                ? FinanceAccount::find($val)
-                : FinanceAccount::where('name', 'LIKE', "%{$val}%")->orWhere('code', $val)->first();
-            if ($kas) {
-                $filterKasName = ($kas->code ? "{$kas->code} - " : '') . $kas->name;
+            if ($val === 'NON_CASH') {
+                $filterKasName = 'Non-Kas (Tidak Potong Saldo)';
             } else {
-                $filterKasName = (string) $val;
+                $kas = is_numeric($val)
+                    ? FinanceAccount::find($val)
+                    : FinanceAccount::where('name', 'LIKE', "%{$val}%")->orWhere('code', $val)->first();
+                if ($kas) {
+                    $filterKasName = ($kas->code ? "{$kas->code} - " : '') . $kas->name;
+                } else {
+                    $filterKasName = (string) $val;
+                }
             }
         }
 
@@ -101,7 +105,7 @@ class BiayaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
         // Query Data
         $query = FinancePayment::with(['account', 'expenseAccount', 'creator', 'pharmacy'])
-            ->where('payment_type', 'BIAYA');
+            ->whereIn('payment_type', ['BIAYA', 'BIAYA NON KAS']);
 
         if (!empty($this->filters['pharmacy_id'])) {
             $query->where('pharmacy_id', (int) $this->filters['pharmacy_id']);
@@ -146,10 +150,12 @@ class BiayaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
         if (!empty($this->filters['account_id'])) {
             $val = $this->filters['account_id'];
-            if (is_numeric($val)) {
-                $query->where('account_id', $val);
+            if ($val === 'NON_CASH') {
+                $query->where('payment_type', 'BIAYA NON KAS');
+            } elseif (is_numeric($val)) {
+                $query->where('payment_type', 'BIAYA')->where('account_id', $val);
             } else {
-                $query->whereHas('account', function ($sub) use ($val) {
+                $query->where('payment_type', 'BIAYA')->whereHas('account', function ($sub) use ($val) {
                     $sub->where('name', 'LIKE', "%{$val}%")
                         ->orWhere('code', 'LIKE', "%{$val}%");
                 });
@@ -204,7 +210,9 @@ class BiayaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                     $item->expenseAccount->code ?? '-',
                     $item->expenseAccount->name ?? 'Biaya Operasional',
                     $item->expenseAccount->category ?? 'Beban Operasional',
-                    $item->account->name ?? 'Kas / Bank',
+                    $item->payment_type === 'BIAYA NON KAS'
+                        ? 'Non-Kas (Tidak Potong Saldo)'
+                        : ($item->account->name ?? 'Kas / Bank'),
                     $item->recipient ?: '-',
                     $item->notes ?: '-',
                     $item->creator->name ?? 'Petugas',

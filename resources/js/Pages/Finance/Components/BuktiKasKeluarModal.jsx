@@ -10,6 +10,7 @@ export default function BuktiKasKeluarModal({ isOpen, onClose, biaya, branchCont
     };
 
     const apotekName = biaya.pharmacy_name || branchContext?.activePharmacy?.name || 'APOTEK PROPHARMA';
+    const isNonCash = Boolean(biaya.is_non_cash);
 
     return (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -44,8 +45,14 @@ export default function BuktiKasKeluarModal({ isOpen, onClose, biaya, branchCont
                             <FileText className="w-5 h-5" />
                         </div>
                         <div>
-                            <h3 className="text-sm font-bold text-slate-800">Bukti Pengeluaran Kas (BKK)</h3>
-                            <p className="text-[11px] text-slate-500">Pratinjau dokumen tanda bukti pengeluaran kas / bank resmi</p>
+                            <h3 className="text-sm font-bold text-slate-800">
+                                {isNonCash ? 'Bukti Pencatatan Biaya Non-Kas' : 'Bukti Pengeluaran Kas (BKK)'}
+                            </h3>
+                            <p className="text-[11px] text-slate-500">
+                                {isNonCash
+                                    ? 'Pratinjau dokumen pencatatan biaya non-kas (tidak memotong saldo kas / bank)'
+                                    : 'Pratinjau dokumen tanda bukti pengeluaran kas / bank resmi'}
+                            </p>
                         </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -84,7 +91,7 @@ export default function BuktiKasKeluarModal({ isOpen, onClose, biaya, branchCont
                         </div>
                         <div className="text-right">
                             <span className="inline-block px-3 py-1 bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black uppercase tracking-wider rounded-lg">
-                                BUKTI KAS KELUAR (BKK)
+                                {isNonCash ? 'BUKTI BIAYA NON-KAS' : 'BUKTI KAS KELUAR (BKK)'}
                             </span>
                             <p className="text-[11px] text-slate-500 mt-1 font-mono">
                                 No: {biaya.reference_number || `BY-${biaya.id}`}
@@ -103,7 +110,9 @@ export default function BuktiKasKeluarModal({ isOpen, onClose, biaya, branchCont
                         <div>
                             <span className="text-slate-500 block text-[10px] uppercase font-bold tracking-wider">Sumber Dana (Kas / Bank)</span>
                             <span className="font-semibold text-slate-800 text-sm mt-0.5 block">
-                                {biaya.account_code ? `[${biaya.account_code}] ` : ''}{biaya.account_name}
+                                {isNonCash
+                                    ? 'Non-Kas (Tidak Potong Saldo)'
+                                    : `${biaya.account_code ? `[${biaya.account_code}] ` : ''}${biaya.account_name}`}
                             </span>
                         </div>
                         <div>

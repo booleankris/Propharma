@@ -52,6 +52,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class FinanceController extends Controller
 {
+    private const BIAYA_PAYMENT_TYPES = ['BIAYA', 'BIAYA NON KAS'];
+
     public function __construct()
     {
         $this->middleware('auth');
@@ -3860,7 +3862,7 @@ class FinanceController extends Controller
         $targetPharmacyIds = $this->getTargetPharmacyIds();
 
         return FinancePayment::with(['account', 'expenseAccount', 'creator', 'pharmacy'])
-            ->where('payment_type', 'BIAYA')
+            ->whereIn('payment_type', self::BIAYA_PAYMENT_TYPES)
             ->where(function ($q) use ($targetPharmacyIds) {
                 $q
                     ->whereIn('pharmacy_id', $targetPharmacyIds)
@@ -3871,14 +3873,18 @@ class FinanceController extends Controller
             ->take(500)
             ->get()
             ->map(function ($p) {
+                $isNonCash = $p->payment_type === 'BIAYA NON KAS';
+
                 return [
                     'id' => $p->id,
+                    'is_non_cash' => $isNonCash,
+                    'payment_type' => $p->payment_type,
                     'reference_number' => $p->reference_number ?: ('BY-' . str_pad($p->id, 5, '0', STR_PAD_LEFT)),
                     'payment_date' => $p->payment_date,
                     'formatted_date' => \Carbon\Carbon::parse($p->payment_date)->format('d/m/Y'),
-                    'account_id' => $p->account_id,
-                    'account_name' => $p->account->name ?? 'Kas / Bank',
-                    'account_code' => $p->account->code ?? '-',
+                    'account_id' => $isNonCash ? null : $p->account_id,
+                    'account_name' => $isNonCash ? 'Non-Kas (Tidak Potong Saldo)' : ($p->account->name ?? 'Kas / Bank'),
+                    'account_code' => $isNonCash ? 'NON-KAS' : ($p->account->code ?? '-'),
                     'expense_account_id' => $p->expense_account_id,
                     'expense_account_name' => $p->expenseAccount->name ?? 'Biaya Operasional',
                     'expense_account_code' => $p->expenseAccount->code ?? '-',
@@ -3898,7 +3904,7 @@ class FinanceController extends Controller
      */
     protected function getBiayaSummary(array $targetPharmacyIds): array
     {
-        $baseQuery = FinancePayment::where('payment_type', 'BIAYA')
+        $baseQuery = FinancePayment::whereIn('payment_type', self::BIAYA_PAYMENT_TYPES)
             ->where(function ($q) use ($targetPharmacyIds) {
                 $q
                     ->whereIn('pharmacy_id', $targetPharmacyIds)
@@ -3914,6 +3920,11 @@ class FinanceController extends Controller
         $totalToday = (float) (clone $baseQuery)->whereDate('payment_date', $today)->sum('amount');
         $countTotal = (int) (clone $baseQuery)->count();
         $countMonth = (int) (clone $baseQuery)->whereBetween('payment_date', [$startOfMonth, $endOfMonth])->count();
+
+        $nonCashQuery = (clone $baseQuery)->where('payment_type', 'BIAYA NON KAS');
+        $totalNonCashMonth = (float) (clone $nonCashQuery)->whereBetween('payment_date', [$startOfMonth, $endOfMonth])->sum('amount');
+        $totalNonCashAllTime = (float) (clone $nonCashQuery)->sum('amount');
+        $countNonCashTotal = (int) (clone $nonCashQuery)->count();
 
         // Breakdown top 5 kategori beban
         $topExpenses = (clone $baseQuery)
@@ -3938,6 +3949,9 @@ class FinanceController extends Controller
             'totalToday' => $totalToday,
             'countTotal' => $countTotal,
             'countMonth' => $countMonth,
+            'totalNonCashMonth' => $totalNonCashMonth,
+            'totalNonCashAllTime' => $totalNonCashAllTime,
+            'countNonCashTotal' => $countNonCashTotal,
             'topExpenses' => $topExpenses,
         ];
     }
@@ -4605,7 +4619,7 @@ class FinanceController extends Controller
             ? $this->payablesReceivablesService()->getPiutangDataset($targetPharmacyIds, [], false)['stats']
             : ($isPrecomputedPiutangStats ? $piutang : $this->payablesReceivablesService()->summarizePiutangStats($piutang));
 
-        $countBiayaTotal = (int) FinancePayment::where('payment_type', 'BIAYA')
+        $countBiayaTotal = (int) FinancePayment::whereIn('payment_type', self::BIAYA_PAYMENT_TYPES)
             ->where(function ($sub) use ($targetPharmacyIds) {
                 $sub
                     ->whereIn('pharmacy_id', $targetPharmacyIds)
@@ -4613,7 +4627,7 @@ class FinanceController extends Controller
             })
             ->count();
 
-        $countBiayaMonth = (int) FinancePayment::where('payment_type', 'BIAYA')
+        $countBiayaMonth = (int) FinancePayment::whereIn('payment_type', self::BIAYA_PAYMENT_TYPES)
             ->where(function ($sub) use ($targetPharmacyIds) {
                 $sub
                     ->whereIn('pharmacy_id', $targetPharmacyIds)
@@ -6430,12 +6444,15 @@ class FinanceController extends Controller
     }
 
     /**
-     * Simpan transaksi biaya operasional baru.
+     * Validasi payload & selesaikan akun Kas/Bank (atau akun referensi non-kas) untuk input/edit biaya.
      */
-    public function storeBiaya(Request $request)
+    private function validateAndResolveBiayaPayload(Request $request, ?FinancePayment $existingPayment = null): array
     {
+        $isNonCash = $request->boolean('is_non_cash');
+
         $validated = $request->validate([
-            'account_id' => 'required|exists:finance_accounts,id',
+            'is_non_cash' => 'nullable|boolean',
+            'account_id' => $isNonCash ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
             'expense_account_id' => 'required|exists:finance_accounts,id',
             'payment_date' => 'required|date',
             'amount' => 'required|numeric|gt:0',
@@ -6444,19 +6461,45 @@ class FinanceController extends Controller
             'notes' => 'nullable|string|max:500',
         ]);
 
-        $account = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
-        if ($account->category !== 'Kas & Bank') {
-            return back()->withErrors(['account_id' => 'Akun sumber dana harus berkategori Kas & Bank.']);
+        if ($isNonCash) {
+            $fallbackPharmacyId = $existingPayment?->pharmacy_id
+                ? (int) $existingPayment->pharmacy_id
+                : ((int) getActivePharmacyId() > 0 ? (int) getActivePharmacyId() : null);
+            $accountId = $existingPayment?->account_id ?: $this->resolveCutoffReferenceAccountId($fallbackPharmacyId);
+        } else {
+            $account = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
+            if ($account->category !== 'Kas & Bank') {
+                throw ValidationException::withMessages([
+                    'account_id' => ['Akun sumber dana harus berkategori Kas & Bank.'],
+                ]);
+            }
+            $accountId = $account->id;
         }
 
-        $activePharmacyId = getActivePharmacyId();
+        return [
+            'is_non_cash' => $isNonCash,
+            'account_id' => $accountId,
+            'validated' => $validated,
+        ];
+    }
 
-        DB::transaction(function () use ($validated, $account, $activePharmacyId) {
+    /**
+     * Simpan transaksi biaya operasional baru (reguler maupun non-kas tanpa potong saldo).
+     */
+    public function storeBiaya(Request $request)
+    {
+        $resolved = $this->validateAndResolveBiayaPayload($request);
+        $isNonCash = $resolved['is_non_cash'];
+        $accountId = $resolved['account_id'];
+        $validated = $resolved['validated'];
+        $activePharmacyId = (int) getActivePharmacyId();
+
+        DB::transaction(function () use ($validated, $accountId, $isNonCash, $activePharmacyId) {
             FinancePayment::create([
                 'pharmacy_id' => $activePharmacyId > 0 ? $activePharmacyId : null,
-                'account_id' => $account->id,
+                'account_id' => $accountId,
                 'expense_account_id' => $validated['expense_account_id'],
-                'payment_type' => 'BIAYA',
+                'payment_type' => $isNonCash ? 'BIAYA NON KAS' : 'BIAYA',
                 'payment_date' => $validated['payment_date'],
                 'amount' => $validated['amount'],
                 'recipient' => $validated['recipient'] ?? null,
@@ -6465,14 +6508,19 @@ class FinanceController extends Controller
                 'created_by' => Auth::id(),
             ]);
 
-            // Kurangi saldo akun Kas & Bank
-            $account->decrement('balance', $validated['amount']);
+            if (!$isNonCash) {
+                FinanceAccount::whereKey($accountId)->lockForUpdate()->firstOrFail()->decrement('balance', $validated['amount']);
+            }
 
-            // Bersihkan cache statistik
             $this->clearStatsCache();
         });
 
-        return back()->with('success', 'Biaya operasional berhasil dicatat.');
+        return back()->with(
+            'success',
+            $isNonCash
+                ? 'Biaya non-kas berhasil dicatat tanpa memotong saldo Kas & Bank.'
+                : 'Biaya operasional berhasil dicatat.'
+        );
     }
 
     /**
@@ -6480,36 +6528,28 @@ class FinanceController extends Controller
      */
     public function updateBiaya(Request $request, $id)
     {
-        $payment = FinancePayment::where('payment_type', 'BIAYA')->findOrFail($id);
+        $payment = FinancePayment::whereIn('payment_type', self::BIAYA_PAYMENT_TYPES)->findOrFail($id);
+        $resolved = $this->validateAndResolveBiayaPayload($request, $payment);
+        $isNonCash = $resolved['is_non_cash'];
+        $newAccountId = $resolved['account_id'];
+        $validated = $resolved['validated'];
 
-        $validated = $request->validate([
-            'account_id' => 'required|exists:finance_accounts,id',
-            'expense_account_id' => 'required|exists:finance_accounts,id',
-            'payment_date' => 'required|date',
-            'amount' => 'required|numeric|gt:0',
-            'recipient' => 'nullable|string|max:150',
-            'reference_number' => 'nullable|string|max:100',
-            'notes' => 'nullable|string|max:500',
-        ]);
+        DB::transaction(function () use ($payment, $validated, $newAccountId, $isNonCash) {
+            $lockedPayment = FinancePayment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            $wasCashExpense = $lockedPayment->payment_type === 'BIAYA';
 
-        $newAccount = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
-        if ($newAccount->category !== 'Kas & Bank') {
-            return back()->withErrors(['account_id' => 'Akun sumber dana harus berkategori Kas & Bank.']);
-        }
-
-        DB::transaction(function () use ($payment, $validated, $newAccount) {
-            // Revert saldo akun lama (tambahkan kembali nominal lama)
-            if ($payment->account_id) {
-                FinanceAccount::where('id', $payment->account_id)->increment('balance', $payment->amount);
+            if ($wasCashExpense && $lockedPayment->account_id) {
+                FinanceAccount::whereKey($lockedPayment->account_id)->lockForUpdate()->first()?->increment('balance', $lockedPayment->amount);
             }
 
-            // Kurangi saldo akun kas yang baru dipilih
-            $newAccount->decrement('balance', $validated['amount']);
+            if (!$isNonCash) {
+                FinanceAccount::whereKey($newAccountId)->lockForUpdate()->firstOrFail()->decrement('balance', $validated['amount']);
+            }
 
-            // Perbarui data record pembayaran
-            $payment->update([
-                'account_id' => $newAccount->id,
+            $lockedPayment->update([
+                'account_id' => $newAccountId,
                 'expense_account_id' => $validated['expense_account_id'],
+                'payment_type' => $isNonCash ? 'BIAYA NON KAS' : 'BIAYA',
                 'payment_date' => $validated['payment_date'],
                 'amount' => $validated['amount'],
                 'recipient' => $validated['recipient'] ?? null,
@@ -6520,27 +6560,41 @@ class FinanceController extends Controller
             $this->clearStatsCache();
         });
 
-        return back()->with('success', 'Biaya operasional berhasil diperbarui.');
+        return back()->with(
+            'success',
+            $isNonCash
+                ? 'Biaya non-kas berhasil diperbarui tanpa memotong saldo Kas & Bank.'
+                : 'Biaya operasional berhasil diperbarui.'
+        );
     }
 
     /**
-     * Hapus transaksi biaya operasional (dan kembalikan saldo kas).
+     * Hapus transaksi biaya operasional (kembalikan saldo kas jika sebelumnya memotong saldo).
      */
     public function destroyBiaya($id)
     {
-        $payment = FinancePayment::where('payment_type', 'BIAYA')->findOrFail($id);
+        $payment = FinancePayment::whereIn('payment_type', self::BIAYA_PAYMENT_TYPES)->findOrFail($id);
+        $wasCashExpense = false;
 
-        DB::transaction(function () use ($payment) {
-            if ($payment->account_id) {
-                FinanceAccount::where('id', $payment->account_id)->increment('balance', $payment->amount);
+        DB::transaction(function () use ($payment, &$wasCashExpense) {
+            $lockedPayment = FinancePayment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            $wasCashExpense = $lockedPayment->payment_type === 'BIAYA';
+
+            if ($wasCashExpense && $lockedPayment->account_id) {
+                FinanceAccount::whereKey($lockedPayment->account_id)->lockForUpdate()->first()?->increment('balance', $lockedPayment->amount);
             }
 
-            $payment->delete();
+            $lockedPayment->delete();
 
             $this->clearStatsCache();
         });
 
-        return back()->with('success', 'Transaksi biaya berhasil dihapus dan saldo kas dikembalikan.');
+        return back()->with(
+            'success',
+            $wasCashExpense
+                ? 'Transaksi biaya berhasil dihapus dan saldo kas dikembalikan.'
+                : 'Transaksi biaya non-kas berhasil dihapus.'
+        );
     }
 
     /**

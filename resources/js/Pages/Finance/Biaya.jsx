@@ -178,6 +178,7 @@ export default function Biaya({
 
     // Form Data State
     const [formData, setFormData] = useState({
+        is_non_cash: false,
         account_id: kasBankAccounts[0]?.id || '',
         expense_account_id: expenseAccounts[0]?.id || '',
         payment_date: new Date().toISOString().split('T')[0],
@@ -237,7 +238,10 @@ export default function Biaya({
                 filterExpenseAccount === '' || String(item.expense_account_id) === String(filterExpenseAccount);
 
             const matchesKas =
-                filterKasAccount === '' || String(item.account_id) === String(filterKasAccount);
+                filterKasAccount === '' ||
+                (filterKasAccount === 'NON_CASH'
+                    ? Boolean(item.is_non_cash)
+                    : (!item.is_non_cash && String(item.account_id) === String(filterKasAccount)));
 
             const matchesStartDate =
                 !startDate || (item.payment_date && item.payment_date >= startDate);
@@ -273,6 +277,7 @@ export default function Biaya({
     const handleOpenCreateDrawer = () => {
         setEditingBiaya(null);
         setFormData({
+            is_non_cash: false,
             account_id: kasBankAccounts[0]?.id || '',
             expense_account_id: expenseAccounts[0]?.id || '',
             payment_date: new Date().toISOString().split('T')[0],
@@ -289,6 +294,7 @@ export default function Biaya({
     const handleOpenEditDrawer = (item) => {
         setEditingBiaya(item);
         setFormData({
+            is_non_cash: Boolean(item.is_non_cash),
             account_id: item.account_id || kasBankAccounts[0]?.id || '',
             expense_account_id: item.expense_account_id || expenseAccounts[0]?.id || '',
             payment_date: item.payment_date ? item.payment_date.split('T')[0] : new Date().toISOString().split('T')[0],
@@ -310,7 +316,7 @@ export default function Biaya({
         setFormErrors({});
 
         const errors = {};
-        if (!formData.account_id) errors.account_id = 'Pilih akun sumber kas/bank';
+        if (!formData.is_non_cash && !formData.account_id) errors.account_id = 'Pilih akun sumber kas/bank';
         if (!formData.expense_account_id) errors.expense_account_id = 'Pilih kategori akun biaya';
         if (!formData.payment_date) errors.payment_date = 'Tanggal wajib diisi';
         if (!formData.amount || Number(formData.amount) <= 0) errors.amount = 'Nominal harus lebih dari 0';
@@ -320,10 +326,16 @@ export default function Biaya({
             return;
         }
 
+        const payload = {
+            ...formData,
+            is_non_cash: Boolean(formData.is_non_cash),
+            account_id: formData.is_non_cash ? null : formData.account_id,
+        };
+
         setIsSubmitting(true);
 
         if (editingBiaya) {
-            router.put(`/finance/biaya/${editingBiaya.id}`, formData, {
+            router.put(`/finance/biaya/${editingBiaya.id}`, payload, {
                 onSuccess: () => {
                     setIsSubmitting(false);
                     setIsCreateDrawerOpen(false);
@@ -335,7 +347,7 @@ export default function Biaya({
                 },
             });
         } else {
-            router.post('/finance/biaya', formData, {
+            router.post('/finance/biaya', payload, {
                 onSuccess: () => {
                     setIsSubmitting(false);
                     setIsCreateDrawerOpen(false);
@@ -350,7 +362,10 @@ export default function Biaya({
 
     // Handle delete Biaya
     const handleDeleteBiaya = (item) => {
-        if (confirm(`Apakah Anda yakin ingin menghapus biaya "${item.reference_number}" sebesar ${formatRupiah(item.amount)}? Saldo akun kas terkait akan dikembalikan.`)) {
+        const balanceNote = item.is_non_cash
+            ? 'Saldo Kas & Bank tidak berubah.'
+            : 'Saldo akun kas terkait akan dikembalikan.';
+        if (confirm(`Apakah Anda yakin ingin menghapus biaya "${item.reference_number}" sebesar ${formatRupiah(item.amount)}? ${balanceNote}`)) {
             router.delete(`/finance/biaya/${item.id}`, {
                 preserveScroll: true,
                 onSuccess: () => {
@@ -425,6 +440,11 @@ export default function Biaya({
                         </p>
                         <p className="text-[11px] text-slate-500 mt-1 font-medium">
                             {summary.countMonth || 0} transaksi bulan ini
+                            {(summary.totalNonCashMonth || 0) > 0 && (
+                                <span className="text-amber-700 font-semibold">
+                                    {' '}({formatRupiah(summary.totalNonCashMonth)} non-kas)
+                                </span>
+                            )}
                         </p>
                     </div>
 
@@ -475,7 +495,12 @@ export default function Biaya({
                             {summary.countTotal || 0}
                         </p>
                         <p className="text-[11px] text-slate-500 mt-1 font-medium">
-                            Voucher pengeluaran kas (BKK)
+                            Voucher pengeluaran &amp; non-kas
+                            {(summary.countNonCashTotal || 0) > 0 && (
+                                <span className="text-amber-700 font-semibold">
+                                    {' '}({summary.countNonCashTotal} non-kas)
+                                </span>
+                            )}
                         </p>
                     </div>
                 </div>
@@ -656,9 +681,10 @@ export default function Biaya({
                                     setFilterKasAccount(e.target.value);
                                     setCurrentPage(1);
                                 }}
-                                className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 font-medium hover:bg-slate-50 focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition cursor-pointer max-w-[190px]"
+                                className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 font-medium hover:bg-slate-50 focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition cursor-pointer max-w-[210px]"
                             >
                                 <option value="">Semua Sumber Kas/Bank</option>
+                                <option value="NON_CASH">Non-Kas (Tidak Potong Saldo)</option>
                                 {kasBankAccounts.map((acc) => (
                                     <option key={acc.id} value={acc.id}>
                                         {acc.name}
@@ -823,17 +849,28 @@ export default function Biaya({
 
                                             {/* Sumber Kas/Bank */}
                                             <td className="py-3 px-4">
-                                                <div className="flex items-center gap-1.5">
-                                                    <Landmark className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                                    <div>
-                                                        <span className="font-semibold text-slate-800 block">
-                                                            {item.account_name}
+                                                {item.is_non_cash ? (
+                                                    <div className="space-y-0.5">
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 text-[11px] font-bold">
+                                                            Non-Kas
                                                         </span>
-                                                        <span className="text-[10px] text-slate-400 font-mono">
-                                                            {item.account_code}
+                                                        <span className="text-[10px] text-slate-500 block">
+                                                            Tidak potong saldo
                                                         </span>
                                                     </div>
-                                                </div>
+                                                ) : (
+                                                    <div className="flex items-center gap-1.5">
+                                                        <Landmark className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                                        <div>
+                                                            <span className="font-semibold text-slate-800 block">
+                                                                {item.account_name}
+                                                            </span>
+                                                            <span className="text-[10px] text-slate-400 font-mono">
+                                                                {item.account_code}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                )}
                                             </td>
 
                                             {/* Penerima & Keperluan */}
@@ -964,29 +1001,71 @@ export default function Biaya({
                 }
             >
                 <form onSubmit={handleSubmitForm} className="space-y-4">
+                    {/* Opsi Non-Kas (Tanpa Potong Saldo) */}
+                    <div className={`rounded-xl border p-3 transition ${formData.is_non_cash ? 'border-amber-300 bg-amber-50/70' : 'border-slate-200 bg-slate-50/70'}`}>
+                        <label htmlFor="biaya-is-non-cash" className="flex items-start gap-2.5 cursor-pointer select-none">
+                            <input
+                                id="biaya-is-non-cash"
+                                type="checkbox"
+                                checked={Boolean(formData.is_non_cash)}
+                                onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setFormData((prev) => ({
+                                        ...prev,
+                                        is_non_cash: checked,
+                                        account_id: checked ? prev.account_id : (prev.account_id || kasBankAccounts[0]?.id || ''),
+                                    }));
+                                    if (checked) {
+                                        setFormErrors((prev) => ({ ...prev, account_id: undefined }));
+                                    }
+                                }}
+                                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                            />
+                            <div className="text-xs leading-snug">
+                                <span className="font-bold text-slate-800 block">
+                                    Catat sebagai Biaya Non-Kas (Tanpa Potong Saldo)
+                                </span>
+                                <span className="text-[11px] text-slate-600 block mt-0.5">
+                                    Tetap masuk daftar Biaya, Kinerja Omzet, dan kartu Biaya Dashboard, tetapi tidak memotong saldo Kas &amp; Bank dan tidak masuk mutasi Cashflow.
+                                </span>
+                            </div>
+                        </label>
+                    </div>
+
                     {/* Akun Kas & Bank Sumber Dana */}
                     <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                            Sumber Dana (Akun Kas & Bank) <span className="text-red-500">*</span>
+                            Sumber Dana (Akun Kas &amp; Bank) {!formData.is_non_cash && <span className="text-red-500">*</span>}
                         </label>
-                        <select
-                            value={formData.account_id}
-                            onChange={(e) => setFormData({ ...formData, account_id: e.target.value })}
-                            className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition cursor-pointer"
-                        >
-                            {kasBankAccounts.map((acc) => (
-                                <option key={acc.id} value={acc.id}>
-                                    {acc.name} (Saldo: {formatRupiah(acc.balance)})
-                                </option>
-                            ))}
-                        </select>
-                        {formErrors.account_id && (
-                            <p className="text-[11px] text-red-500 mt-1">{formErrors.account_id}</p>
-                        )}
-                        {selectedKasAccount && (
-                            <p className="text-[11px] text-slate-500 mt-1">
-                                Saldo tersedia saat ini: <strong className="text-slate-800">{formatRupiah(selectedKasAccount.balance)}</strong>
-                            </p>
+                        {formData.is_non_cash ? (
+                            <div className="px-3 py-2.5 text-xs bg-amber-50/50 border border-amber-200 rounded-xl text-amber-900 font-semibold flex items-center justify-between">
+                                <span>Non-Kas (Tidak memotong saldo Kas &amp; Bank)</span>
+                                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                    NON-KAS
+                                </span>
+                            </div>
+                        ) : (
+                            <>
+                                <select
+                                    value={formData.account_id}
+                                    onChange={(e) => setFormData({ ...formData, account_id: e.target.value })}
+                                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition cursor-pointer"
+                                >
+                                    {kasBankAccounts.map((acc) => (
+                                        <option key={acc.id} value={acc.id}>
+                                            {acc.name} (Saldo: {formatRupiah(acc.balance)})
+                                        </option>
+                                    ))}
+                                </select>
+                                {formErrors.account_id && (
+                                    <p className="text-[11px] text-red-500 mt-1">{formErrors.account_id}</p>
+                                )}
+                                {selectedKasAccount && (
+                                    <p className="text-[11px] text-slate-500 mt-1">
+                                        Saldo tersedia saat ini: <strong className="text-slate-800">{formatRupiah(selectedKasAccount.balance)}</strong>
+                                    </p>
+                                )}
+                            </>
                         )}
                     </div>
 
@@ -1188,7 +1267,9 @@ export default function Biaya({
                             {/* Big Nominal Callout */}
                             <div className="p-4 bg-rose-50/70 border border-rose-200 rounded-2xl">
                                 <span className="text-[10px] font-bold text-rose-950 uppercase tracking-wider block">
-                                    Jumlah Pengeluaran Kas:
+                                    {detailBiaya.is_non_cash
+                                        ? 'Nominal Biaya Non-Kas (Tidak Potong Saldo):'
+                                        : 'Jumlah Pengeluaran Kas:'}
                                 </span>
                                 <div className="text-2xl font-black text-rose-700 mt-0.5">
                                     {formatRupiah(detailBiaya.amount)}
@@ -1271,7 +1352,11 @@ export default function Biaya({
                                         <span>{formatRupiah(detailBiaya.amount)}</span>
                                     </div>
                                     <div className="flex justify-between text-slate-600 pl-4">
-                                        <span>(K) {detailBiaya.account_name}</span>
+                                        <span>
+                                            (K) {detailBiaya.is_non_cash
+                                                ? 'Non-Kas / Penyeimbang (Tidak Potong Saldo)'
+                                                : detailBiaya.account_name}
+                                        </span>
                                         <span>{formatRupiah(detailBiaya.amount)}</span>
                                     </div>
                                 </div>

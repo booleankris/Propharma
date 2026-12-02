@@ -167,7 +167,8 @@ class KinerjaOmzetService
             ->whereIn('fp.payment_type', ['CASH', 'KONSINYASI'])
             ->whereNotNull('fp.account_id')
             ->where(function ($q) use ($purchasePharmacyIds) {
-                $q->whereIn('fp.pharmacy_id', $purchasePharmacyIds)
+                $q
+                    ->whereIn('fp.pharmacy_id', $purchasePharmacyIds)
                     ->orWhereIn('r.pharmacy_id', $purchasePharmacyIds);
                 if (in_array(1, $purchasePharmacyIds, true)) {
                     $q->orWhereNull('fp.pharmacy_id');
@@ -197,11 +198,14 @@ class KinerjaOmzetService
             ->leftJoin('creditors as c', 'c.code', '=', 'rd.creditor_code')
             ->whereNotNull('ri.batches_id')
             ->where(function ($q) {
-                $q->whereRaw('UPPER(TRIM(COALESCE(rd.invoice_payment, ""))) = ?', ['KREDIT'])
+                $q
+                    ->whereRaw('UPPER(TRIM(COALESCE(rd.invoice_payment, ""))) = ?', ['KREDIT'])
                     ->orWhere(function ($cashQ) {
-                        $cashQ->whereIn(DB::raw('UPPER(TRIM(COALESCE(rd.invoice_payment, "")))'), ['TUNAI', 'CASH'])
+                        $cashQ
+                            ->whereIn(DB::raw('UPPER(TRIM(COALESCE(rd.invoice_payment, "")))'), ['TUNAI', 'CASH'])
                             ->whereExists(function ($fp) {
-                                $fp->select(DB::raw(1))
+                                $fp
+                                    ->select(DB::raw(1))
                                     ->from('finance_payments')
                                     ->whereColumn('finance_payments.receiving_detail_id', 'rd.id')
                                     ->where('finance_payments.payment_type', 'CASH')
@@ -279,7 +283,7 @@ class KinerjaOmzetService
         }
 
         $expenses = DB::table('finance_payments')
-            ->where('payment_type', 'BIAYA')
+            ->whereIn('payment_type', ['BIAYA', 'BIAYA NON KAS'])
             ->where(function ($q) use ($pharmacyIds) {
                 $q->whereIn('pharmacy_id', $pharmacyIds);
                 if (in_array(1, $pharmacyIds, true)) {
