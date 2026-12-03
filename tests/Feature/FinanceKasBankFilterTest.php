@@ -315,6 +315,68 @@ class FinanceKasBankFilterTest extends TestCase
         }
     }
 
+    public function test_kas_bank_summary_resolves_period_opening_and_closing_balances(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-03 11:15:00'));
+
+        try {
+            // Mutasi 02/12/2026: BCA +128.000
+            FinancePayment::create([
+                'pharmacy_id' => 1,
+                'account_id' => $this->bcaAccount->id,
+                'payment_type' => 'PENDAPATAN',
+                'payment_date' => '2026-12-02',
+                'amount' => 128000,
+                'reference_number' => 'PL-BCA-02',
+                'created_by' => $this->financeUser->id,
+            ]);
+
+            // Mutasi 03/12/2026: BCA +655.000
+            FinancePayment::create([
+                'pharmacy_id' => 1,
+                'account_id' => $this->bcaAccount->id,
+                'payment_type' => 'PENDAPATAN',
+                'payment_date' => '2026-12-03',
+                'amount' => 655000,
+                'reference_number' => 'PL-BCA-03',
+                'created_by' => $this->financeUser->id,
+            ]);
+
+            $helper = new class extends FinanceController {
+                public function __construct()
+                {
+                }
+
+                public function summary($accounts, string $start, string $end, bool $isCustom = false): array
+                {
+                    return $this->getMonthlyKasBankSummary($accounts, $start, $end, [1], $isCustom);
+                }
+            };
+
+            $accounts = FinanceAccount::where('pharmacy_id', 1)->where('category', 'Kas & Bank')->orderBy('code')->get();
+
+            // Custom range 02/12/2026:
+            // Saldo BCA per 03/12 = 10.000.000 -> per 02/12 = 9.345.000 -> per 01/12 (awal 02/12) = 9.217.000
+            $day2 = $helper->summary($accounts, '2026-12-02', '2026-12-02', true);
+            $bcaDay2 = collect($day2['accountStats'])->firstWhere('id', $this->bcaAccount->id);
+            $this->assertSame('01/12/2026', $day2['openingDateLabel']);
+            $this->assertSame('02/12/2026', $day2['closingDateLabel']);
+            $this->assertSame(9217000.0, (float) $bcaDay2['opening_balance']);
+            $this->assertSame(9345000.0, (float) $bcaDay2['closing_balance']);
+            $this->assertSame(128000.0, (float) $bcaDay2['inflow']);
+
+            // Bulan berjalan (Desember 2026, bukan custom): tanggal tutup efektif dipatok ke hari ini 03/12/2026
+            $monthView = $helper->summary($accounts, '2026-12-01', '2026-12-31', false);
+            $bcaMonth = collect($monthView['accountStats'])->firstWhere('id', $this->bcaAccount->id);
+            $this->assertSame('30/11/2026', $monthView['openingDateLabel']);
+            $this->assertSame('03/12/2026', $monthView['closingDateLabel']);
+            $this->assertSame(9217000.0, (float) $bcaMonth['opening_balance']);
+            $this->assertSame(10000000.0, (float) $bcaMonth['closing_balance']);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
     private function createSchema(): void
     {
         Schema::create('pharmacies', function (Blueprint $table) {

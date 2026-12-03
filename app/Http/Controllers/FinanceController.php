@@ -940,7 +940,7 @@ class FinanceController extends Controller
         $effectiveDirection = in_array($requestedDirection, ['IN', 'OUT'], true) ? $requestedDirection : 'all';
 
         // Ringkasan statistik bulanan via agregasi SQL (cepat, tanpa memuat ribuan objek ke RAM)
-        $kasBankSummary = $this->getMonthlyKasBankSummary($accounts, $filterStart, $filterEnd, $targetPharmacyIds);
+        $kasBankSummary = $this->getMonthlyKasBankSummary($accounts, $filterStart, $filterEnd, $targetPharmacyIds, $isCustomRange);
 
         // Ambil mutasi transaksi dengan server-side pagination
         $mutasiKasBank = $this->getPaginatedMutasiData($request, $filterStart, $filterEnd, $targetPharmacyIds, $effectiveAccountId);
@@ -3587,13 +3587,26 @@ class FinanceController extends Controller
     /**
      * Helper: Hitung ringkasan bulanan Kas & Bank via SQL agregasi (sangat cepat, hemat RAM).
      */
-    protected function getMonthlyKasBankSummary($accounts, $monthStart, $monthEnd, array $targetPharmacyIds): array
+    protected function getMonthlyKasBankSummary($accounts, $monthStart, $monthEnd, array $targetPharmacyIds, bool $isCustomRange = false): array
     {
         $accountIds = $accounts->pluck('id')->all();
         $totalSaldo = (float) $accounts->sum('balance');
+        $todayDate = \Carbon\Carbon::now()->toDateString();
+        $effectiveClosingDate = $isCustomRange
+            ? max((string) $monthStart, (string) $monthEnd)
+            : max((string) $monthStart, min((string) $monthEnd, $todayDate));
+        $openingDateLabel = \Carbon\Carbon::parse($monthStart)->subDay()->format('d/m/Y');
+        $closingDateLabel = \Carbon\Carbon::parse($effectiveClosingDate)->format('d/m/Y');
+        $totalOpeningSaldo = 0.0;
+        $totalClosingSaldo = 0.0;
 
         $accountStats = [];
         foreach ($accounts as $acc) {
+            $openingBalance = FinanceAccountBalanceResolver::resolveOpeningBalanceAtStartDate($acc, (string) $monthStart, $todayDate);
+            $closingBalance = FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($acc, $effectiveClosingDate, $todayDate);
+            $totalOpeningSaldo += $openingBalance;
+            $totalClosingSaldo += $closingBalance;
+
             $accountStats[$acc->id] = [
                 'id' => $acc->id,
                 'name' => $acc->name,
@@ -3601,6 +3614,8 @@ class FinanceController extends Controller
                 'category' => $acc->category,
                 'account_type' => $acc->account_type ?: ($acc->code === '1-10001' ? 'kas_apotek' : 'bank'),
                 'balance' => (float) $acc->balance,
+                'opening_balance' => round($openingBalance, 2),
+                'closing_balance' => round($closingBalance, 2),
                 'account_number' => $acc->account_number,
                 'inflow' => 0.0,
                 'outflow' => 0.0,
@@ -3613,6 +3628,10 @@ class FinanceController extends Controller
         if (empty($accountIds)) {
             return [
                 'totalSaldo' => 0,
+                'totalOpeningSaldo' => 0.0,
+                'totalClosingSaldo' => 0.0,
+                'openingDateLabel' => $openingDateLabel,
+                'closingDateLabel' => $closingDateLabel,
                 'totalMasuk' => 0,
                 'totalKeluar' => 0,
                 'netCashflow' => 0,
@@ -3719,6 +3738,10 @@ class FinanceController extends Controller
 
         return [
             'totalSaldo' => $totalSaldo,
+            'totalOpeningSaldo' => round($totalOpeningSaldo, 2),
+            'totalClosingSaldo' => round($totalClosingSaldo, 2),
+            'openingDateLabel' => $openingDateLabel,
+            'closingDateLabel' => $closingDateLabel,
             'totalMasuk' => $totalMasuk,
             'totalKeluar' => $totalKeluar,
             'netCashflow' => $totalMasuk - $totalKeluar,

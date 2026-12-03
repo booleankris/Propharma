@@ -1114,6 +1114,31 @@ export default function KasBank({
         };
     }, [kasBankAccounts, mutasiKasBank, serverKasBankSummary]);
 
+    const activeBalanceSummary = useMemo(() => {
+        if (!kasBankSummary?.closingDateLabel) {
+            return null;
+        }
+        if (selectedKasBankFilter !== 'all') {
+            const matched = (kasBankSummary.accountStats || []).find(
+                (acc) => String(acc.id) === String(selectedKasBankFilter)
+            );
+            if (!matched) {
+                return null;
+            }
+            return {
+                label: matched.name,
+                opening: Number(matched.opening_balance ?? 0),
+                closing: Number(matched.closing_balance ?? matched.balance ?? 0),
+            };
+        }
+
+        return {
+            label: 'Semua Rekening',
+            opening: Number(kasBankSummary.totalOpeningSaldo ?? 0),
+            closing: Number(kasBankSummary.totalClosingSaldo ?? kasBankSummary.totalSaldo ?? 0),
+        };
+    }, [kasBankSummary, selectedKasBankFilter]);
+
     // Filter Mutasi Transaksi Kas & Bank (Client-side fallback jika bukan server-paginated)
     const filteredMutasiKasBank = useMemo(() => {
         if (isServerPaginated) {
@@ -1506,17 +1531,22 @@ export default function KasBank({
                     {/* Total Saldo */}
                     <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs relative overflow-hidden group hover:border-blue-300 transition">
                         <div className="flex items-center justify-between">
-                            <span className="text-xs font-medium text-slate-500">Total Saldo Kas & Bank</span>
+                            <span className="text-xs font-medium text-slate-500">
+                                {kasBankSummary.closingDateLabel ? `Total Saldo (${kasBankSummary.closingDateLabel})` : 'Total Saldo Kas & Bank'}
+                            </span>
                             <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                                 <Landmark className="w-4 h-4" />
                             </div>
                         </div>
                         <div className="mt-3">
-                            <div className={`text-xl font-bold tracking-tight ${Number(kasBankSummary.totalSaldo || 0) < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
-                                {formatRupiah(kasBankSummary.totalSaldo)}
+                            <div className={`text-xl font-bold tracking-tight ${Number(kasBankSummary.totalClosingSaldo ?? kasBankSummary.totalSaldo ?? 0) < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                                {formatRupiah(kasBankSummary.totalClosingSaldo ?? kasBankSummary.totalSaldo ?? 0)}
                             </div>
                             <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1">
-                                <span>Dari <strong>{kasBankAccounts.length}</strong> akun kas & rekening</span>
+                                <span>
+                                    Dari <strong>{kasBankAccounts.length}</strong> akun
+                                    {kasBankSummary.openingDateLabel ? ` • Sblm (${kasBankSummary.openingDateLabel}): ${formatRupiah(kasBankSummary.totalOpeningSaldo ?? 0)}` : ' kas & rekening'}
+                                </span>
                             </div>
                         </div>
                     </div>
@@ -1746,7 +1776,18 @@ export default function KasBank({
                                             </div>
 
                                             <div className="finance-account-balance flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
-                                                <span>Saldo Buku: <strong className={`font-semibold ${acc.balance < 0 ? 'text-rose-700' : 'text-slate-900'}`}>{formatRupiah(acc.balance)}</strong></span>
+                                                <div>
+                                                    <span>{kasBankSummary.closingDateLabel ? `Saldo (${kasBankSummary.closingDateLabel}):` : 'Saldo Buku:'}</span>
+                                                    <strong className={`font-semibold ${(acc.closing_balance ?? acc.balance) < 0 ? 'text-rose-700' : 'text-slate-900'}`}>{formatRupiah(acc.closing_balance ?? acc.balance)}</strong>
+                                                    {kasBankSummary.openingDateLabel && (
+                                                        <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                                                            Sblm ({kasBankSummary.openingDateLabel}):{' '}
+                                                            <span className="font-semibold text-slate-700">
+                                                                {formatRupiah(acc.opening_balance ?? 0)}
+                                                            </span>
+                                                        </div>
+                                                    )}
+                                                </div>
                                                 <span className="font-medium text-slate-500">{acc.txCount} Mutasi ({monthLabel})</span>
                                             </div>
                                         </div>
@@ -1816,6 +1857,18 @@ export default function KasBank({
                                     : `Menampilkan mutasi akun: ${kasBankAccounts.find(a => String(a.id) === String(selectedKasBankFilter))?.name || 'Rekening'} ${startDate && endDate ? `rentang ${startDate.split('-').reverse().join('/')} s/d ${endDate.split('-').reverse().join('/')}` : `periode ${monthLabel}`}.`
                                 }
                             </p>
+                            {activeBalanceSummary && (
+                                <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                                    Saldo {activeBalanceSummary.label}:{' '}
+                                    <span className="text-slate-600 font-medium">{kasBankSummary.openingDateLabel}</span>{' '}
+                                    <strong className="font-semibold text-slate-800">{formatRupiah(activeBalanceSummary.opening)}</strong>
+                                    {' → '}
+                                    <span className="text-slate-600 font-medium">{kasBankSummary.closingDateLabel}</span>{' '}
+                                    <strong className={`font-bold ${activeBalanceSummary.closing < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                        {formatRupiah(activeBalanceSummary.closing)}
+                                    </strong>
+                                </p>
+                            )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2.5">
