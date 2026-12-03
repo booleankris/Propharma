@@ -153,7 +153,10 @@ export default function Dashboard({
     const biaya = realtime.biaya || { total: 0, akumulasi: 0 };
     const pendapatan = realtime.pendapatan || { total: 0, pendapatanLain: 0, diskonOff: 0, akumulasi: 0 };
     const laba = realtime.laba || { total: 0, labaDenganStok: 0, selisihPersediaan: 0, marginPersen: 0, akumulasi: 0 };
-    const hpp = realtime.hpp || { persen: 0, total: 0, persenAkumulasi: 0, totalAkumulasi: 0 };
+    const hpp = realtime.hpp || { persen: 0, total: 0, margin: 0, persenAkumulasi: 0, totalAkumulasi: 0 };
+    const marginNominal = hpp.margin !== undefined && hpp.margin !== null
+        ? Number(hpp.margin || 0)
+        : (Number(penjualan.total || 0) - Number(pembelian.total || 0) + Number(pendapatan.diskonOff || 0));
     const isProfitable = (Math.round(Number(laba.total || 0)) || 0) >= 0;
     const isAccumulationProfitable = (Math.round(Number(laba.akumulasi || 0)) || 0) >= 0;
     const labaDenganStok = Math.round(Number(laba.labaDenganStok || 0)) || 0;
@@ -371,7 +374,11 @@ export default function Dashboard({
                             </>
                         )}
                         rows={[
-                            { label: 'Nominal HPP', value: formatRingkasanRupiah(pembelian.total) },
+                            {
+                                label: 'Margin',
+                                value: formatSignedRingkasan(marginNominal),
+                                valueClassName: marginNominal >= 0 ? 'text-emerald-700' : 'text-rose-600',
+                            },
                         ]}
                         formula="Total Pembelian / Penjualan"
                     />

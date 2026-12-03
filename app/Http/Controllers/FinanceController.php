@@ -4229,10 +4229,11 @@ class FinanceController extends Controller
             ? round(($labaTotal / $penjualanTotal) * 100, 1)
             : 0.0;
 
-        // Presentase HPP untuk periode yang dipilih
+        // Presentase HPP & Margin untuk periode yang dipilih
         $hppPersen = $penjualanTotal > 0
             ? round(($pembelianNetto / $penjualanTotal) * 100, 1)
             : 0.0;
+        $marginNominal = $penjualanTotal - $pembelianNetto + $diskonOffTotal;
 
         // Hitung Akumulasi Per Tahun (Januari s/d Desember pada tahun buku terpilih, dibatasi hingga bulan berjalan)
         $now = \Carbon\Carbon::now();
@@ -4335,6 +4336,7 @@ class FinanceController extends Controller
             'hpp' => [
                 'persen' => $hppPersen,
                 'total' => round($pembelianNetto, 2),
+                'margin' => round($marginNominal, 2),
                 'persenAkumulasi' => $hppPersenAkumulasi,
                 'totalAkumulasi' => round($pembelianAkumulasi, 2),
             ],

@@ -1007,5 +1007,19 @@ class NeracaOpnameAndOpeningAdjustmentTest extends TestCase
         $this->assertSame(650000.0, $day2['margin']);
         $this->assertSame(650000.0, $day2['margin_sd']);
         $this->assertSame(550000.0, $day2['profit_loss_sd']);
+
+        $controller = new class extends FinanceController {
+            public function __construct()
+            {
+            }
+
+            public function metrics(string $start, string $end, int $year, int $month): array
+            {
+                return $this->buildRealtimeSummaryMetrics([2], $start, $end, 'monthly', '', $year, $month);
+            }
+        };
+
+        $metrics = $controller->metrics('2026-11-01', '2026-11-02', 2026, 11);
+        $this->assertSame(650000.0, $metrics['hpp']['margin']);
     }
 }
