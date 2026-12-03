@@ -52,7 +52,7 @@ export default function Neraca({ data = {}, monthLabel = '' }) {
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs text-blue-900 shadow-sm">
                 <CircleHelp className="h-4 w-4 shrink-0 text-blue-600" />
                 <span>
-                    <strong>Neraca Posisi Keuangan:</strong> Saldo AWAL per cutoff {formatDateIndo(dayBeforeStart)} dan Saldo AKHIR per {formatDateIndo(periodEnd)}.
+                    <strong>Rekap Cashflow Posisi Keuangan:</strong> Saldo AWAL per cutoff {formatDateIndo(dayBeforeStart)} dan Saldo AKHIR per {formatDateIndo(periodEnd)}.
                     {hasEstimatedOpening ? ' Rekening Kas/Bank yang belum memiliki Saldo Awal resmi dihitung mundur otomatis dari Saldo Buku aktual dikurangi mutasi berjalan.' : ''} Nilai persediaan dihitung otomatis dari snapshot stok fisik dan pergerakan mutasi stok.
                 </span>
             </div>
@@ -60,7 +60,7 @@ export default function Neraca({ data = {}, monthLabel = '' }) {
             <section className="overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm">
                 <div className="border-b border-slate-200 bg-slate-50/70 px-6 py-4">
                     <h3 className="text-base font-extrabold uppercase tracking-wider text-slate-800">
-                        Neraca Keuangan & Harta
+                        Rekap Cashflow Keuangan &amp; Harta
                     </h3>
                     <p className="text-xs text-slate-500">
                         Perbandingan saldo kas, bank, piutang, hutang dagang, dan valuasi persediaan

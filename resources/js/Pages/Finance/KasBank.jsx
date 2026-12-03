@@ -149,23 +149,38 @@ export default function KasBank({
     const monthLabel = propMonthLabel || `${MONTH_OPTIONS[selectedMonth - 1]?.label || ''} ${selectedYear}`;
 
     // State Filter & Search Mutasi (Didukung Server-Side Pagination)
-    const [selectedKasBankFilter, setSelectedKasBankFilter] = useState(filters?.account_id || 'all'); // 'all' | account_id
+    const [selectedKasBankFilter, setSelectedKasBankFilter] = useState(String(filters?.account_id || 'all')); // 'all' | account_id
     const [mutasiTypeFilter, setMutasiTypeFilter] = useState(filters?.direction || 'all'); // 'all' | 'IN' | 'OUT'
     const [mutasiSearchQuery, setMutasiSearchQuery] = useState(filters?.search || '');
     const [mutasiCurrentPage, setMutasiCurrentPage] = useState(1);
-    const [mutasiPerPage, setMutasiPerPage] = useState(filters?.per_page || 25);
+    const [mutasiPerPage, setMutasiPerPage] = useState(Number(filters?.per_page || 25));
     const [startDate, setStartDate] = useState(filters?.start_date || '');
     const [endDate, setEndDate] = useState(filters?.end_date || '');
+    const lastAppliedSearchRef = useRef(filters?.search || '');
     const mutasiItemsPerPage = mutasiPerPage;
 
     const isServerPaginated = Boolean(mutasiKasBank && !Array.isArray(mutasiKasBank) && Array.isArray(mutasiKasBank.data));
+
+    // Sinkronkan state filter lokal saat props server berubah (misal ganti cabang, back/forward, atau reset)
+    useEffect(() => {
+        const serverSearch = filters?.search || '';
+        lastAppliedSearchRef.current = serverSearch;
+        setSelectedKasBankFilter(String(filters?.account_id || 'all'));
+        setMutasiTypeFilter(filters?.direction || 'all');
+        setMutasiSearchQuery(serverSearch);
+        setMutasiPerPage(Number(filters?.per_page || 25));
+        setStartDate(filters?.start_date || '');
+        setEndDate(filters?.end_date || '');
+        setMutasiCurrentPage(1);
+    }, [filters?.account_id, filters?.direction, filters?.search, filters?.per_page, filters?.start_date, filters?.end_date]);
 
     // URL Export Excel dengan filter aktif
     const exportUrl = useMemo(() => {
         const params = new URLSearchParams();
         if (startDate && endDate) {
-            params.append('start_date', startDate);
-            params.append('end_date', endDate);
+            const [normStart, normEnd] = startDate <= endDate ? [startDate, endDate] : [endDate, startDate];
+            params.append('start_date', normStart);
+            params.append('end_date', normEnd);
         } else {
             params.append('month', String(selectedMonth));
             params.append('year', String(selectedYear));
@@ -195,6 +210,8 @@ export default function KasBank({
         const nextStartDate = updated.start_date !== undefined ? updated.start_date : startDate;
         const nextEndDate = updated.end_date !== undefined ? updated.end_date : endDate;
 
+        lastAppliedSearchRef.current = nextSearch;
+
         const params = {
             account_id: nextAccount,
             direction: nextDirection,
@@ -204,8 +221,11 @@ export default function KasBank({
         };
 
         if (nextStartDate && nextEndDate) {
-            params.start_date = nextStartDate;
-            params.end_date = nextEndDate;
+            const [normStart, normEnd] = nextStartDate <= nextEndDate
+                ? [nextStartDate, nextEndDate]
+                : [nextEndDate, nextStartDate];
+            params.start_date = normStart;
+            params.end_date = normEnd;
         } else {
             params.month = nextMonth;
             params.year = nextYear;
@@ -225,7 +245,28 @@ export default function KasBank({
 
     const handlePeriodChange = (nextMonth, nextYear) => {
         setIsFilteringPeriod(true);
-        applyFilters({ month: nextMonth, year: nextYear, page: 1 });
+        setStartDate('');
+        setEndDate('');
+        setMutasiCurrentPage(1);
+        applyFilters({ month: nextMonth, year: nextYear, start_date: '', end_date: '', page: 1 });
+    };
+
+    const handleDateRangeChange = (nextStart, nextEnd) => {
+        if (nextStart && nextEnd) {
+            const [normStart, normEnd] = nextStart <= nextEnd ? [nextStart, nextEnd] : [nextEnd, nextStart];
+            setStartDate(normStart);
+            setEndDate(normEnd);
+            setMutasiCurrentPage(1);
+            applyFilters({ start_date: normStart, end_date: normEnd, page: 1 });
+            return;
+        }
+
+        setStartDate(nextStart);
+        setEndDate(nextEnd);
+        if (filters?.start_date && filters?.end_date && (!nextStart || !nextEnd)) {
+            setMutasiCurrentPage(1);
+            applyFilters({ start_date: '', end_date: '', page: 1 });
+        }
     };
 
     const handlePrevMonth = () => {
@@ -249,10 +290,8 @@ export default function KasBank({
     };
 
     // Debounce search input agar tidak membebani server pada setiap ketikan
-    const isFirstSearchRender = useRef(true);
     useEffect(() => {
-        if (isFirstSearchRender.current) {
-            isFirstSearchRender.current = false;
+        if (mutasiSearchQuery === lastAppliedSearchRef.current) {
             return;
         }
         const timer = setTimeout(() => {
@@ -880,7 +919,7 @@ export default function KasBank({
                 return false;
             }
             if (historySearchQuery.trim()) {
-                const q = historySearchQuery.toLowerCase();
+                const q = historySearchQuery.trim().toLowerCase();
                 const accName = String(log.account_name || '').toLowerCase();
                 const userName = String(log.user_name || '').toLowerCase();
                 const notes = String(log.notes || '').toLowerCase();
@@ -1780,6 +1819,26 @@ export default function KasBank({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2.5">
+                            {/* Filter Rekening Kas & Bank */}
+                            <select
+                                aria-label="Filter rekening kas atau bank"
+                                value={selectedKasBankFilter}
+                                onChange={(e) => {
+                                    const nextAccount = e.target.value;
+                                    setSelectedKasBankFilter(nextAccount);
+                                    setMutasiCurrentPage(1);
+                                    applyFilters({ account_id: nextAccount, page: 1 });
+                                }}
+                                className="px-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 hover:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer max-w-[210px]"
+                            >
+                                <option value="all">Semua Rekening ({kasBankAccounts.length})</option>
+                                {kasBankAccounts.map((acc) => (
+                                    <option key={acc.id} value={String(acc.id)}>
+                                        {acc.name}
+                                    </option>
+                                ))}
+                            </select>
+
                             {/* Direction Pills */}
                             <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold text-slate-600">
                                 <button
@@ -1825,13 +1884,7 @@ export default function KasBank({
                                 <input
                                     type="date"
                                     value={startDate}
-                                    onChange={(e) => {
-                                        const newStart = e.target.value;
-                                        setStartDate(newStart);
-                                        if (newStart && endDate) {
-                                            applyFilters({ start_date: newStart, end_date: endDate, page: 1 });
-                                        }
-                                    }}
+                                    onChange={(e) => handleDateRangeChange(e.target.value, endDate)}
                                     className="px-1 py-0.5 text-xs bg-transparent border-0 text-slate-700 font-medium focus:outline-none focus:ring-0 cursor-pointer"
                                     title="Tanggal Mulai"
                                 />
@@ -1839,13 +1892,7 @@ export default function KasBank({
                                 <input
                                     type="date"
                                     value={endDate}
-                                    onChange={(e) => {
-                                        const newEnd = e.target.value;
-                                        setEndDate(newEnd);
-                                        if (startDate && newEnd) {
-                                            applyFilters({ start_date: startDate, end_date: newEnd, page: 1 });
-                                        }
-                                    }}
+                                    onChange={(e) => handleDateRangeChange(startDate, e.target.value)}
                                     className="px-1 py-0.5 text-xs bg-transparent border-0 text-slate-700 font-medium focus:outline-none focus:ring-0 cursor-pointer"
                                     title="Tanggal Akhir"
                                 />
@@ -1855,6 +1902,7 @@ export default function KasBank({
                                         onClick={() => {
                                             setStartDate('');
                                             setEndDate('');
+                                            setMutasiCurrentPage(1);
                                             applyFilters({ start_date: '', end_date: '', page: 1 });
                                         }}
                                         className="text-slate-400 hover:text-red-500 transition p-0.5"
@@ -1882,6 +1930,7 @@ export default function KasBank({
                                     <button
                                         type="button"
                                         onClick={() => {
+                                            lastAppliedSearchRef.current = '';
                                             setMutasiSearchQuery('');
                                             setMutasiCurrentPage(1);
                                             applyFilters({ search: '', page: 1 });
@@ -1908,6 +1957,7 @@ export default function KasBank({
                                 <button
                                     type="button"
                                     onClick={() => {
+                                        lastAppliedSearchRef.current = '';
                                         setSelectedKasBankFilter('all');
                                         setMutasiTypeFilter('all');
                                         setMutasiSearchQuery('');
@@ -2357,7 +2407,7 @@ export default function KasBank({
                                         Transfer Antar Bank
                                     </h3>
                                     <p className="mt-0.5 text-[11px] text-slate-500">
-                                        Pindahkan dana dari satu rekening bank ke rekening bank lain tanpa mengubah Laba Neraca.
+                                        Pindahkan dana dari satu rekening bank ke rekening bank lain tanpa mengubah Laba Rekap Cashflow.
                                     </p>
                                 </div>
                                 <button
@@ -3166,7 +3216,7 @@ export default function KasBank({
                                 <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-3.5 py-2 text-[11px] text-blue-900 flex items-start gap-2">
                                     <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                                     <div>
-                                        <strong>Mode Cut-off Saldo Awal:</strong> Isikan saldo posisi <strong>awal pagi sebelum transaksi tanggal {opnameDate}</strong> (bukan saldo tengah hari setelah transaksi masuk). Jika Anda memegang saldo akhir bulan lalu (misal akhir 30 Nov) saat sudah masuk bulan baru, lebih aman gunakan <strong>Opname Saldo Akhir</strong> dengan tanggal akhir bulan kemarin agar Neraca bulan lalu tetap rapi.
+                                        <strong>Mode Cut-off Saldo Awal:</strong> Isikan saldo posisi <strong>awal pagi sebelum transaksi tanggal {opnameDate}</strong> (bukan saldo tengah hari setelah transaksi masuk). Jika Anda memegang saldo akhir bulan lalu (misal akhir 30 Nov) saat sudah masuk bulan baru, lebih aman gunakan <strong>Opname Saldo Akhir</strong> dengan tanggal akhir bulan kemarin agar Rekap Cashflow bulan lalu tetap rapi.
                                     </div>
                                 </div>
                             )}

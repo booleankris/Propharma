@@ -6,6 +6,7 @@ use App\Models\FinanceAccount;
 use App\Models\FinancePayment;
 use App\Models\Pharmacies;
 use App\Support\FinanceAccountBalanceResolver;
+use App\Support\KasBankMutationQuery;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
@@ -26,6 +27,8 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
     protected int $dataStartRow = 6;
     protected ?int $totalRow = null;
     protected ?int $netRow = null;
+    protected ?int $balanceRow = null;
+    protected float $closingBalanceValue = 0.0;
 
     public function __construct(array $targetPharmacyIds, array $filters = [], ?Pharmacies $activePharmacy = null)
     {
@@ -64,31 +67,41 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         $branchName = $this->activePharmacy ? $this->activePharmacy->name : 'Semua Cabang';
 
         // 1. Label Periode Tanggal
-        $startDate = $this->filters['start_date'] ?? null;
-        $endDate = $this->filters['end_date'] ?? null;
+        $dateRange = KasBankMutationQuery::resolveDateRange(
+            $this->filters['start_date'] ?? null,
+            $this->filters['end_date'] ?? null,
+            '',
+            ''
+        );
+        $startDate = $dateRange['is_custom'] ? $dateRange['start'] : null;
+        $endDate = $dateRange['is_custom'] ? $dateRange['end'] : null;
         $filterDateStr = 'Semua Periode';
         if ($startDate && $endDate) {
             $filterDateStr = Carbon::parse($startDate)->format('d/m/Y') . ' s/d ' . Carbon::parse($endDate)->format('d/m/Y');
-        } elseif ($startDate) {
-            $filterDateStr = 'Mulai ' . Carbon::parse($startDate)->format('d/m/Y');
-        } elseif ($endDate) {
-            $filterDateStr = 'Sampai ' . Carbon::parse($endDate)->format('d/m/Y');
         }
 
         // 2. Label Akun Kas/Bank
-        $filterAccountId = $this->filters['account_id'] ?? 'all';
+        $rawAccountId = $this->filters['account_id'] ?? 'all';
+        $filterAccountId = ($rawAccountId && $rawAccountId !== 'all') ? (int) $rawAccountId : null;
         $filterAccountName = 'Semua Rekening Kas & Bank';
-        if ($filterAccountId && $filterAccountId !== 'all') {
-            $acc = is_numeric($filterAccountId)
-                ? FinanceAccount::find($filterAccountId)
-                : FinanceAccount::where('name', 'LIKE', "%{$filterAccountId}%")->first();
+        $selectedAccount = null;
+        if ($filterAccountId) {
+            $acc = FinanceAccount::where('pharmacy_id', $this->activePharmacyId)
+                ->where('category', 'Kas & Bank')
+                ->find($filterAccountId);
             if ($acc) {
+                $selectedAccount = $acc;
                 $filterAccountName = ($acc->code ? "{$acc->code} - " : '') . $acc->name;
+            } else {
+                $filterAccountId = null;
             }
         }
 
         // 3. Label Arah Transaksi
-        $filterDirection = strtoupper((string) ($this->filters['direction'] ?? 'ALL'));
+        $filterDirection = strtoupper(trim((string) ($this->filters['direction'] ?? 'ALL')));
+        if (!in_array($filterDirection, ['ALL', 'IN', 'OUT'], true)) {
+            $filterDirection = 'ALL';
+        }
         $filterDirectionName = match ($filterDirection) {
             'IN' => 'Penerimaan / Masuk Saja (Debit)',
             'OUT' => 'Pengeluaran / Keluar Saja (Kredit)',
@@ -115,7 +128,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             ],
         ];
 
-        // 4. Query Data Mutasi
+        // 4. Query Data Mutasi (identik dengan tabel Buku Mutasi Kas & Bank)
         $query = FinancePayment::with([
             'account',
             'expenseAccount',
@@ -128,151 +141,43 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             'transaction.patients',
             'openingInvoice.creditor',
             'openingInvoice.debtor',
-        ])
-            ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF', 'RETUR'])
-            ->whereHas('account', function ($q) {
-                $q
-                    ->where('category', 'Kas & Bank')
-                    ->where('pharmacy_id', $this->activePharmacyId)
-                    ->where('is_active', true);
-            })
-            ->where(function ($q) {
-                $q
-                    ->whereHas('receiving', function ($sub) {
-                        $sub->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhereHas('transaction', function ($sub) {
-                        $sub->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhere(function ($sub) {
-                        $sub->whereNotNull('opening_invoice_id')
-                            ->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhere(function ($sub) {
-                        $sub
-                            ->where('payment_type', 'BIAYA')
-                            ->where(function ($sub2) {
-                                $sub2
-                                    ->whereIn('pharmacy_id', $this->targetPharmacyIds)
-                                    ->orWhereNull('pharmacy_id');
-                            });
-                    })
-                    ->orWhere(function ($sub) {
-                        $sub->where('payment_type', 'PENDAPATAN')->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhere(function ($sub) {
-                        $sub->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
-                            ->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhere(function ($sub) {
-                        $sub
-                            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
-                            ->whereIn('pharmacy_id', $this->targetPharmacyIds);
-                    })
-                    ->orWhere('payment_type', 'SALDO AWAL')
-                    ->orWhere('payment_type', 'PENYESUAIAN SALDO');
-            });
+        ]);
 
-        // Date Filter
-        if ($startDate && $endDate) {
-            $query->whereBetween('payment_date', [$startDate, $endDate]);
-        } elseif ($startDate) {
-            $query->whereDate('payment_date', '>=', $startDate);
-        } elseif ($endDate) {
-            $query->whereDate('payment_date', '<=', $endDate);
-        }
-
-        // Account Filter
-        if ($filterAccountId && $filterAccountId !== 'all') {
-            $query->where(function ($q) use ($filterAccountId) {
-                $q
-                    ->where('account_id', $filterAccountId)
-                    ->orWhere(function ($sub) use ($filterAccountId) {
-                        $sub
-                            ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
-                    });
-            });
-        }
-
-        // Direction Filter (kecualikan PENYESUAIAN SALDO agar selaras dengan kartu Kas & Bank)
-        if ($filterDirection === 'IN') {
-            $query->where(function ($q) use ($filterAccountId) {
-                $q->whereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI']);
-                if ($filterAccountId && $filterAccountId !== 'all') {
-                    $q->orWhere(function ($sub) use ($filterAccountId) {
-                        $sub
-                            ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
-                    });
-                }
-            });
-        } elseif ($filterDirection === 'OUT') {
-            $query->where(function ($q) use ($filterAccountId) {
-                $q->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA']);
-                if ($filterAccountId && $filterAccountId !== 'all') {
-                    $q->orWhere(function ($sub) use ($filterAccountId) {
-                        $sub
-                            ->where('account_id', $filterAccountId)
-                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
-                    });
-                }
-            });
-        }
-
-        // Search Filter
-        if (!empty($this->filters['search'])) {
-            $s = trim($this->filters['search']);
-            $query->where(function ($q) use ($s) {
-                $q
-                    ->where('reference_number', 'like', "%{$s}%")
-                    ->orWhere('notes', 'like', "%{$s}%")
-                    ->orWhere('recipient', 'like', "%{$s}%")
-                    ->orWhereHas('transaction', function ($sub) use ($s) {
-                        $sub
-                            ->where('transaction_code', 'like', "%{$s}%")
-                            ->orWhereHas('debtors', fn($d) => $d->where('name', 'like', "%{$s}%"))
-                            ->orWhereHas('patients', fn($p) => $p->where('name', 'like', "%{$s}%"));
-                    })
-                    ->orWhereHas('receivingDetail', function ($sub) use ($s) {
-                        $sub
-                            ->where('invoice_number', 'like', "%{$s}%")
-                            ->orWhereHas('creditor', fn($c) => $c->where('name', 'like', "%{$s}%"));
-                    })
-                    ->orWhereHas('openingInvoice', function ($sub) use ($s) {
-                        $sub->where('invoice_number', 'like', "%{$s}%");
-                    })
-                    ->orWhereHas('account', function ($sub) use ($s) {
-                        $sub
-                            ->where('name', 'like', "%{$s}%")
-                            ->orWhere('code', 'like', "%{$s}%");
-                    })
-                    ->orWhereHas('transferAccount', function ($sub) use ($s) {
-                        $sub
-                            ->where('name', 'like', "%{$s}%")
-                            ->orWhere('code', 'like', "%{$s}%");
-                    });
-            });
-        }
+        KasBankMutationQuery::apply(
+            $query,
+            $this->activePharmacyId,
+            $this->targetPharmacyIds,
+            $filterAccountId,
+            $filterDirection,
+            $startDate,
+            $endDate,
+            (string) ($this->filters['search'] ?? '')
+        );
 
         // Sort ascending by date and id for chronological ledger export
         $payments = $query->orderBy('payment_date', 'asc')->orderBy('id', 'asc')->get();
 
         // 5. Format Data Rows
         $expandedRows = [];
-        $targetAccId = ($filterAccountId && $filterAccountId !== 'all') ? $filterAccountId : null;
+        $targetAccId = $filterAccountId;
 
         foreach ($payments as $p) {
             $isTransfer = in_array($p->payment_type, FinanceAccountBalanceResolver::TRANSFER_TYPES, true);
 
             if (!$isTransfer) {
                 $expandedRows[] = $this->formatRowData($p, $targetAccId);
+            } elseif ($targetAccId) {
+                $expandedRows[] = $this->formatRowData($p, $targetAccId);
+            } elseif ($filterDirection === 'IN') {
+                if ($p->transfer_account_id) {
+                    $expandedRows[] = $this->formatRowData($p, $p->transfer_account_id);
+                }
+            } elseif ($filterDirection === 'OUT') {
+                $expandedRows[] = $this->formatRowData($p, null);
             } else {
-                if ($targetAccId) {
-                    $expandedRows[] = $this->formatRowData($p, $targetAccId);
-                } else {
-                    // Tampilkan dua sisi mutasi transfer antar akun agar buku kas & bank balance
-                    $expandedRows[] = $this->formatRowData($p, null);
+                // Tampilkan dua sisi mutasi transfer antar akun agar buku kas & bank balance
+                $expandedRows[] = $this->formatRowData($p, null);
+                if ($p->transfer_account_id) {
                     $expandedRows[] = $this->formatRowData($p, $p->transfer_account_id);
                 }
             }
@@ -280,7 +185,13 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
 
         $this->dataRowCount = count($expandedRows);
 
+        $closingDate = $this->resolveClosingDate($endDate, $startDate);
+        $balanceSummary = $this->buildClosingBalanceRow($selectedAccount, $closingDate);
+
         if ($this->dataRowCount === 0) {
+            $this->totalRow = null;
+            $this->netRow = null;
+            $this->balanceRow = $this->dataStartRow + 1;
             $rows[] = [
                 'Tidak ada catatan transaksi mutasi kas & bank yang sesuai dengan filter yang dipilih.',
                 '',
@@ -293,6 +204,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                 '',
                 '',
             ];
+            $rows[] = $balanceSummary;
             return $rows;
         }
 
@@ -324,6 +236,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         // Summary Rows
         $this->totalRow = $this->dataStartRow + $this->dataRowCount;
         $this->netRow = $this->totalRow + 1;
+        $this->balanceRow = $this->netRow + 1;
 
         $rows[] = [
             'TOTAL MUTASI',
@@ -352,7 +265,82 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             $netCashflow >= 0 ? 'Surplus (+)' : 'Defisit (-)',
         ];
 
+        $rows[] = $balanceSummary;
+
         return $rows;
+    }
+
+    /**
+     * Resolve the effective cutoff date for the exported closing balance row.
+     */
+    protected function resolveClosingDate(?string $endDate, ?string $startDate): string
+    {
+        if ($endDate) {
+            return $endDate;
+        }
+        if ($startDate) {
+            return $startDate;
+        }
+
+        $month = (int) ($this->filters['month'] ?? 0);
+        $year = (int) ($this->filters['year'] ?? 0);
+        if ($month >= 1 && $month <= 12 && $year >= 2000) {
+            return Carbon::createFromDate($year, $month, 1)->endOfMonth()->toDateString();
+        }
+
+        return Carbon::now()->toDateString();
+    }
+
+    /**
+     * Build the closing balance summary row as of the exported cutoff date.
+     */
+    protected function buildClosingBalanceRow(?FinanceAccount $selectedAccount, string $closingDate): array
+    {
+        $todayDate = Carbon::now()->toDateString();
+        $formattedDate = Carbon::parse($closingDate)->format('d/m/Y');
+
+        if ($selectedAccount) {
+            $closingBalance = FinanceAccountBalanceResolver::resolveClosingBalanceAsOf(
+                $selectedAccount,
+                $closingDate,
+                $todayDate
+            );
+            $label = 'SALDO ' . mb_strtoupper($selectedAccount->name) . " PER {$formattedDate}";
+        } else {
+            $pharmacyIds = $this->activePharmacy
+                ? [$this->activePharmacyId]
+                : (!empty($this->targetPharmacyIds) ? $this->targetPharmacyIds : [$this->activePharmacyId]);
+
+            $accounts = FinanceAccount::whereIn('pharmacy_id', $pharmacyIds)
+                ->where('category', 'Kas & Bank')
+                ->where('is_active', true)
+                ->get();
+
+            $closingBalance = 0.0;
+            foreach ($accounts as $account) {
+                $closingBalance += FinanceAccountBalanceResolver::resolveClosingBalanceAsOf(
+                    $account,
+                    $closingDate,
+                    $todayDate
+                );
+            }
+            $label = "TOTAL SALDO KAS & BANK PER {$formattedDate}";
+        }
+
+        $this->closingBalanceValue = round((float) $closingBalance, 2);
+
+        return [
+            $label,
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            $this->closingBalanceValue,
+            '',
+            $this->closingBalanceValue >= 0 ? 'Saldo Akhir' : 'Saldo Minus',
+        ];
     }
 
     protected function formatRowData($p, $forcedAccountId = null): array
@@ -678,32 +666,15 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
 
             // 5. Net Cashflow Row Styling
             if ($this->netRow !== null) {
-                $nRow = $this->netRow;
-                $sheet->mergeCells("A{$nRow}:G{$nRow}");
-                $sheet->mergeCells("H{$nRow}:I{$nRow}");
-                $sheet->getStyle("A{$nRow}:G{$nRow}")->applyFromArray([
-                    'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT, 'vertical' => Alignment::VERTICAL_CENTER],
-                    'font' => ['bold' => true, 'size' => 10, 'color' => ['rgb' => '1E3A8A']],
-                ]);
-                $sheet->getStyle("A{$nRow}:J{$nRow}")->applyFromArray([
-                    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'EFF6FF']],  // Soft blue
-                    'borders' => [
-                        'top' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => '3B82F6']],
-                        'bottom' => ['borderStyle' => Border::BORDER_DOUBLE, 'color' => ['rgb' => '1D4ED8']],
-                        'allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => 'BFDBFE']],
-                    ],
-                    'font' => ['bold' => true, 'size' => 10],
-                ]);
-                $sheet->getStyle("H{$nRow}")->applyFromArray([
-                    'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
-                    'numberFormat' => ['formatCode' => '#,##0'],
-                    'font' => ['bold' => true, 'color' => ['rgb' => '1D4ED8']],
-                ]);
-                $sheet->getStyle("J{$nRow}")->applyFromArray([
-                    'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
-                    'font' => ['bold' => true, 'size' => 9, 'color' => ['rgb' => '1D4ED8']],
-                ]);
-                $sheet->getRowDimension($nRow)->setRowHeight(24);
+                $this->styleMergedSummaryRow($sheet, $this->netRow, [
+                    'fill' => 'EFF6FF',
+                    'border_top' => '3B82F6',
+                    'border_bottom' => '93C5FD',
+                    'border_all' => 'BFDBFE',
+                    'label_text' => '1E3A8A',
+                    'value_text' => '1D4ED8',
+                    'tag_text' => '1D4ED8',
+                ], $this->balanceRow === null);
             }
         } else {
             // Empty state row styling
@@ -718,6 +689,55 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             $sheet->getRowDimension(6)->setRowHeight(32);
         }
 
+        // 6. Closing Bank/Cash Balance Row Styling (both populated and empty periods)
+        if ($this->balanceRow !== null) {
+            $isNegative = $this->closingBalanceValue < 0;
+            $this->styleMergedSummaryRow($sheet, $this->balanceRow, [
+                'fill' => $isNegative ? 'FEF2F2' : 'ECFDF5',
+                'border_top' => $isNegative ? 'EF4444' : '10B981',
+                'border_bottom' => $isNegative ? 'B91C1C' : '047857',
+                'border_all' => $isNegative ? 'FECACA' : 'A7F3D0',
+                'label_text' => $isNegative ? '7F1D1D' : '064E3B',
+                'value_text' => $isNegative ? 'B91C1C' : '047857',
+                'tag_text' => $isNegative ? 'B91C1C' : '047857',
+            ], true);
+        }
+
         return [];
+    }
+
+    /**
+     * Apply consistent merged-row styling for net cashflow and closing balance summary rows.
+     */
+    protected function styleMergedSummaryRow(Worksheet $sheet, int $row, array $palette, bool $isGrandTotal = false): void
+    {
+        $sheet->mergeCells("A{$row}:G{$row}");
+        $sheet->mergeCells("H{$row}:I{$row}");
+        $sheet->getStyle("A{$row}:J{$row}")->applyFromArray([
+            'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => $palette['fill']]],
+            'borders' => [
+                'allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $palette['border_all']]],
+                'top' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $palette['border_top']]],
+                'bottom' => [
+                    'borderStyle' => $isGrandTotal ? Border::BORDER_DOUBLE : Border::BORDER_THIN,
+                    'color' => ['rgb' => $palette['border_bottom']],
+                ],
+            ],
+            'font' => ['bold' => true, 'size' => 10],
+        ]);
+        $sheet->getStyle("A{$row}:G{$row}")->applyFromArray([
+            'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT, 'vertical' => Alignment::VERTICAL_CENTER],
+            'font' => ['bold' => true, 'size' => 10, 'color' => ['rgb' => $palette['label_text']]],
+        ]);
+        $sheet->getStyle("H{$row}")->applyFromArray([
+            'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT, 'vertical' => Alignment::VERTICAL_CENTER],
+            'numberFormat' => ['formatCode' => '#,##0'],
+            'font' => ['bold' => true, 'color' => ['rgb' => $palette['value_text']]],
+        ]);
+        $sheet->getStyle("J{$row}")->applyFromArray([
+            'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER, 'vertical' => Alignment::VERTICAL_CENTER],
+            'font' => ['bold' => true, 'size' => 9, 'color' => ['rgb' => $palette['tag_text']]],
+        ]);
+        $sheet->getRowDimension($row)->setRowHeight($isGrandTotal ? 26 : 24);
     }
 }

@@ -2405,7 +2405,7 @@ export default function Hutang({
                             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
                                 <div>
                                     <div className="text-[11px] font-semibold text-slate-500">
-                                        Saldo Awal Hutang di Neraca (per {openingForm.invoice_date || '-'})
+                                        Saldo Awal Hutang di Rekap Cashflow (per {openingForm.invoice_date || '-'})
                                     </div>
                                     <div className="text-lg font-black text-slate-900 mt-0.5">
                                         {isLoadingOpeningPreview
@@ -2414,7 +2414,7 @@ export default function Hutang({
                                     </div>
                                 </div>
                                 <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-500">
-                                    Cut-off Neraca
+                                    Cut-off Rekap Cashflow
                                 </span>
                             </div>
 
@@ -2479,7 +2479,7 @@ export default function Hutang({
 
                             {openingPreviewBalance !== null && Math.abs(parsedInvoiceAmt) >= 0.01 && (
                                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] flex items-center justify-between text-slate-700">
-                                    <span>Saldo Neraca (per {openingForm.invoice_date || '-'}) akan menjadi:</span>
+                                    <span>Saldo Rekap Cashflow (per {openingForm.invoice_date || '-'}) akan menjadi:</span>
                                     <strong className="text-indigo-700 text-xs">{formatRupiah(openingPreviewBalance + parsedInvoiceAmt)}</strong>
                                 </div>
                             )}

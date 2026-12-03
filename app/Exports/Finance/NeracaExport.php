@@ -30,7 +30,7 @@ class NeracaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
     public function title(): string
     {
-        return 'Neraca';
+        return 'Rekap Cashflow';
     }
 
     public function columnWidths(): array
@@ -52,7 +52,7 @@ class NeracaExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
         $rows = [
             ["APOTEK PROPHARMA - {$branchName}"],
-            ["LAPORAN NERACA (BALANCE SHEET)"],
+            ["LAPORAN REKAP CASHFLOW"],
             ["Periode: {$startDate} s/d {$endDate} | Dicetak: " . date('d/m/Y H:i')],
             [''], // Row 4 Blank
             // Row 5 Header

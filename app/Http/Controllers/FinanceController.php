@@ -34,6 +34,7 @@ use App\Services\Finance\NeracaReportService;
 use App\Services\ConsignmentService;
 use App\Support\FinanceAccountBalanceResolver;
 use App\Support\FinanceShift;
+use App\Support\KasBankMutationQuery;
 use App\Support\LiphTransactionScope;
 use App\Support\ReceivingInvoiceTotals;
 use Illuminate\Http\Request;
@@ -413,7 +414,8 @@ class FinanceController extends Controller
     public function destroyOpeningInvoice($id)
     {
         $opening = FinanceOpeningInvoice::whereIn('pharmacy_id', $this->getTargetPharmacyIds())->findOrFail($id);
-        $hasRegularPayments = $opening->payments()
+        $hasRegularPayments = $opening
+            ->payments()
             ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF'])
             ->exists();
 
@@ -452,10 +454,9 @@ class FinanceController extends Controller
     }
 
     /**
-     * Ringkasan omzet kasir per hari dan shift. Data bersumber dari transaksi
-     * selesai; metode yang belum dikonfirmasi pemetaan akuntansinya tetap terpisah.
+     * Halaman Cashflow (menampilkan laporan Neraca / Balance Sheet cabang).
      */
-    public function cashflow(Request $request, CashflowReportService $cashflowReport, MonitoringPenjualanService $monitoringPenjualan, KinerjaOmzetService $kinerjaOmzet, CashflowTradeReportService $tradeReport, KeuanganReportService $keuanganReport, NeracaReportService $neracaReport)
+    public function cashflow(Request $request, NeracaReportService $neracaReport)
     {
         if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
@@ -474,41 +475,20 @@ class FinanceController extends Controller
         $endDate = $periodEnd->toDateString();
         $pharmacyIds = $this->getTargetPharmacyIds();
 
-        $reportDays = $cashflowReport->build($pharmacyIds, $startDate, $endDate);
-        $cashflowTransactionCount = (int) array_sum(array_map(
-            fn(array $day) => (int) ($day['morning']['count'] ?? 0)
-                + (int) ($day['evening']['count'] ?? 0)
-                + (int) ($day['otherShift']['count'] ?? 0),
-            $reportDays
-        ));
-        if ($request->boolean('download_xlsx')) {
-            $fileName = 'cashflow-omzet_' . $startDate . '_sd_' . $endDate . '.xlsx';
-            return Excel::download(new CashflowExport($reportDays), $fileName);
-        }
-        $kinerjaDays = $kinerjaOmzet->build($pharmacyIds, $startDate, $endDate);
         $neracaData = $neracaReport->build($pharmacyIds, $startDate, $endDate, (int) getActivePharmacyId());
-        $drawerAccount = $this->branchKasBankAccountsQuery()->where('account_type', 'kas_apotek')->first();
-        $openingBalance = $drawerAccount
-            ? FinancePayment::where('payment_type', 'SALDO AWAL')->where('account_id', $drawerAccount->id)->first()
-            : null;
-        $recapCashflow = $this->buildCashflowRecap($startDate, $endDate);
+
+        if ($request->boolean('download_xlsx')) {
+            $activePharmacy = Pharmacies::find(getActivePharmacyId()) ?? Pharmacies::find(1);
+            return Excel::download(
+                new NeracaExport($neracaData, $activePharmacy),
+                sprintf('rekap-cashflow_%04d-%02d.xlsx', $year, $month)
+            );
+        }
 
         return Inertia::render('Finance/Cashflow', [
-            'days' => $reportDays,
-            'monitoringDays' => $monitoringPenjualan->build($pharmacyIds, $startDate, $endDate),
-            'kinerjaDays' => $kinerjaDays['days'],
-            'kinerjaDebtors' => $kinerjaDays['debtors'],
             'neracaData' => $neracaData,
-            'piutangDagang' => $tradeReport->receivables($pharmacyIds, $startDate, $endDate),
-            'hutangDagang' => $tradeReport->payables($pharmacyIds, $startDate, $endDate),
-            'keuanganDays' => $keuanganReport->build($pharmacyIds, $startDate, $endDate, $drawerAccount?->id, $openingBalance),
-            'saldoAwalKas' => (float) ($openingBalance?->amount ?? 0),
-            'recapCashflow' => $recapCashflow,
-            'setorAccounts' => $this->branchKasBankAccountsQuery()->where('account_type', 'bank')->where('id', '!=', $drawerAccount?->id ?? 0)->orderBy('code')->get(['id', 'name', 'code']),
             'filters' => ['month' => $month, 'year' => $year],
-            'stats' => array_merge($this->getStats(), [
-                'cashflowTransactionCount' => $cashflowTransactionCount,
-            ]),
+            'stats' => $this->getStats(),
             'branchContext' => $this->getBranchContext(),
         ]);
     }
@@ -696,13 +676,27 @@ class FinanceController extends Controller
             $this->clearStatsCache();
         });
 
-        return back()->with('success', "Transfer dana Rp " . number_format($amount, 0, ',', '.') . " dari {$sourceBank->name} ke {$targetBank->name} berhasil dicatat.");
+        return back()->with('success', 'Transfer dana Rp ' . number_format($amount, 0, ',', '.') . " dari {$sourceBank->name} ke {$targetBank->name} berhasil dicatat.");
     }
 
-    public function exportCashflow(Request $request, CashflowReportService $cashflowReport, MonitoringPenjualanService $monitoringPenjualan, KinerjaOmzetService $kinerjaOmzet, CashflowTradeReportService $tradeReport, KeuanganReportService $keuanganReport, NeracaReportService $neracaReport)
+    public function exportCashflow(Request $request, CashflowReportService $cashflowReport)
     {
-        $request->merge(['download_xlsx' => true]);
-        return $this->cashflow($request, $cashflowReport, $monitoringPenjualan, $kinerjaOmzet, $tradeReport, $keuanganReport, $neracaReport);
+        $validated = $request->validate([
+            'month' => 'nullable|integer|min:1|max:12',
+            'year' => 'nullable|integer|min:2000|max:2100',
+        ]);
+
+        $month = (int) ($validated['month'] ?? now()->month);
+        $year = (int) ($validated['year'] ?? now()->year);
+        $periodStart = \Carbon\Carbon::createFromDate($year, $month, 1)->startOfMonth();
+        $periodEnd = $periodStart->copy()->endOfMonth();
+        $startDate = $periodStart->toDateString();
+        $endDate = $periodEnd->toDateString();
+
+        $reportDays = $cashflowReport->build($this->getTargetPharmacyIds(), $startDate, $endDate);
+        $fileName = 'cashflow-omzet_' . $startDate . '_sd_' . $endDate . '.xlsx';
+
+        return Excel::download(new CashflowExport($reportDays), $fileName);
     }
 
     public function exportCashflowTrade(Request $request, CashflowTradeReportService $tradeReport)
@@ -745,7 +739,7 @@ class FinanceController extends Controller
 
         return Excel::download(
             new NeracaExport($data, $activePharmacy),
-            sprintf('neraca_%04d-%02d.xlsx', $year, $month)
+            sprintf('rekap-cashflow_%04d-%02d.xlsx', $year, $month)
         );
     }
 
@@ -917,15 +911,17 @@ class FinanceController extends Controller
         $periodDate = \Carbon\Carbon::createFromDate($selectedYear, $selectedMonth, 1);
         $monthStart = $periodDate->copy()->startOfMonth()->toDateString();
         $monthEnd = $periodDate->copy()->endOfMonth()->toDateString();
-        $previousMonthEnd = $periodDate->copy()->startOfMonth()->subDay()->toDateString();
         $monthLabel = $periodDate->translatedFormat('F Y');
 
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $isCustomRange = !empty($startDate) && !empty($endDate);
-
-        $filterStart = $isCustomRange ? $startDate : $monthStart;
-        $filterEnd = $isCustomRange ? $endDate : $monthEnd;
+        $dateRange = KasBankMutationQuery::resolveDateRange(
+            $request->query('start_date'),
+            $request->query('end_date'),
+            $monthStart,
+            $monthEnd
+        );
+        $isCustomRange = $dateRange['is_custom'];
+        $filterStart = $dateRange['start'];
+        $filterEnd = $dateRange['end'];
         if ($isCustomRange) {
             $monthLabel = \Carbon\Carbon::parse($filterStart)->format('d/m/Y') . ' - ' . \Carbon\Carbon::parse($filterEnd)->format('d/m/Y');
         }
@@ -935,11 +931,19 @@ class FinanceController extends Controller
         $categories = ['Kas & Bank'];
         $targetPharmacyIds = $this->getTargetPharmacyIds();
 
+        $requestedAccountId = trim((string) $request->query('account_id', 'all'));
+        $effectiveAccountId = ($requestedAccountId !== '' && $requestedAccountId !== 'all' && $accounts->contains('id', (int) $requestedAccountId))
+            ? (string) ((int) $requestedAccountId)
+            : 'all';
+
+        $requestedDirection = strtoupper(trim((string) $request->query('direction', 'all')));
+        $effectiveDirection = in_array($requestedDirection, ['IN', 'OUT'], true) ? $requestedDirection : 'all';
+
         // Ringkasan statistik bulanan via agregasi SQL (cepat, tanpa memuat ribuan objek ke RAM)
         $kasBankSummary = $this->getMonthlyKasBankSummary($accounts, $filterStart, $filterEnd, $targetPharmacyIds);
 
         // Ambil mutasi transaksi dengan server-side pagination
-        $mutasiKasBank = $this->getPaginatedMutasiData($request, $filterStart, $filterEnd, $targetPharmacyIds);
+        $mutasiKasBank = $this->getPaginatedMutasiData($request, $filterStart, $filterEnd, $targetPharmacyIds, $effectiveAccountId);
         $stats = $this->getStats(null, null, null);
         $openingBalances = FinancePayment::with('creator')
             ->where('payment_type', 'SALDO AWAL')
@@ -984,12 +988,12 @@ class FinanceController extends Controller
             'mutasiKasBank' => $mutasiKasBank,
             'kasBankSummary' => $kasBankSummary,
             'filters' => [
-                'account_id' => $request->query('account_id', 'all'),
-                'direction' => $request->query('direction', 'all'),
-                'search' => $request->query('search', ''),
-                'per_page' => (int) $request->query('per_page', 25),
-                'start_date' => $startDate ?: '',
-                'end_date' => $endDate ?: '',
+                'account_id' => $effectiveAccountId,
+                'direction' => $effectiveDirection,
+                'search' => (string) $request->query('search', ''),
+                'per_page' => max(5, min(200, (int) $request->query('per_page', 25))),
+                'start_date' => $isCustomRange ? $filterStart : '',
+                'end_date' => $isCustomRange ? $filterEnd : '',
             ],
             'stats' => $stats,
             'openingBalances' => $openingBalances,
@@ -1175,9 +1179,8 @@ class FinanceController extends Controller
         return redirect()->to($redirectTarget)->with('success', $msg);
     }
 
-    /**
-     * Sesuaikan saldo riil (Opname Kas & Bank) kapan saja dan catat riwayat log lengkap.
-     */
+    /** Sesuaikan saldo riil (Opname Kas & Bank) kapan saja dan catat riwayat log lengkap. */
+
     /**
      * Normalisasi string nominal rupiah atau format koma ribuan ke float >= 0.
      */
@@ -1192,7 +1195,7 @@ class FinanceController extends Controller
             return 0.0;
         }
 
-        $cleaned = preg_replace('/[^\d.,\-]/', '', str_ireplace(['Rp', 'rp', "\xc2\xa0", ' '], '', $rawString)) ?? '';
+        $cleaned = preg_replace('/[^\d.,\-]/', '', str_ireplace(['Rp', 'rp', "\u{00A0}", ' '], '', $rawString)) ?? '';
         if ($cleaned === '' || $cleaned === '-' || str_starts_with($cleaned, '-')) {
             if (str_starts_with($cleaned, '-')) {
                 return 0.0;
@@ -1250,7 +1253,8 @@ class FinanceController extends Controller
         }
 
         $asOpeningBalance = filter_var($request->query('as_opening_balance', false), FILTER_VALIDATE_BOOLEAN);
-        $accounts = $this->branchKasBankAccountsQuery(false)
+        $accounts = $this
+            ->branchKasBankAccountsQuery(false)
             ->where(fn($query) => $query->where('is_active', true)->orWhere('balance', '!=', 0))
             ->orderBy('code')
             ->get();
@@ -1643,40 +1647,40 @@ class FinanceController extends Controller
                 ->orderBy('id');
             $this->applyOperationalSaleDateRange($tunaiQuery, $validated['from_date'], $validated['to_date']);
             $tunaiQuery->chunkById(500, function ($transactions) use ($lockedAccount, $pharmacyId, $opening, &$createdCount, &$createdTotal, &$createdGrossTotal) {
-                    foreach ($transactions as $transaction) {
-                        $amount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
-                        if ($amount <= 0)
-                            continue;
+                foreach ($transactions as $transaction) {
+                    $amount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
+                    if ($amount <= 0)
+                        continue;
 
-                        // Recheck after locking the account so repeated imports stay idempotent.
-                        $alreadyRecorded = FinancePayment::where('medicine_transaction_id', $transaction->id)
-                            ->where('payment_type', 'PENJUALAN TUNAI')
-                            ->exists();
-                        if ($alreadyRecorded)
-                            continue;
+                    // Recheck after locking the account so repeated imports stay idempotent.
+                    $alreadyRecorded = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                        ->where('payment_type', 'PENJUALAN TUNAI')
+                        ->exists();
+                    if ($alreadyRecorded)
+                        continue;
 
-                        $paymentDate = $this->resolveTransactionOperationalPaymentDate($transaction);
-                        FinancePayment::create([
-                            'pharmacy_id' => $pharmacyId,
-                            'medicine_transaction_id' => $transaction->id,
-                            'account_id' => $lockedAccount->id,
-                            'payment_type' => 'PENJUALAN TUNAI',
-                            'payment_date' => $paymentDate,
-                            'amount' => $amount,
-                            'reference_number' => $transaction->transaction_code,
-                            'notes' => 'Backfill penjualan tunai lama',
-                            'created_by' => Auth::id(),
-                        ]);
+                    $paymentDate = $this->resolveTransactionOperationalPaymentDate($transaction);
+                    FinancePayment::create([
+                        'pharmacy_id' => $pharmacyId,
+                        'medicine_transaction_id' => $transaction->id,
+                        'account_id' => $lockedAccount->id,
+                        'payment_type' => 'PENJUALAN TUNAI',
+                        'payment_date' => $paymentDate,
+                        'amount' => $amount,
+                        'reference_number' => $transaction->transaction_code,
+                        'notes' => 'Backfill penjualan tunai lama',
+                        'created_by' => Auth::id(),
+                    ]);
 
-                        $createdGrossTotal += $amount;
-                        // Saldo awal adalah saldo aktual pada tanggal mulai pencatatan.
-                        // Riwayat yang lebih lama hanya melengkapi mutasi dan tidak mengubah saldo aktual itu.
-                        if (!$opening || $paymentDate >= $opening->payment_date?->format('Y-m-d')) {
-                            $createdTotal += $amount;
-                        }
-                        $createdCount++;
+                    $createdGrossTotal += $amount;
+                    // Saldo awal adalah saldo aktual pada tanggal mulai pencatatan.
+                    // Riwayat yang lebih lama hanya melengkapi mutasi dan tidak mengubah saldo aktual itu.
+                    if (!$opening || $paymentDate >= $opening->payment_date?->format('Y-m-d')) {
+                        $createdTotal += $amount;
                     }
-                });
+                    $createdCount++;
+                }
+            });
 
             if ($createdTotal > 0) {
                 if ($opening) {
@@ -1764,112 +1768,112 @@ class FinanceController extends Controller
                 ->orderBy('id');
             $this->applyOperationalSaleDateRange($nonCashQuery, $validated['from_date'], $validated['to_date']);
             $nonCashQuery->chunkById(500, function ($transactions) use ($pharmacyId, $resolveDrawerAndAnchor, &$createdCount, &$skippedCount, &$createdGrossTotal, &$balanceDeltas, &$touchedAccountIds) {
-                    foreach ($transactions as $transaction) {
-                        $txPharmacyId = (int) ($transaction->pharmacy_id ?: $pharmacyId);
-                        $paymentDate = $this->resolveTransactionOperationalPaymentDate($transaction);
-                        $methodUpper = strtoupper(trim((string) ($transaction->payment_method ?? '')));
+                foreach ($transactions as $transaction) {
+                    $txPharmacyId = (int) ($transaction->pharmacy_id ?: $pharmacyId);
+                    $paymentDate = $this->resolveTransactionOperationalPaymentDate($transaction);
+                    $methodUpper = strtoupper(trim((string) ($transaction->payment_method ?? '')));
 
-                        // 1. Penjualan utama non-tunai
-                        if (in_array($methodUpper, ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'], true)) {
-                            $amount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
-                            if ($amount > 0) {
-                                $alreadyRecorded = FinancePayment::where('medicine_transaction_id', $transaction->id)
-                                    ->where('payment_type', 'PENJUALAN NON TUNAI')
-                                    ->where(function ($q) {
-                                        $q
-                                            ->whereNull('notes')
-                                            ->orWhere('notes', 'not like', 'Penerimaan talangan ongkir%');
-                                    })
-                                    ->exists();
-
-                                if (!$alreadyRecorded) {
-                                    $account = FinanceAccount::resolveBranchBankAccount($txPharmacyId, $transaction->transfer_bank_name, true, true);
-                                    if (!$account) {
-                                        $skippedCount++;
-                                    } else {
-                                        $bankShort = FinanceAccount::extractShortBankName($transaction->transfer_bank_name ?: $account->name);
-                                        FinancePayment::create([
-                                            'pharmacy_id' => $txPharmacyId,
-                                            'medicine_transaction_id' => $transaction->id,
-                                            'account_id' => $account->id,
-                                            'payment_type' => 'PENJUALAN NON TUNAI',
-                                            'payment_date' => $paymentDate,
-                                            'amount' => $amount,
-                                            'reference_number' => $transaction->transaction_code,
-                                            'notes' => "Penerimaan penjualan {$methodUpper} melalui {$bankShort}",
-                                            'created_by' => Auth::id(),
-                                        ]);
-
-                                        $createdGrossTotal += $amount;
-                                        $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
-                                            ->where('account_id', $account->id)
-                                            ->first();
-                                        if (!$opening || $paymentDate >= $opening->payment_date?->format('Y-m-d')) {
-                                            $balanceDeltas[$account->id] = ($balanceDeltas[$account->id] ?? 0) + $amount;
-                                        }
-                                        $touchedAccountIds[$account->id] = $account->id;
-                                        $createdCount++;
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2. Talangan jasa dokter & ongkir non-tunai (masuk rekening bank & keluar Kas Apotek)
-                        $shipFee = round((float) ($transaction->doctor_shipping_fee ?? 0), 2);
-                        $shipMethod = strtoupper(trim((string) ($transaction->doctor_shipping_payment_method ?? '')));
-                        if ($transaction->has_doctor_shipping_fee && $shipFee > 0 && in_array($shipMethod, ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'], true)) {
-                            $alreadyRecordedShip = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                    // 1. Penjualan utama non-tunai
+                    if (in_array($methodUpper, ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'], true)) {
+                        $amount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
+                        if ($amount > 0) {
+                            $alreadyRecorded = FinancePayment::where('medicine_transaction_id', $transaction->id)
                                 ->where('payment_type', 'PENJUALAN NON TUNAI')
-                                ->where('notes', 'like', 'Penerimaan talangan ongkir%')
+                                ->where(function ($q) {
+                                    $q
+                                        ->whereNull('notes')
+                                        ->orWhere('notes', 'not like', 'Penerimaan talangan ongkir%');
+                                })
                                 ->exists();
 
-                            if (!$alreadyRecordedShip) {
-                                $shipBankName = $transaction->doctor_shipping_bank_name ?: $transaction->transfer_bank_name;
-                                $shipAccount = FinanceAccount::resolveBranchBankAccount($txPharmacyId, $shipBankName, true, true);
-                                if ($shipAccount) {
-                                    $shipBankShort = FinanceAccount::extractShortBankName($shipBankName ?: $shipAccount->name);
+                            if (!$alreadyRecorded) {
+                                $account = FinanceAccount::resolveBranchBankAccount($txPharmacyId, $transaction->transfer_bank_name, true, true);
+                                if (!$account) {
+                                    $skippedCount++;
+                                } else {
+                                    $bankShort = FinanceAccount::extractShortBankName($transaction->transfer_bank_name ?: $account->name);
                                     FinancePayment::create([
                                         'pharmacy_id' => $txPharmacyId,
                                         'medicine_transaction_id' => $transaction->id,
-                                        'account_id' => $shipAccount->id,
+                                        'account_id' => $account->id,
                                         'payment_type' => 'PENJUALAN NON TUNAI',
                                         'payment_date' => $paymentDate,
-                                        'amount' => $shipFee,
+                                        'amount' => $amount,
                                         'reference_number' => $transaction->transaction_code,
-                                        'notes' => "Penerimaan talangan ongkir & jasa dokter ({$shipMethod} melalui {$shipBankShort})",
+                                        'notes' => "Penerimaan penjualan {$methodUpper} melalui {$bankShort}",
                                         'created_by' => Auth::id(),
                                     ]);
 
-                                    $createdGrossTotal += $shipFee;
+                                    $createdGrossTotal += $amount;
                                     $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
-                                        ->where('account_id', $shipAccount->id)
+                                        ->where('account_id', $account->id)
                                         ->first();
                                     if (!$opening || $paymentDate >= $opening->payment_date?->format('Y-m-d')) {
-                                        $balanceDeltas[$shipAccount->id] = ($balanceDeltas[$shipAccount->id] ?? 0) + $shipFee;
+                                        $balanceDeltas[$account->id] = ($balanceDeltas[$account->id] ?? 0) + $amount;
                                     }
-                                    $touchedAccountIds[$shipAccount->id] = $shipAccount->id;
+                                    $touchedAccountIds[$account->id] = $account->id;
                                     $createdCount++;
-                                }
-                            }
-
-                            [$drawerAccount, $anchor] = $resolveDrawerAndAnchor($txPharmacyId);
-                            if ($drawerAccount) {
-                                $drawerRes = $this->recordShippingDrawerOutflowForTransaction(
-                                    $transaction,
-                                    $drawerAccount,
-                                    $anchor['date'],
-                                    $anchor['inclusive']
-                                );
-                                if ($drawerRes['created']) {
-                                    if ($drawerRes['affects_balance']) {
-                                        $balanceDeltas[$drawerAccount->id] = ($balanceDeltas[$drawerAccount->id] ?? 0) - $drawerRes['amount'];
-                                    }
-                                    $touchedAccountIds[$drawerAccount->id] = $drawerAccount->id;
                                 }
                             }
                         }
                     }
-                });
+
+                    // 2. Talangan jasa dokter & ongkir non-tunai (masuk rekening bank & keluar Kas Apotek)
+                    $shipFee = round((float) ($transaction->doctor_shipping_fee ?? 0), 2);
+                    $shipMethod = strtoupper(trim((string) ($transaction->doctor_shipping_payment_method ?? '')));
+                    if ($transaction->has_doctor_shipping_fee && $shipFee > 0 && in_array($shipMethod, ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'], true)) {
+                        $alreadyRecordedShip = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                            ->where('payment_type', 'PENJUALAN NON TUNAI')
+                            ->where('notes', 'like', 'Penerimaan talangan ongkir%')
+                            ->exists();
+
+                        if (!$alreadyRecordedShip) {
+                            $shipBankName = $transaction->doctor_shipping_bank_name ?: $transaction->transfer_bank_name;
+                            $shipAccount = FinanceAccount::resolveBranchBankAccount($txPharmacyId, $shipBankName, true, true);
+                            if ($shipAccount) {
+                                $shipBankShort = FinanceAccount::extractShortBankName($shipBankName ?: $shipAccount->name);
+                                FinancePayment::create([
+                                    'pharmacy_id' => $txPharmacyId,
+                                    'medicine_transaction_id' => $transaction->id,
+                                    'account_id' => $shipAccount->id,
+                                    'payment_type' => 'PENJUALAN NON TUNAI',
+                                    'payment_date' => $paymentDate,
+                                    'amount' => $shipFee,
+                                    'reference_number' => $transaction->transaction_code,
+                                    'notes' => "Penerimaan talangan ongkir & jasa dokter ({$shipMethod} melalui {$shipBankShort})",
+                                    'created_by' => Auth::id(),
+                                ]);
+
+                                $createdGrossTotal += $shipFee;
+                                $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
+                                    ->where('account_id', $shipAccount->id)
+                                    ->first();
+                                if (!$opening || $paymentDate >= $opening->payment_date?->format('Y-m-d')) {
+                                    $balanceDeltas[$shipAccount->id] = ($balanceDeltas[$shipAccount->id] ?? 0) + $shipFee;
+                                }
+                                $touchedAccountIds[$shipAccount->id] = $shipAccount->id;
+                                $createdCount++;
+                            }
+                        }
+
+                        [$drawerAccount, $anchor] = $resolveDrawerAndAnchor($txPharmacyId);
+                        if ($drawerAccount) {
+                            $drawerRes = $this->recordShippingDrawerOutflowForTransaction(
+                                $transaction,
+                                $drawerAccount,
+                                $anchor['date'],
+                                $anchor['inclusive']
+                            );
+                            if ($drawerRes['created']) {
+                                if ($drawerRes['affects_balance']) {
+                                    $balanceDeltas[$drawerAccount->id] = ($balanceDeltas[$drawerAccount->id] ?? 0) - $drawerRes['amount'];
+                                }
+                                $touchedAccountIds[$drawerAccount->id] = $drawerAccount->id;
+                            }
+                        }
+                    }
+                }
+            });
 
             foreach ($touchedAccountIds as $accountId) {
                 $account = FinanceAccount::whereKey($accountId)->lockForUpdate()->first();
@@ -1947,22 +1951,22 @@ class FinanceController extends Controller
                 ->orderBy('id');
             $this->applyOperationalSaleDateRange($ongkirQuery, $validated['from_date'], $validated['to_date']);
             $ongkirQuery->chunkById(500, function ($transactions) use ($drawerAccount, $anchorDate, $anchorInclusive, &$createdCount, &$createdGrossTotal, &$balanceDeduction) {
-                    foreach ($transactions as $transaction) {
-                        $result = $this->recordShippingDrawerOutflowForTransaction(
-                            $transaction,
-                            $drawerAccount,
-                            $anchorDate,
-                            $anchorInclusive
-                        );
-                        if ($result['created']) {
-                            $createdCount++;
-                            $createdGrossTotal += $result['amount'];
-                            if ($result['affects_balance']) {
-                                $balanceDeduction += $result['amount'];
-                            }
+                foreach ($transactions as $transaction) {
+                    $result = $this->recordShippingDrawerOutflowForTransaction(
+                        $transaction,
+                        $drawerAccount,
+                        $anchorDate,
+                        $anchorInclusive
+                    );
+                    if ($result['created']) {
+                        $createdCount++;
+                        $createdGrossTotal += $result['amount'];
+                        if ($result['affects_balance']) {
+                            $balanceDeduction += $result['amount'];
                         }
                     }
-                });
+                }
+            });
 
             if ($createdCount > 0) {
                 if ($opening) {
@@ -2057,7 +2061,8 @@ class FinanceController extends Controller
             $period->where(function ($main) use ($startAt, $untilAt) {
                 $main->where('created_at', '>=', $startAt)->where('created_at', '<', $untilAt);
             })->orWhere(function ($legacy) use ($startAt, $untilAt) {
-                $legacy->whereNull('created_at')
+                $legacy
+                    ->whereNull('created_at')
                     ->where('updated_at', '>=', $startAt)
                     ->where('updated_at', '<', $untilAt);
             });
@@ -2896,7 +2901,8 @@ class FinanceController extends Controller
             $isService = strtoupper(trim((string) $transaction->transaction_type)) === 'JASA';
             $serviceFee = $isService ? max(0, (float) ($transaction->service?->price ?? 0)) : 0.0;
             $itemsNet = $isService
-                ? (float) $transaction->transactions
+                ? (float) $transaction
+                    ->transactions
                     ->where('status', 1)
                     ->sum(fn($i) => (float) ($i->final_price ?? $i->total_price ?? (((float) ($i->item_price ?? 0) * (float) ($i->quantity ?? 0)) - (float) ($i->discount ?? 0))))
                 : null;
@@ -3539,41 +3545,43 @@ class FinanceController extends Controller
         return $query
             ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF', 'RETUR'])
             ->where(function ($q) use ($targetPharmacyIds) {
-            $q
-                ->whereHas('receiving', function ($sub) use ($targetPharmacyIds) {
-                    $sub->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhereHas('transaction', function ($sub) use ($targetPharmacyIds) {
-                    $sub->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub->whereNotNull('opening_invoice_id')
-                        ->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub
-                        ->where('payment_type', 'BIAYA')
-                        ->where(function ($sub2) use ($targetPharmacyIds) {
-                            $sub2
-                                ->whereIn('pharmacy_id', $targetPharmacyIds)
-                                ->orWhereNull('pharmacy_id');
-                        });
-                })
-                ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub->where('payment_type', 'PENDAPATAN')->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
-                        ->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhere(function ($sub) use ($targetPharmacyIds) {
-                    $sub
-                        ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
-                        ->whereIn('pharmacy_id', $targetPharmacyIds);
-                })
-                ->orWhere('payment_type', 'SALDO AWAL')
-                ->orWhere('payment_type', 'PENYESUAIAN SALDO');
-        });
+                $q
+                    ->whereHas('receiving', function ($sub) use ($targetPharmacyIds) {
+                        $sub->whereIn('pharmacy_id', $targetPharmacyIds);
+                    })
+                    ->orWhereHas('transaction', function ($sub) use ($targetPharmacyIds) {
+                        $sub->whereIn('pharmacy_id', $targetPharmacyIds);
+                    })
+                    ->orWhere(function ($sub) use ($targetPharmacyIds) {
+                        $sub
+                            ->whereNotNull('opening_invoice_id')
+                            ->whereIn('pharmacy_id', $targetPharmacyIds);
+                    })
+                    ->orWhere(function ($sub) use ($targetPharmacyIds) {
+                        $sub
+                            ->where('payment_type', 'BIAYA')
+                            ->where(function ($sub2) use ($targetPharmacyIds) {
+                                $sub2
+                                    ->whereIn('pharmacy_id', $targetPharmacyIds)
+                                    ->orWhereNull('pharmacy_id');
+                            });
+                    })
+                    ->orWhere(function ($sub) use ($targetPharmacyIds) {
+                        $sub->where('payment_type', 'PENDAPATAN')->whereIn('pharmacy_id', $targetPharmacyIds);
+                    })
+                    ->orWhere(function ($sub) use ($targetPharmacyIds) {
+                        $sub
+                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES)
+                            ->whereIn('pharmacy_id', $targetPharmacyIds);
+                    })
+                    ->orWhere(function ($sub) use ($targetPharmacyIds) {
+                        $sub
+                            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
+                            ->whereIn('pharmacy_id', $targetPharmacyIds);
+                    })
+                    ->orWhere('payment_type', 'SALDO AWAL')
+                    ->orWhere('payment_type', 'PENYESUAIAN SALDO');
+            });
     }
 
     /**
@@ -3722,17 +3730,15 @@ class FinanceController extends Controller
     /**
      * Helper: Ambil data mutasi Kas & Bank dengan Paginasi Server-Side.
      */
-    protected function getPaginatedMutasiData(Request $request, $monthStart, $monthEnd, array $targetPharmacyIds)
+    protected function getPaginatedMutasiData(Request $request, $monthStart, $monthEnd, array $targetPharmacyIds, ?string $overrideAccountId = null)
     {
         $perPage = (int) $request->query('per_page', 25);
         if ($perPage < 5 || $perPage > 200) {
             $perPage = 25;
         }
 
-        $filterAccountId = $request->query('account_id');
-        if ($filterAccountId === 'all' || empty($filterAccountId)) {
-            $filterAccountId = null;
-        }
+        $rawAccountId = $overrideAccountId ?? $request->query('account_id');
+        $filterAccountId = ($rawAccountId === 'all' || empty($rawAccountId)) ? null : (int) $rawAccountId;
 
         $filterDirection = strtoupper(trim((string) $request->query('direction', 'all')));
         if (!in_array($filterDirection, ['ALL', 'IN', 'OUT'], true)) {
@@ -3740,6 +3746,12 @@ class FinanceController extends Controller
         }
 
         $search = trim((string) $request->query('search', ''));
+        $dateRange = KasBankMutationQuery::resolveDateRange(
+            $request->query('start_date'),
+            $request->query('end_date'),
+            (string) $monthStart,
+            (string) $monthEnd
+        );
 
         $query = FinancePayment::with([
             'account',
@@ -3753,102 +3765,35 @@ class FinanceController extends Controller
             'transaction.patients',
             'openingInvoice.creditor',
             'openingInvoice.debtor',
-        ])
-            ->whereHas('account', function ($q) {
-                $q->where('category', 'Kas & Bank');
-                $q->where('pharmacy_id', getActivePharmacyId());
-                $q->where('is_active', true);
-            });
-        $this->applyMutasiBranchScope($query, $targetPharmacyIds);
+        ]);
 
-        // Date range
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $rangeStart = (!empty($startDate) && !empty($endDate)) ? $startDate : $monthStart;
-        $rangeEnd = (!empty($startDate) && !empty($endDate)) ? $endDate : $monthEnd;
-
-        if ($rangeStart && $rangeEnd) {
-            $query->whereBetween('payment_date', [$rangeStart, $rangeEnd]);
-        }
-
-        // Account filter
-        if ($filterAccountId) {
-            $query->where(function ($q) use ($filterAccountId) {
-                $q
-                    ->where('account_id', $filterAccountId)
-                    ->orWhere(function ($sub) use ($filterAccountId) {
-                        $sub
-                            ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
-                    });
-            });
-        }
-
-        // Direction filter (kecualikan PENYESUAIAN SALDO agar konsisten dengan Masuk/Keluar pada kartu rekening)
-        if ($filterDirection === 'IN') {
-            $query->where(function ($q) use ($filterAccountId) {
-                $q->whereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI']);
-                if ($filterAccountId) {
-                    $q->orWhere(function ($sub) use ($filterAccountId) {
-                        $sub
-                            ->where('transfer_account_id', $filterAccountId)
-                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
-                    });
-                }
-            });
-        } elseif ($filterDirection === 'OUT') {
-            $query->where(function ($q) use ($filterAccountId) {
-                $q->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA']);
-                if ($filterAccountId) {
-                    $q->orWhere(function ($sub) use ($filterAccountId) {
-                        $sub
-                            ->where('account_id', $filterAccountId)
-                            ->whereIn('payment_type', FinanceAccountBalanceResolver::TRANSFER_TYPES);
-                    });
-                }
-            });
-        }
-
-        // Search query
-        if (!empty($search)) {
-            $query->where(function ($q) use ($search) {
-                $q
-                    ->where('reference_number', 'like', "%{$search}%")
-                    ->orWhere('notes', 'like', "%{$search}%")
-                    ->orWhere('recipient', 'like', "%{$search}%")
-                    ->orWhereHas('transaction', function ($sub) use ($search) {
-                        $sub
-                            ->where('transaction_code', 'like', "%{$search}%")
-                            ->orWhereHas('debtors', fn($d) => $d->where('name', 'like', "%{$search}%"))
-                            ->orWhereHas('patients', fn($p) => $p->where('name', 'like', "%{$search}%"));
-                    })
-                    ->orWhereHas('receivingDetail', function ($sub) use ($search) {
-                        $sub
-                            ->where('invoice_number', 'like', "%{$search}%")
-                            ->orWhereHas('creditor', fn($c) => $c->where('name', 'like', "%{$search}%"));
-                    })
-                    ->orWhereHas('openingInvoice', function ($sub) use ($search) {
-                        $sub->where('invoice_number', 'like', "%{$search}%");
-                    })
-                    ->orWhereHas('account', function ($sub) use ($search) {
-                        $sub
-                            ->where('name', 'like', "%{$search}%")
-                            ->orWhere('code', 'like', "%{$search}%");
-                    })
-                    ->orWhereHas('transferAccount', function ($sub) use ($search) {
-                        $sub
-                            ->where('name', 'like', "%{$search}%")
-                            ->orWhere('code', 'like', "%{$search}%");
-                    });
-            });
-        }
+        KasBankMutationQuery::apply(
+            $query,
+            (int) getActivePharmacyId(),
+            $targetPharmacyIds,
+            $filterAccountId,
+            $filterDirection,
+            $dateRange['start'],
+            $dateRange['end'],
+            $search
+        );
 
         $query->orderByDesc('payment_date')->orderByDesc('id');
 
         $paginator = $query->paginate($perPage)->withQueryString();
 
-        $paginator->getCollection()->transform(function ($payment) use ($filterAccountId) {
-            return $this->formatMutasiRow($payment, $filterAccountId);
+        $paginator->getCollection()->transform(function ($payment) use ($filterAccountId, $filterDirection) {
+            $forcedAccountId = $filterAccountId;
+            if (
+                !$forcedAccountId
+                && $filterDirection === 'IN'
+                && in_array($payment->payment_type, FinanceAccountBalanceResolver::TRANSFER_TYPES, true)
+                && $payment->transfer_account_id
+            ) {
+                $forcedAccountId = (int) $payment->transfer_account_id;
+            }
+
+            return $this->formatMutasiRow($payment, $forcedAccountId);
         });
 
         return $paginator;
@@ -4752,7 +4697,8 @@ class FinanceController extends Controller
     private function resolveCutoffReferenceAccountId(?int $pharmacyId = null): int
     {
         $targetPharmacyId = ($pharmacyId && $pharmacyId > 0) ? $pharmacyId : (int) getActivePharmacyId();
-        $account = $this->branchKasBankAccountsQuery()
+        $account = $this
+            ->branchKasBankAccountsQuery()
             ->orderByRaw("CASE WHEN account_type = 'kas_apotek' OR code = '1-10001' THEN 0 ELSE 1 END")
             ->orderBy('id')
             ->first();
@@ -6743,26 +6689,34 @@ class FinanceController extends Controller
         $branchName = $activePharmacy ? preg_replace('/[^A-Za-z0-9_]/', '_', $activePharmacy->name) : 'Apotek';
         $filename = "Buku_Mutasi_Kas_Bank_{$branchName}_" . date('Ymd_His') . '.xlsx';
 
-        // Date range resolution: prioritaskan custom date range jika ada, atau fallback ke bulan/tahun
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        if (empty($startDate) || empty($endDate)) {
-            $year = (int) $request->query('year', \Carbon\Carbon::now()->year);
-            $month = (int) $request->query('month', \Carbon\Carbon::now()->month);
-            if ($month < 1 || $month > 12)
-                $month = \Carbon\Carbon::now()->month;
-            if ($year < 2020 || $year > 2100)
-                $year = \Carbon\Carbon::now()->year;
+        // Date range resolution: prioritaskan custom date range yang valid jika ada, atau fallback ke bulan/tahun
+        $year = (int) $request->query('year', \Carbon\Carbon::now()->year);
+        $month = (int) $request->query('month', \Carbon\Carbon::now()->month);
+        if ($month < 1 || $month > 12)
+            $month = \Carbon\Carbon::now()->month;
+        if ($year < 2020 || $year > 2100)
+            $year = \Carbon\Carbon::now()->year;
 
-            $periodDate = \Carbon\Carbon::createFromDate($year, $month, 1)->startOfMonth();
-            $startDate = $periodDate->copy()->startOfMonth()->toDateString();
-            $endDate = $periodDate->copy()->endOfMonth()->toDateString();
-        }
+        $periodDate = \Carbon\Carbon::createFromDate($year, $month, 1)->startOfMonth();
+        $dateRange = KasBankMutationQuery::resolveDateRange(
+            $request->query('start_date'),
+            $request->query('end_date'),
+            $periodDate->copy()->startOfMonth()->toDateString(),
+            $periodDate->copy()->endOfMonth()->toDateString()
+        );
+        $startDate = $dateRange['start'];
+        $endDate = $dateRange['end'];
+
+        $branchAccountIds = $this->branchKasBankAccountsQuery()->pluck('id')->all();
+        $requestedAccountId = trim((string) $request->query('account_id', 'all'));
+        $effectiveAccountId = ($requestedAccountId !== '' && $requestedAccountId !== 'all' && in_array((int) $requestedAccountId, $branchAccountIds, true))
+            ? (string) ((int) $requestedAccountId)
+            : 'all';
 
         $filters = [
-            'search' => $request->query('search', ''),
-            'account_id' => $request->query('account_id', 'all'),
-            'direction' => $request->query('direction', 'all'),
+            'search' => (string) $request->query('search', ''),
+            'account_id' => $effectiveAccountId,
+            'direction' => (string) $request->query('direction', 'all'),
             'start_date' => $startDate,
             'end_date' => $endDate,
             'pharmacy_id' => $request->query('pharmacy_id', ''),

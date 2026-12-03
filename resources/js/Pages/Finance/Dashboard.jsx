@@ -247,7 +247,6 @@ export default function Dashboard({
                 {/* Baris 1: KPI Kinerja Bulanan (adaptif 1 / 2 / 3 / 6 kolom berbasis lebar kontainer) */}
                 <section aria-label="Ringkasan kinerja periode berjalan" className="fin-kpi-grid">
                     <DashboardCard
-                        href="/finance/cashflow?tab=sheet"
                         title="Penjualan"
                         icon={ShoppingBag}
                         iconTone="bg-emerald-50 text-emerald-700 border border-emerald-200/70"
@@ -265,7 +264,6 @@ export default function Dashboard({
                     />
 
                     <DashboardCard
-                        href="/finance/cashflow?tab=kinerja"
                         title="Pembelian"
                         icon={PackageCheck}
                         iconTone="bg-blue-50 text-blue-700 border border-blue-200/70"
@@ -322,7 +320,7 @@ export default function Dashboard({
                     />
 
                     <DashboardCard
-                        href="/finance/cashflow?tab=neraca"
+                        href="/finance/cashflow"
                         title="Laba"
                         icon={isProfitable ? TrendingUp : TrendingDown}
                         iconTone={
@@ -357,11 +355,10 @@ export default function Dashboard({
                                 valueClassName: isProfitable ? 'text-emerald-700' : 'text-rose-600',
                             },
                         ]}
-                        formula="Selisih Laba Tanpa Stok (Neraca)"
+                        formula="Selisih Laba Tanpa Stok (Rekap Cashflow)"
                     />
 
                     <DashboardCard
-                        href="/finance/cashflow?tab=kinerja"
                         title="Presentase HPP"
                         icon={Percent}
                         iconTone="bg-indigo-50 text-indigo-700 border border-indigo-200/70"
