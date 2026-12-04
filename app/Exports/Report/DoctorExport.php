@@ -6,6 +6,7 @@ use App\Models\Doctors;
 use App\Models\MedicineTransactions;
 use App\Models\Pharmacies;
 use App\Support\LiphTransactionScope;
+use App\Support\SalesReturnResolver;
 use Illuminate\Support\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -66,7 +67,8 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         ])
             ->where('pharmacy_id', $this->pharmacyId)
             ->where(function ($q) {
-                $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'])
+                $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'RETUR JUAL', 'RETUR KREDIT'])
+                    ->orWhere('transaction_code', 'RT')
                     ->orWhere(function ($jasa) {
                         $jasa->where('transaction_type', 'JASA')
                             ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
@@ -83,25 +85,71 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         );
 
         if (!empty($this->doctorId)) {
-            $query->where('doctor_id', $this->doctorId);
+            $query->where(function ($docFilter) {
+                $docFilter->where('doctor_id', $this->doctorId)
+                    ->orWhereIn('transaction_type', ['RETUR JUAL', 'RETUR KREDIT'])
+                    ->orWhere('transaction_code', 'RT');
+            });
         }
 
         $transactions = $query->get();
+        $returns      = $this->resolvePrescriptionReturns($transactions);
 
         $body = $this->selectedType === 'detail'
-            ? $this->buildDetail($transactions)
-            : $this->buildRecap($transactions);
+            ? $this->buildDetail($transactions, $returns)
+            : $this->buildRecap($transactions, $returns);
 
         return array_merge($header, $body);
     }
 
+    /**
+     * Resolve sales returns belonging to prescription transactions (including cross-day
+     * returns), filtering by doctorId when a specific doctor is selected.
+     */
+    private function resolvePrescriptionReturns($transactions): array
+    {
+        $resolved = SalesReturnResolver::resolveReturns(
+            $transactions,
+            $this->pharmacyId,
+            ['transactions' => fn ($q) => $q->where('status', 1)]
+        );
+
+        return array_values(array_filter($resolved, function (array $ret) {
+            $origin = $ret['origin'];
+            if (!$origin) {
+                return !empty($ret['header']->doctor_id)
+                    && (empty($this->doctorId) || (string) $ret['header']->doctor_id === (string) $this->doctorId);
+            }
+
+            $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($origin);
+            if (!in_array($effectiveType, ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'], true)) {
+                return false;
+            }
+
+            if (LiphTransactionScope::isServiceTransactionWithoutItems($origin)) {
+                return false;
+            }
+
+            if (!empty($this->doctorId)) {
+                $docId = $origin->doctor_id ?? $ret['header']->doctor_id;
+                return (string) $docId === (string) $this->doctorId;
+            }
+
+            return true;
+        }));
+    }
+
     // REKAP — 5 Kolom: No, Nama Dokter, Nilai Resep, Lembar, Jumlah R/
-    private function buildRecap($transactions): array
+    private function buildRecap($transactions, array $returns = []): array
     {
         $grouped     = [];
         $potonganTrx = 0;
 
         foreach ($transactions as $trx) {
+            if (SalesReturnResolver::isReturnTransaction($trx)) {
+                continue;
+            }
+
             $docName = trim($trx->doctors?->name ?? 'TANPA DOKTER');
             if ($docName === '') $docName = 'TANPA DOKTER';
             $groupKey = strtoupper($docName);
@@ -163,7 +211,19 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
         $rows[] = ['', 'TOTAL', (int) $grandNilai, $grandLembar, $grandJumlahR];
 
-        if (empty($this->doctorId) && $potonganTrx > 0) {
+        $totalRetur = (int) array_sum(array_column($returns, 'total'));
+
+        if ($totalRetur > 0) {
+            $rows[] = [
+                '',
+                'TOTAL RETUR PENJUALAN',
+                -$totalRetur,
+                '',
+                '',
+            ];
+        }
+
+        if ($potonganTrx > 0) {
             $rows[] = [
                 '',
                 'POTONGAN TRANSAKSI (DISKON NOTA)',
@@ -171,11 +231,13 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 '',
                 '',
             ];
+        }
 
+        if ($totalRetur > 0 || $potonganTrx > 0) {
             $rows[] = [
                 '',
                 'TOTAL NETTO AKHIR',
-                (int) ($grandNilai - $potonganTrx),
+                (int) ($grandNilai - $totalRetur - $potonganTrx),
                 $grandLembar,
                 $grandJumlahR,
             ];
@@ -185,12 +247,16 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
     }
 
     // DETAIL — 5 Kolom: No, Nama Dokter, Nama Obat, Qty, Jumlah
-    private function buildDetail($transactions): array
+    private function buildDetail($transactions, array $returns = []): array
     {
         $grouped     = [];
         $potonganTrx = 0;
 
         foreach ($transactions as $trx) {
+            if (SalesReturnResolver::isReturnTransaction($trx)) {
+                continue;
+            }
+
             $docName = trim($trx->doctors?->name ?? 'TANPA DOKTER');
             if ($docName === '') $docName = 'TANPA DOKTER';
             $groupDoc = strtoupper($docName);
@@ -257,7 +323,20 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
         $rows[] = ['', 'TOTAL', '', $grandQty, (int) $grandTotal];
 
-        if (empty($this->doctorId) && $potonganTrx > 0) {
+        $totalReturQty = (float) array_sum(array_column($returns, 'qty'));
+        $totalRetur    = (int) array_sum(array_column($returns, 'total'));
+
+        if ($totalRetur > 0) {
+            $rows[] = [
+                '',
+                'TOTAL RETUR PENJUALAN',
+                '',
+                $totalReturQty ? -$totalReturQty : 0,
+                -$totalRetur,
+            ];
+        }
+
+        if ($potonganTrx > 0) {
             $rows[] = [
                 '',
                 'POTONGAN TRANSAKSI (DISKON NOTA)',
@@ -265,13 +344,15 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 '',
                 -(int) $potonganTrx,
             ];
+        }
 
+        if ($totalRetur > 0 || $potonganTrx > 0) {
             $rows[] = [
                 '',
                 'TOTAL NETTO AKHIR',
                 '',
-                $grandQty,
-                (int) ($grandTotal - $potonganTrx),
+                $grandQty - $totalReturQty,
+                (int) ($grandTotal - $totalRetur - $potonganTrx),
             ];
         }
 
@@ -303,7 +384,7 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             $cellB = trim((string) $sheet->getCell("B{$r}")->getValue());
             if ($cellB === 'TOTAL' || str_starts_with($cellB, 'TOTAL') || str_starts_with($cellB, 'POTONGAN')) {
                 $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->setBold(true);
-                if (str_starts_with($cellB, 'POTONGAN')) {
+                if (str_starts_with($cellB, 'POTONGAN') || str_contains($cellB, 'RETUR')) {
                     $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
                 }
             } else {

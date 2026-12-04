@@ -3,10 +3,9 @@
 namespace App\Exports\Report;
 
 use App\Models\MedicineTransactions;
-use App\Models\Medicines;
 use App\Models\Pharmacies;
-use App\Models\Retur;
 use App\Support\LiphTransactionScope;
+use App\Support\SalesReturnResolver;
 use Illuminate\Support\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -80,62 +79,7 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
 
     private function resolveReturns($transactions): array
     {
-        $headers = $transactions->filter(function ($trx) {
-            return in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
-                || strtoupper(trim((string) $trx->transaction_code)) === 'RT';
-        })->values();
-
-        if ($headers->isEmpty()) {
-            return [];
-        }
-
-        $times = $headers->map(fn ($h) => Carbon::parse($h->created_at ?? $h->updated_at));
-        $candidates = Retur::whereBetween('created_at', [
-            $times->min()->copy()->subSeconds(10),
-            $times->max()->copy()->addSeconds(10),
-        ])->get();
-
-        $medicines = Medicines::with('category')
-            ->whereIn('id', $candidates->pluck('medicine_id')->filter()->unique())
-            ->get()->keyBy('id');
-        $originCodes = MedicineTransactions::whereIn('id', $candidates->pluck('transaction_id')->filter()->unique())
-            ->where('pharmacy_id', $this->pharmacyId)
-            ->pluck('transaction_code', 'id');
-
-        $used    = [];
-        $returns = [];
-
-        foreach ($headers as $rt) {
-            $rtTime   = Carbon::parse($rt->created_at ?? $rt->updated_at);
-            $rtAmount = (int) round((float) ($rt->subtotal ?? 0));
-
-            $match = $candidates->first(function ($r) use ($rtTime, $rtAmount, $used, $originCodes) {
-                return !isset($used[$r->id])
-                    && isset($originCodes[$r->transaction_id])
-                    && abs((float) $r->total_retur - (float) $rtAmount) < 1.0
-                    && abs(Carbon::parse($r->created_at)->diffInSeconds($rtTime, false)) <= 10;
-            });
-
-            if ($match) {
-                $used[$match->id] = true;
-                $medicine = $medicines[$match->medicine_id] ?? null;
-                $returns[] = [
-                    'category' => $medicine?->category?->name ?? 'LAINNYA',
-                    'name'     => $medicine?->name ?? 'Obat Retur (Tanpa Master)',
-                    'qty'      => (float) $match->qty_retur,
-                    'total'    => (int) round((float) ($rt->subtotal ?? ($match->total_retur ?? 0))),
-                ];
-            } else {
-                $returns[] = [
-                    'category' => '[RETUR TANPA RINCIAN OBAT]',
-                    'name'     => '[RETUR TANPA RINCIAN OBAT]',
-                    'qty'      => 0,
-                    'total'    => (int) round((float) ($rt->subtotal ?? 0)),
-                ];
-            }
-        }
-
-        return $returns;
+        return SalesReturnResolver::resolveReturns($transactions, $this->pharmacyId);
     }
 
     private function buildRecap($transactions, array $returns = []): array
@@ -299,7 +243,8 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                 $medicine = $item->medicine;
                 $category = $medicine?->category?->name ?? 'LAINNYA';
                 $medName  = $medicine?->name ?? ($item->medicine_name ?? '-');
-                $key      = $category . '###' . ($medicine?->id ?? ('item_' . $item->id));
+                $medId    = $medicine?->id ?? $item->medicine_id ?? null;
+                $key      = $category . '###' . ($medId ? ('med_' . $medId) : ('item_' . $item->id));
 
                 if (!isset($grouped[$key])) {
                     $grouped[$key] = [
@@ -324,7 +269,7 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
 
         foreach ($returns as $ret) {
             $cat = $ret['category'];
-            $key = $cat . '###' . $ret['name'];
+            $key = $cat . '###' . $ret['detail_key'];
             if (!isset($grouped[$key])) {
                 $grouped[$key] = [
                     'category'    => $cat,

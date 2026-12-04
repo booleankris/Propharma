@@ -5,8 +5,8 @@ namespace App\Exports\Report;
 use App\Models\MedicineTransactions;
 use App\Models\Pharmacies;
 use App\Models\Shifts;
-use App\Models\Retur;
 use App\Support\LiphTransactionScope;
+use App\Support\SalesReturnResolver;
 use Illuminate\Support\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
@@ -66,6 +66,184 @@ class RecipeExport implements WithMultipleSheets, FromArray
     {
         return 'Laporan Resep';
     }
+
+    /**
+     * Build the base query including prescription sales and return headers.
+     */
+    public static function buildBaseQuery(
+        int|string $pharmacyId,
+        Carbon $startDate,
+        Carbon $endDate,
+        ?string $shiftType = 'semua',
+        $shift = null,
+        array $with = []
+    ) {
+        $query = MedicineTransactions::with($with)
+            ->where('pharmacy_id', $pharmacyId)
+            ->where(function ($q) {
+                $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'RETUR JUAL', 'RETUR KREDIT'])
+                    ->orWhere('transaction_code', 'RT')
+                    ->orWhere(function ($jasa) {
+                        $jasa->where('transaction_type', 'JASA')
+                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
+                    });
+            });
+
+        LiphTransactionScope::applySalesStatus($query);
+        LiphTransactionScope::applyPeriod($query, $startDate, $endDate, $shiftType, $shift);
+
+        return $query;
+    }
+
+    /**
+     * Keep only resolved returns belonging to prescription sales / recipe items.
+     *
+     * @param  array<int, array<string, mixed>>  $resolved
+     * @return array<int, array<string, mixed>>
+     */
+    public static function filterRecipeReturns(array $resolved): array
+    {
+        return array_values(array_filter($resolved, function (array $ret) {
+            $origin = $ret['origin'];
+            if (!$origin) {
+                $rtType = strtoupper(trim((string) ($ret['header']->transaction_type ?? '')));
+                return $rtType === 'RETUR KREDIT' || !empty($ret['header']->doctor_id);
+            }
+
+            $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($origin);
+            if (!in_array($effectiveType, ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'], true)) {
+                return false;
+            }
+
+            if (LiphTransactionScope::isServiceTransactionWithoutItems($origin)) {
+                return false;
+            }
+
+            if (in_array($effectiveType, ['KREDIT', 'RESEP KREDIT'], true)) {
+                return true;
+            }
+
+            $originItems = collect($origin->transactions ?? []);
+            $rawMedId = $ret['raw_medicine_id'] ?? null;
+            if ($rawMedId !== null) {
+                $matchingItems = $originItems->where('medicine_id', $rawMedId);
+                if ($matchingItems->isNotEmpty()) {
+                    return $matchingItems->contains(fn ($item) => !in_array(
+                        strtoupper(trim((string) ($item->cart_type ?? ''))),
+                        ['HV', 'UP', 'UPDS', 'OBAT BEBAS'],
+                        true
+                    ));
+                }
+            }
+
+            return self::extractRecipeItems($origin)->isNotEmpty();
+        }));
+    }
+
+    /**
+     * Extract prescription cart items for a transaction (`UK` all items; `UM` excludes `HV`/`UP`).
+     */
+    public static function extractRecipeItems(object $trx): \Illuminate\Support\Collection
+    {
+        $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
+        $isKredit = in_array($effectiveType, ['KREDIT', 'RESEP KREDIT'], true);
+        $items = collect($trx->transactions ?? []);
+
+        if ($isKredit) {
+            return $items;
+        }
+
+        return $items->filter(function ($item) {
+            $ct = strtoupper(trim((string) ($item->cart_type ?? '')));
+            return !in_array($ct, ['HV', 'UP', 'UPDS', 'OBAT BEBAS'], true);
+        });
+    }
+
+    /**
+     * Deduct returns from a transaction's recipe items and return active items + remaining netto.
+     *
+     * @return array{active_items: \Illuminate\Support\Collection, netto: int}
+     */
+    public static function evaluateRecipeItemsAfterReturns(
+        \Illuminate\Support\Collection $resepItems,
+        \Illuminate\Support\Collection $trxReturs
+    ): array {
+        $retursByMedicineQty = [];
+        $retursByMedicineAmount = [];
+
+        foreach ($trxReturs as $r) {
+            if (isset($r->status) && (int) $r->status !== 1) {
+                continue;
+            }
+            $medId = $r->medicine_id ?? null;
+            if ($medId) {
+                $retursByMedicineQty[$medId] = ($retursByMedicineQty[$medId] ?? 0) + (float) ($r->qty_retur ?: 0);
+                $retursByMedicineAmount[$medId] = ($retursByMedicineAmount[$medId] ?? 0) + (int) round((float) ($r->total_retur ?? 0));
+            }
+        }
+
+        $totalReturTrx = (int) round((float) $trxReturs
+            ->filter(fn ($r) => !isset($r->status) || (int) $r->status === 1)
+            ->sum('total_retur'));
+
+        $activeItems = collect();
+        $activeResepNetto = 0;
+
+        foreach ($resepItems as $item) {
+            $medId = $item->medicine_id ?? null;
+            $origQty = (float) ($item->quantity ?? $item->qty ?? 0);
+            $qty = $origQty;
+            $price = (int) round((float) ($item->item_price ?? 0));
+            $disc = (int) round((float) ($item->discount ?? 0));
+            $itemPrice = (int) round((float) ($item->final_price ?? $item->total_price ?? ($price * $qty - $disc)));
+
+            if ($qty <= 0 && $itemPrice <= 0) {
+                continue;
+            }
+
+            if ($medId && isset($retursByMedicineAmount[$medId]) && $retursByMedicineAmount[$medId] > 0) {
+                if ($retursByMedicineAmount[$medId] >= $itemPrice) {
+                    $retursByMedicineAmount[$medId] -= $itemPrice;
+                    continue;
+                }
+                $itemPrice -= $retursByMedicineAmount[$medId];
+                $retursByMedicineAmount[$medId] = 0;
+            } elseif ($medId && isset($retursByMedicineQty[$medId]) && $retursByMedicineQty[$medId] > 0) {
+                if ($retursByMedicineQty[$medId] >= $qty) {
+                    $retursByMedicineQty[$medId] -= $qty;
+                    continue;
+                }
+                $qty -= $retursByMedicineQty[$medId];
+                $retursByMedicineQty[$medId] = 0;
+                $itemPrice = max(0, (int) round(($itemPrice / max(1, $origQty)) * $qty));
+            }
+
+            if ($itemPrice > 0) {
+                $activeItems->push($item);
+                $activeResepNetto += $itemPrice;
+            }
+        }
+
+        if ($activeItems->isNotEmpty() && $totalReturTrx > 0 && empty($retursByMedicineQty) && empty($retursByMedicineAmount)) {
+            $activeResepNetto = max(0, $activeResepNetto - $totalReturTrx);
+            if ($activeResepNetto <= 0) {
+                $activeItems = collect();
+            }
+        }
+
+        return [
+            'active_items' => $activeItems,
+            'netto'        => (int) $activeResepNetto,
+        ];
+    }
+
+    /**
+     * Map timestamp to operational month (1..12) respecting the 07:30 pharmacy day cutoff.
+     */
+    public static function resolveOperationalMonth($timestamp): int
+    {
+        return (int) Carbon::parse($timestamp)->copy()->subHours(7)->subMinutes(30)->format('n');
+    }
 }
 
 /**
@@ -115,130 +293,95 @@ class RecipeDetailSheet implements FromArray, WithStyles, WithColumnWidths, With
 
     public function buildBody(): array
     {
-        $query = MedicineTransactions::with([
-            'transactions' => fn ($q) => $q->where('status', 1),
-            'returs' => fn ($q) => $q->where('status', 1),
-            'doctors',
-            'patients',
-            'shift_logs.shift',
-        ])
-            ->where('pharmacy_id', $this->pharmacyId)
-            ->where(function ($q) {
-                $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'])
-                    ->orWhere(function ($jasa) {
-                        $jasa->where('transaction_type', 'JASA')
-                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
-                    });
-            });
-
-        LiphTransactionScope::applySalesStatus($query);
-        LiphTransactionScope::applyPeriod(
-            $query,
+        $query = RecipeExport::buildBaseQuery(
+            $this->pharmacyId,
             $this->startDate,
             $this->endDate,
             $this->shiftType,
-            $this->shift
+            $this->shift,
+            [
+                'transactions' => fn ($q) => $q->where('status', 1),
+                'doctors',
+                'patients',
+                'shift_logs.shift',
+            ]
         );
 
         $transactions = $query->get();
+        $resolved     = SalesReturnResolver::resolveReturns(
+            $transactions,
+            $this->pharmacyId,
+            [
+                'transactions' => fn ($q) => $q->where('status', 1),
+                'doctors',
+                'patients',
+                'shift_logs.shift',
+            ]
+        );
+        $returns = RecipeExport::filterRecipeReturns($resolved);
 
-        return $this->buildRows($transactions);
+        return $this->buildRows($transactions, $returns);
     }
 
-    public function buildRows($transactions): array
+    public function buildRows($transactions, ?array $returns = null): array
     {
         $rows   = [];
         $rows[] = ['No.', 'Tanggal', 'No. Resep', 'Layanan', 'Dokter', 'Pasien', 'Netto', 'Shift'];
+
+        $returnsByOrigin = [];
+        $consumedHeaderIds = [];
+        if ($returns !== null) {
+            foreach ($returns as $ret) {
+                if (!empty($ret['origin']?->id)) {
+                    $returnsByOrigin[$ret['origin']->id][] = $ret;
+                }
+            }
+        }
 
         $no          = 1;
         $grandTotal  = 0;
         $potonganTrx = 0;
 
         foreach ($transactions as $trx) {
-            $isKredit = in_array($trx->transaction_type, ['KREDIT', 'RESEP KREDIT'], true);
-
-            if ($isKredit) {
-                // Selaras dengan LIPH: semua item di transaksi kredit dihitung masuk Resep Kredit
-                $resepItems = $trx->transactions;
-                $layanan = 'UK';
-            } else {
-                // Resep Tunai: selaras dengan LIPH, ambil item yang bertipe resep tunai (bukan HV dan bukan UP)
-                $resepItems = $trx->transactions->filter(function ($item) {
-                    $ct = strtoupper(trim((string) ($item->cart_type ?? '')));
-                    return !in_array($ct, ['HV', 'UP', 'UPDS', 'OBAT BEBAS'], true);
-                });
-                $layanan = 'UM';
-            }
-
-            // Harga jasa tidak masuk LIPH / Daftar Resep; hanya item obatnya saja (jika ada).
-            if ($resepItems->isEmpty()) continue;
-
-            // Hitung netto item setelah memperhitungkan retur (selaras dengan Sheet 2 Rekap Lembar Resep)
-            $trxReturs = $trx->returs ?? collect();
-            $retursByMedicineQty = [];
-            $retursByMedicineAmount = [];
-            foreach ($trxReturs as $r) {
-                $medId = $r->medicine_id;
-                if ($medId) {
-                    $retursByMedicineQty[$medId] = ($retursByMedicineQty[$medId] ?? 0) + (float) ($r->qty_retur ?: 0);
-                    $retursByMedicineAmount[$medId] = ($retursByMedicineAmount[$medId] ?? 0) + (int) round((float) ($r->total_retur ?? 0));
-                }
-            }
-
-            $totalReturTrx = (int) round((float) $trxReturs->sum('total_retur'));
-
-            $activeResepNetto = 0;
-            $hasActiveResepItem = false;
-
-            foreach ($resepItems as $item) {
-                $medId     = $item->medicine_id;
-                $origQty   = (float) ($item->quantity ?? 0);
-                $qty       = $origQty;
-                $price     = (int) round((float) ($item->item_price ?? 0));
-                $disc      = (int) round((float) ($item->discount ?? 0));
-                $itemPrice = (int) round((float) ($item->final_price ?? $item->total_price ?? ($price * $qty - $disc)));
-
-                if ($qty <= 0 && $itemPrice <= 0) {
-                    continue;
-                }
-
-                // Potong retur per medicine:
-                // Prioritaskan pengurangan nominal rupiah (total_retur) yang presisi
-                if ($medId && isset($retursByMedicineAmount[$medId]) && $retursByMedicineAmount[$medId] > 0) {
-                    if ($retursByMedicineAmount[$medId] >= $itemPrice) {
-                        $retursByMedicineAmount[$medId] -= $itemPrice;
-                        continue; // Seluruh nilai item ini telah diretur
-                    }
-                    $itemPrice -= $retursByMedicineAmount[$medId];
-                    $retursByMedicineAmount[$medId] = 0;
-                } elseif ($medId && isset($retursByMedicineQty[$medId]) && $retursByMedicineQty[$medId] > 0) {
-                    // Fallback jika hanya tercatat kuantitas retur
-                    if ($retursByMedicineQty[$medId] >= $qty) {
-                        $retursByMedicineQty[$medId] -= $qty;
-                        continue; // Seluruh kuantitas item ini telah diretur
-                    }
-                    $qty -= $retursByMedicineQty[$medId];
-                    $retursByMedicineQty[$medId] = 0;
-                    $itemPrice = max(0, (int) round(($itemPrice / max(1, $origQty)) * $qty));
-                }
-
-                if ($itemPrice > 0) {
-                    $activeResepNetto += $itemPrice;
-                    $hasActiveResepItem = true;
-                }
-            }
-
-            // Jika seluruh lembar resep telah diretur (tidak ada item aktif tersisa atau netto 0)
-            if (!$hasActiveResepItem || $activeResepNetto <= 0) {
+            if (SalesReturnResolver::isReturnTransaction($trx)) {
                 continue;
             }
 
-            // Jika ada retur transaksi yang belum teralokasi per medicine, potong dari netto
-            if ($totalReturTrx > 0 && empty($retursByMedicineQty) && empty($retursByMedicineAmount)) {
-                $activeResepNetto = max(0, $activeResepNetto - $totalReturTrx);
-                if ($activeResepNetto <= 0) {
-                    continue;
+            $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
+            $isKredit      = in_array($effectiveType, ['KREDIT', 'RESEP KREDIT'], true);
+            $layanan       = $isKredit ? 'UK' : 'UM';
+            $resepItems    = RecipeExport::extractRecipeItems($trx);
+
+            // Harga jasa tidak masuk LIPH / Daftar Resep; hanya item obatnya saja (jika ada).
+            if ($resepItems->isEmpty()) {
+                continue;
+            }
+
+            if ($returns !== null) {
+                $originReturns = $returnsByOrigin[$trx->id] ?? [];
+                foreach ($originReturns as $ret) {
+                    $consumedHeaderIds[$ret['header']->id] = true;
                 }
+                $trxReturs = collect(array_map(
+                    fn (array $ret) => $ret['retur'] ?? (object) [
+                        'medicine_id' => null,
+                        'qty_retur'   => 0,
+                        'total_retur' => $ret['total'],
+                        'status'      => 1,
+                    ],
+                    $originReturns
+                ));
+            } else {
+                $trxReturs = collect($trx->returs ?? []);
+            }
+
+            $evaluated        = RecipeExport::evaluateRecipeItemsAfterReturns($resepItems, $trxReturs);
+            $activeItems      = $evaluated['active_items'];
+            $activeResepNetto = $evaluated['netto'];
+
+            // Jika seluruh lembar resep telah diretur (tidak ada item aktif tersisa atau netto 0)
+            if ($activeItems->isEmpty() || $activeResepNetto <= 0) {
+                continue;
             }
 
             $netto = $activeResepNetto;
@@ -261,6 +404,40 @@ class RecipeDetailSheet implements FromArray, WithStyles, WithColumnWidths, With
             $trxDisc = is_numeric($trx->discount) ? (int) round((float) $trx->discount) : 0;
             if ($trxDisc > 0) {
                 $potonganTrx += $trxDisc;
+            }
+        }
+
+        // Cross-day / cross-shift returns whose origin sale happened outside this period
+        if ($returns !== null) {
+            foreach ($returns as $ret) {
+                $headerId = $ret['header']->id ?? null;
+                if ($headerId !== null && isset($consumedHeaderIds[$headerId])) {
+                    continue;
+                }
+
+                $origin = $ret['origin'];
+                $effectiveOriginType = $origin ? LiphTransactionScope::resolveEffectiveTransactionType($origin) : '';
+                $isKreditRet = in_array($effectiveOriginType, ['KREDIT', 'RESEP KREDIT'], true)
+                    || strtoupper(trim((string) ($ret['header']->transaction_type ?? ''))) === 'RETUR KREDIT';
+
+                $netto     = -(int) $ret['total'];
+                $shiftName = $ret['header']->shift_logs?->shift?->name
+                    ?? ($origin?->shift_logs?->shift?->name ?? '-');
+                $dokter    = $origin?->doctors?->name ?? ($ret['header']->doctors?->name ?? '-');
+                $pasien    = $origin?->patients?->name ?? ($ret['header']->patients?->name ?? '-');
+
+                $rows[] = [
+                    $no++,
+                    $ret['date']->format('d/m/Y'),
+                    $ret['nomor'],
+                    $isKreditRet ? 'RT-UK' : 'RT-UM',
+                    $dokter,
+                    $pasien,
+                    $netto,
+                    $shiftName,
+                ];
+
+                $grandTotal += $netto;
             }
         }
 
@@ -303,6 +480,14 @@ class RecipeDetailSheet implements FromArray, WithStyles, WithColumnWidths, With
         // Column header row bold
         $sheet->getStyle("A{$dataStartRow}:{$lastCol}{$dataStartRow}")
             ->getFont()->setBold(true);
+
+        // Highlight cross-period return rows in the table
+        for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+            $cellD = trim((string) $sheet->getCell("D{$r}")->getValue());
+            if (str_starts_with($cellD, 'RT')) {
+                $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+            }
+        }
 
         // Bold summary rows at bottom
         for ($r = $lastRow; $r >= $dataStartRow; $r--) {
@@ -489,23 +674,36 @@ class RecipeMonthlySummarySheet implements FromArray, WithStyles, WithColumnWidt
         $yearStart = Carbon::create($this->year, 1, 1, 0, 0, 0)->startOfDay();
         $yearEnd   = Carbon::create($this->year, 12, 31, 23, 59, 59)->endOfDay();
 
-        $query = MedicineTransactions::with([
-            'transactions' => fn ($q) => $q->where('status', 1),
-            'transactions.medicine.category',
-            'returs' => fn ($q) => $q->where('status', 1),
-        ])
-            ->where('pharmacy_id', $this->pharmacyId)
-            ->where(function ($q) {
-                $q->whereIn('transaction_type', ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'])
-                    ->orWhere(function ($jasa) {
-                        $jasa->where('transaction_type', 'JASA')
-                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
-                    });
-            });
-
-        LiphTransactionScope::applySalesStatus($query);
-        LiphTransactionScope::applyPeriod($query, $yearStart, $yearEnd);
+        $query = RecipeExport::buildBaseQuery(
+            $this->pharmacyId,
+            $yearStart,
+            $yearEnd,
+            'semua',
+            null,
+            [
+                'transactions' => fn ($q) => $q->where('status', 1),
+                'transactions.medicine.category',
+            ]
+        );
         $transactions = $query->get();
+
+        $resolved = SalesReturnResolver::resolveReturns(
+            $transactions,
+            $this->pharmacyId,
+            [
+                'transactions' => fn ($q) => $q->where('status', 1),
+                'transactions.medicine.category',
+            ]
+        );
+        $returns = RecipeExport::filterRecipeReturns($resolved);
+
+        $returnsByOrigin = [];
+        $consumedHeaderIds = [];
+        foreach ($returns as $ret) {
+            if (!empty($ret['origin']?->id)) {
+                $returnsByOrigin[$ret['origin']->id][] = $ret;
+            }
+        }
 
         $categories = ['NARKOTIK', 'PSIKOTROPIKA', 'PREKURSOR', 'OOT', 'UMUM'];
         $matrix     = [];
@@ -514,69 +712,95 @@ class RecipeMonthlySummarySheet implements FromArray, WithStyles, WithColumnWidt
         }
 
         foreach ($transactions as $trx) {
-            $date  = Carbon::parse($trx->created_at ?? $trx->updated_at);
-            $month = (int) $date->format('n');
+            if (SalesReturnResolver::isReturnTransaction($trx)) {
+                continue;
+            }
 
-            if ($month >= 1 && $month <= 12) {
-                $isKredit = in_array($trx->transaction_type, ['KREDIT', 'RESEP KREDIT'], true);
-                $rawItems = collect($trx->transactions);
-                if (!$isKredit) {
-                    $rawItems = $rawItems->filter(function ($item) {
-                        $ct = strtoupper(trim((string) ($item->cart_type ?? '')));
-                        return !in_array($ct, ['HV', 'UP', 'UPDS', 'OBAT BEBAS'], true);
-                    });
+            $saleMonth = RecipeExport::resolveOperationalMonth($trx->created_at ?? $trx->updated_at);
+            if ($saleMonth < 1 || $saleMonth > 12) {
+                continue;
+            }
+
+            $rawItems = RecipeExport::extractRecipeItems($trx);
+            if ($rawItems->isEmpty()) {
+                continue;
+            }
+
+            // Deduct only same-month returns so historical closed months never mutate retroactively.
+            $sameMonthReturs = collect();
+            foreach ($returnsByOrigin[$trx->id] ?? [] as $ret) {
+                $retMonth = RecipeExport::resolveOperationalMonth($ret['date']);
+                if ($retMonth === $saleMonth) {
+                    $consumedHeaderIds[$ret['header']->id] = true;
+                    $sameMonthReturs->push($ret['retur'] ?? (object) [
+                        'medicine_id' => null,
+                        'qty_retur'   => 0,
+                        'total_retur' => $ret['total'],
+                        'status'      => 1,
+                    ]);
                 }
+            }
 
-                if ($rawItems->isEmpty()) {
-                    continue;
-                }
+            $evaluated   = RecipeExport::evaluateRecipeItemsAfterReturns($rawItems, $sameMonthReturs);
+            $activeItems = $evaluated['active_items'];
 
-                $trxReturs = $trx->returs ?? collect();
-                $retursByMedicineQty = [];
-                $retursByMedicineAmount = [];
-                foreach ($trxReturs as $r) {
-                    if ($r->medicine_id) {
-                        $retursByMedicineQty[$r->medicine_id] = ($retursByMedicineQty[$r->medicine_id] ?? 0) + (float) ($r->qty_retur ?: 0);
-                        $retursByMedicineAmount[$r->medicine_id] = ($retursByMedicineAmount[$r->medicine_id] ?? 0) + (int) round((float) ($r->total_retur ?? 0));
+            if ($activeItems->isEmpty()) {
+                continue; // Seluruh lembar resep telah diretur pada bulan yang sama
+            }
+
+            $cat = self::classifyPrescription($trx, $activeItems);
+            $matrix[$cat][$saleMonth]++;
+        }
+
+        // Cross-month returns: attribute cancellation (-1 sheet) to the return month on full return.
+        $unconsumedByOrigin = [];
+        foreach ($returns as $ret) {
+            $headerId = $ret['header']->id ?? null;
+            if ($headerId !== null && isset($consumedHeaderIds[$headerId])) {
+                continue;
+            }
+            if (!$ret['origin']) {
+                continue;
+            }
+            $unconsumedByOrigin[$ret['origin']->id][] = $ret;
+        }
+
+        foreach ($unconsumedByOrigin as $originId => $originReturns) {
+            $origin = $originReturns[0]['origin'];
+            $rawItems = RecipeExport::extractRecipeItems($origin);
+            if ($rawItems->isEmpty()) {
+                continue;
+            }
+
+            $allRetursForOrigin = $returnsByOrigin[$originId] ?? [];
+            $originMonth = RecipeExport::resolveOperationalMonth($origin->created_at ?? $origin->updated_at);
+            $originYear  = (int) Carbon::parse($origin->created_at ?? $origin->updated_at)
+                ->copy()->subHours(7)->subMinutes(30)->format('Y');
+
+            usort($originReturns, fn ($a, $b) => $a['date']->timestamp <=> $b['date']->timestamp);
+
+            // Start from items still active after same-month returns (if origin was in this year).
+            $runningReturs = collect();
+            if ($originYear === (int) $this->year) {
+                foreach ($allRetursForOrigin as $r) {
+                    if (RecipeExport::resolveOperationalMonth($r['date']) === $originMonth) {
+                        $runningReturs->push($r['retur'] ?? (object) ['medicine_id' => null, 'qty_retur' => 0, 'total_retur' => $r['total'], 'status' => 1]);
                     }
                 }
+            }
 
-                $activeItems = $rawItems->filter(function ($item) use (&$retursByMedicineQty, &$retursByMedicineAmount) {
-                    $medId = $item->medicine_id;
-                    $itemQty = (float) ($item->quantity ?? $item->qty ?? 1);
-                    $price = (int) round((float) ($item->item_price ?? 0));
-                    $disc = (int) round((float) ($item->discount ?? 0));
-                    $itemPrice = (int) round((float) ($item->final_price ?? $item->total_price ?? ($price * $itemQty - $disc)));
+            $beforeEval = RecipeExport::evaluateRecipeItemsAfterReturns($rawItems, $runningReturs);
+            foreach ($originReturns as $ret) {
+                $retMonth = RecipeExport::resolveOperationalMonth($ret['date']);
+                $runningReturs->push($ret['retur'] ?? (object) ['medicine_id' => null, 'qty_retur' => 0, 'total_retur' => $ret['total'], 'status' => 1]);
+                $afterEval = RecipeExport::evaluateRecipeItemsAfterReturns($rawItems, $runningReturs);
 
-                    // Prioritas cek nominal retur
-                    if ($medId && isset($retursByMedicineAmount[$medId]) && $retursByMedicineAmount[$medId] > 0) {
-                        if ($retursByMedicineAmount[$medId] >= $itemPrice) {
-                            $retursByMedicineAmount[$medId] -= $itemPrice;
-                            return false;
-                        }
-                        $retursByMedicineAmount[$medId] = 0;
-                        return true;
-                    }
-
-                    // Fallback kuantitas retur
-                    if ($medId && isset($retursByMedicineQty[$medId]) && $retursByMedicineQty[$medId] > 0) {
-                        if ($retursByMedicineQty[$medId] >= $itemQty) {
-                            $retursByMedicineQty[$medId] -= $itemQty;
-                            return false;
-                        }
-                        $retursByMedicineQty[$medId] = 0;
-                        return true;
-                    }
-
-                    return true;
-                });
-
-                if ($activeItems->isEmpty()) {
-                    continue; // Seluruh lembar resep telah diretur
+                if ($beforeEval['active_items']->isNotEmpty() && $afterEval['active_items']->isEmpty() && $retMonth >= 1 && $retMonth <= 12) {
+                    $cat = self::classifyPrescription($origin, $beforeEval['active_items']);
+                    $matrix[$cat][$retMonth]--;
                 }
 
-                $cat = self::classifyPrescription($trx, $activeItems);
-                $matrix[$cat][$month]++;
+                $beforeEval = $afterEval;
             }
         }
 

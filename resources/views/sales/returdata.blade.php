@@ -133,26 +133,45 @@
         <div class="section-body">
             <div class="bg-white border border-gray-100 rounded-xl p-5">
 
-                <div class="flex items-center justify-between mb-4">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
                     <div class="flex items-center gap-2">
                         <h1 class="text-[14px] font-medium text-gray-800">Data Retur</h1>
                         <span class="retur-badge">Retur</span>
                     </div>
-                    <a href="{{ route('home') }}"
-                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200
-                               text-[12px] text-gray-500 hover:bg-gray-50 transition-colors">
-                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                            stroke-width="1.8" stroke-linecap="round">
-                            <path d="M10 12L6 8l4-4" />
-                        </svg>
-                        Kembali
-                    </a>
+                    <div class="flex items-center gap-2">
+                        <button id="btn-export-retur" type="button"
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700
+                                   text-[12px] font-medium text-white transition-colors shadow-sm">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3" />
+                            </svg>
+                            Export Excel
+                        </button>
+                        <a href="{{ route('home') }}"
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200
+                                   text-[12px] text-gray-500 hover:bg-gray-50 transition-colors">
+                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                stroke-width="1.8" stroke-linecap="round">
+                                <path d="M10 12L6 8l4-4" />
+                            </svg>
+                            Kembali
+                        </a>
+                    </div>
                 </div>
-                <div class="flex items-center gap-2 mb-4">
+                <div class="flex flex-wrap items-center gap-2 mb-4">
                     <label for="retur-daterange" class="text-[12px] text-gray-500">Filter Tanggal:</label>
                     <input type="text" id="retur-daterange" placeholder="Pilih rentang tanggal" readonly
                         class="px-3 py-1.5 text-[12px] border border-gray-200 rounded-lg w-[210px] cursor-pointer
                                focus:outline-none focus:ring-2 focus:ring-amber-100 focus:border-amber-300">
+                    <label for="retur-jenis" class="text-[12px] text-gray-500 ml-1">Jenis:</label>
+                    <select id="retur-jenis"
+                        class="px-3 py-1.5 text-[12px] border border-gray-200 rounded-lg bg-white
+                               focus:outline-none focus:ring-2 focus:ring-amber-100 focus:border-amber-300">
+                        <option value="">Semua Jenis</option>
+                        <option value="penjualan">Retur Penjualan</option>
+                        <option value="pembelian">Retur Pembelian</option>
+                    </select>
                     <button id="btn-reset-filter" type="button"
                         class="hidden px-3 py-1.5 text-[12px] text-gray-500 border border-gray-200 rounded-lg
                                hover:bg-gray-50 transition-colors">
@@ -211,6 +230,7 @@
                     data: function(d) {
                         d.start_date = selectedDates.start;
                         d.end_date = selectedDates.end;
+                        d.jenis = $('#retur-jenis').val() || '';
                     }
                 },
                 language: {
@@ -270,6 +290,11 @@
                 ],
             });
 
+            function syncResetButton() {
+                const hasFilter = !!(selectedDates.start || selectedDates.end || $('#retur-jenis').val());
+                $('#btn-reset-filter').toggleClass('hidden', !hasFilter);
+            }
+
             // ── Flatpickr range picker ──
             const fp = flatpickr('#retur-daterange', {
                 mode: 'range',
@@ -278,7 +303,15 @@
                     if (dates.length === 2) {
                         selectedDates.start = toBackendFormat(dates[0]);
                         selectedDates.end = toBackendFormat(dates[1]);
-                        $('#btn-reset-filter').removeClass('hidden');
+                        syncResetButton();
+                        table.draw();
+                    }
+                },
+                onClose: function(dates) {
+                    if (dates.length === 1) {
+                        selectedDates.start = toBackendFormat(dates[0]);
+                        selectedDates.end = toBackendFormat(dates[0]);
+                        syncResetButton();
                         table.draw();
                     }
                 }
@@ -291,12 +324,41 @@
                 return `${y}-${m}-${d}`;
             }
 
+            $('#retur-jenis').on('change', function() {
+                syncResetButton();
+                table.draw();
+            });
+
             $('#btn-reset-filter').on('click', function() {
                 fp.clear();
                 selectedDates.start = null;
                 selectedDates.end = null;
-                $(this).addClass('hidden');
+                $('#retur-jenis').val('');
+                syncResetButton();
                 table.draw();
+            });
+
+            $('#btn-export-retur').on('click', function() {
+                const url = new URL("{{ route('returdata.export') }}", window.location.origin);
+                if (selectedDates.start) url.searchParams.set('start_date', selectedDates.start);
+                if (selectedDates.end) url.searchParams.set('end_date', selectedDates.end);
+
+                const jenis = $('#retur-jenis').val() || '';
+                if (jenis) url.searchParams.set('jenis', jenis);
+
+                const search = (table && typeof table.search === 'function') ? (table.search() || '').trim() : '';
+                if (search) url.searchParams.set('search', search);
+
+                if (typeof iziToast !== 'undefined') {
+                    iziToast.info({
+                        title: 'Mempersiapkan',
+                        message: 'Mengunduh file Excel Data Retur...',
+                        position: 'topRight',
+                        timeout: 2000
+                    });
+                }
+
+                window.location.href = url.toString();
             });
         });
     </script>

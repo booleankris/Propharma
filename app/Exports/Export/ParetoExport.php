@@ -39,6 +39,31 @@ class ParetoExport implements WithMultipleSheets
             new ParetoOrdersSheet($this->pharmacyId, $this->startDate, $this->endDate, $this->searchMedicine),
         ];
     }
+
+    /**
+     * SQL expression converting received quantity into smallest stock unit (`medicines.unit`),
+     * multiplying pack receipts by `stock_unit_factor` (with fallback to `medicines.content`
+     * for legacy pack rows).
+     */
+    public static function smallestUnitQtySql(): string
+    {
+        return "SUM(
+            CAST(COALESCE(receiving_items.qty_received, receiving_items.qty, 0) AS DECIMAL(12,2))
+            * CASE
+                WHEN COALESCE(receiving_items.stock_unit_factor, 0) > 0
+                    THEN CAST(receiving_items.stock_unit_factor AS DECIMAL(12,2))
+                WHEN COALESCE(receiving_items.receipt_is_pack, order_items.pack, 0) = 1
+                    AND CAST(COALESCE(NULLIF(medicines.content, ''), 1) AS DECIMAL(12,2)) > 1
+                    THEN CAST(medicines.content AS DECIMAL(12,2))
+                ELSE 1
+            END
+        ) as total_qty";
+    }
+
+    public static function smallestUnitLabelSql(): string
+    {
+        return "COALESCE(NULLIF(TRIM(medicines.unit), ''), NULLIF(TRIM(medicines.packaging), ''), '-') as medicine_unit";
+    }
 }
 
 // ══════════════════════════════════════════════════════════
@@ -395,12 +420,12 @@ class ParetoOrdersSheet extends ParetoBaseSheet
                 'medicines.id   as medicine_id',
                 'medicines.code as medicine_code',
                 'medicines.name as medicine_name',
-                'medicines.unit as medicine_unit',
-                DB::raw('SUM(CAST(COALESCE(receiving_items.qty, 0) AS DECIMAL(12,2)))   as total_qty'),
+                DB::raw(ParetoExport::smallestUnitLabelSql()),
+                DB::raw(ParetoExport::smallestUnitQtySql()),
                 DB::raw('SUM(CAST(COALESCE(receiving_items.total, 0) AS DECIMAL(16,2))) as total_jumlah'),
                 DB::raw('COUNT(DISTINCT receiving_items.receiving_details_id) as freq'),
             ])
-            ->groupBy('medicines.id', 'medicines.code', 'medicines.name', 'medicines.unit')
+            ->groupBy('medicines.id', 'medicines.code', 'medicines.name', 'medicines.unit', 'medicines.packaging')
             ->orderByDesc('total_jumlah')
             ->orderByDesc('total_qty')
             ->orderBy('medicines.name')

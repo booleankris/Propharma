@@ -370,6 +370,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
     Route::get('/salesdata/getreturmedicine', [ReturController::class, 'getReturMedicines'])->name('returdata.medicines');
     Route::get('retur/batches', [ReturController::class, 'getBatchesByMedicine'])->name('returdata.batches');
     Route::get('/data/retur', [ReturDataController::class, 'index'])->name('returdata.index');
+    Route::get('/data/retur/export', [ReturDataController::class, 'export'])->name('returdata.export');
 
     // Orders Retur
     Route::get('/returorder', [ReturController::class, 'returOrders'])->name('returdata.returorders');

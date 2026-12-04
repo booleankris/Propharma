@@ -3,10 +3,9 @@
 namespace App\Exports\Report;
 
 use App\Models\MedicineTransactions;
-use App\Models\Medicines;
 use App\Models\Pharmacies;
-use App\Models\Retur;
 use App\Support\LiphTransactionScope;
+use App\Support\SalesReturnResolver;
 use Illuminate\Support\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -65,77 +64,37 @@ class ReturExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
         $transactions = $query->get();
 
-        $headers = $transactions->filter(function ($trx) {
-            return in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
-                || strtoupper(trim((string) $trx->transaction_code)) === 'RT';
-        })->values();
+        $returns = SalesReturnResolver::resolveReturns($transactions, $this->pharmacyId);
 
         $rows   = [];
         $rows[] = ['No.', 'Tanggal', 'No. Retur', 'No. Transaksi Asal', 'Nama Obat', 'Qty Retur', 'Nilai Retur'];
 
-        if ($headers->isEmpty()) {
+        if (empty($returns)) {
             $rows[] = ['', 'TOTAL RETUR', '', '', '', 0, 0];
             return $rows;
         }
 
-        $times = $headers->map(fn ($h) => Carbon::parse($h->created_at ?? $h->updated_at));
-        $candidates = Retur::whereBetween('created_at', [
-            $times->min()->copy()->subSeconds(10),
-            $times->max()->copy()->addSeconds(10),
-        ])->get();
-
-        $medicines = Medicines::whereIn('id', $candidates->pluck('medicine_id')->filter()->unique())
-            ->get()->keyBy('id');
-        $originCodes = MedicineTransactions::whereIn('id', $candidates->pluck('transaction_id')->filter()->unique())
-            ->where('pharmacy_id', $this->pharmacyId)
-            ->pluck('transaction_code', 'id');
-
-        $used       = [];
         $no         = 1;
         $grandQty   = 0;
         $grandTotal = 0;
 
-        foreach ($headers as $rt) {
-            $rtTime   = Carbon::parse($rt->created_at ?? $rt->updated_at);
-            $rtAmount = (int) round((float) ($rt->subtotal ?? 0));
-
-            $match = $candidates->first(function ($r) use ($rtTime, $rtAmount, $used, $originCodes) {
-                return !isset($used[$r->id])
-                    && isset($originCodes[$r->transaction_id])
-                    && abs((float) $r->total_retur - (float) $rtAmount) < 1.0
-                    && abs(Carbon::parse($r->created_at)->diffInSeconds($rtTime, false)) <= 10;
-            });
-
-            $tgl = Carbon::parse($rt->created_at ?? $rt->updated_at ?? $rt->shift_logs?->clock_in)->format('d/m/Y');
-
-            if ($match) {
-                $used[$match->id] = true;
-                $medicine = $medicines[$match->medicine_id] ?? null;
-                $qty      = (float) $match->qty_retur;
-                $total    = (int) round((float) ($rt->subtotal ?? ($match->total_retur ?? 0)));
-                $origin   = $originCodes[$match->transaction_id] ?? '-';
-                $nomor    = 'RT/' . $origin;
-                $medName  = $medicine?->name ?? 'Obat Retur (Tanpa Master)';
-            } else {
-                $qty     = 0;
-                $total   = (int) round((float) ($rt->subtotal ?? 0));
-                $origin  = '-';
-                $nomor   = 'RT#' . $rt->id;
-                $medName = '[RETUR TANPA RINCIAN OBAT]';
-            }
+        foreach ($returns as $ret) {
+            $tgl   = $ret['date']->format('d/m/Y');
+            $qty   = (float) $ret['qty'];
+            $total = (int) $ret['total'];
 
             $rows[] = [
                 $no++,
                 $tgl,
-                $nomor,
-                $origin,
-                $medName,
+                $ret['nomor'],
+                $ret['origin_code'],
+                $ret['name'],
                 $qty ? -$qty : 0,
-                $total ? -(int) $total : 0,
+                $total ? -$total : 0,
             ];
 
             $grandQty   += $qty;
-            $grandTotal += (int) $total;
+            $grandTotal += $total;
         }
 
         $rows[] = [

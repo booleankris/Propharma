@@ -202,12 +202,12 @@ class ParetoController extends Controller
                 'medicines.id     as medicine_id',
                 'medicines.code   as medicine_code',
                 'medicines.name   as medicine_name',
-                'medicines.unit   as medicine_unit',
-                DB::raw('SUM(CAST(COALESCE(receiving_items.qty, 0) AS DECIMAL(12,2)))   as total_qty'),
+                DB::raw(ParetoExport::smallestUnitLabelSql()),
+                DB::raw(ParetoExport::smallestUnitQtySql()),
                 DB::raw('SUM(CAST(COALESCE(receiving_items.total, 0) AS DECIMAL(16,2))) as total_jumlah'),
                 DB::raw('COUNT(DISTINCT receiving_items.receiving_details_id) as freq'),
             ])
-            ->groupBy('medicines.id', 'medicines.code', 'medicines.name', 'medicines.unit')
+            ->groupBy('medicines.id', 'medicines.code', 'medicines.name', 'medicines.unit', 'medicines.packaging')
             ->orderByDesc('total_jumlah')
             ->orderByDesc('total_qty')
             ->orderBy('medicines.name');
@@ -253,12 +253,12 @@ class ParetoController extends Controller
                 'medicines.id     as medicine_id',
                 'medicines.code   as medicine_code',
                 'medicines.name   as medicine_name',
-                'medicines.unit   as medicine_unit',
-                DB::raw('SUM(CAST(COALESCE(receiving_items.qty, 0) AS DECIMAL(12,2)))   as total_qty'),
+                DB::raw(ParetoExport::smallestUnitLabelSql()),
+                DB::raw(ParetoExport::smallestUnitQtySql()),
                 DB::raw('SUM(CAST(COALESCE(receiving_items.total, 0) AS DECIMAL(16,2))) as total_jumlah'),
                 DB::raw('COUNT(DISTINCT receiving_items.receiving_details_id) as freq'),
             ])
-            ->groupBy('medicines.id', 'medicines.code', 'medicines.name', 'medicines.unit')
+            ->groupBy('medicines.id', 'medicines.code', 'medicines.name', 'medicines.unit', 'medicines.packaging')
             ->orderByDesc('total_jumlah')
             ->orderByDesc('total_qty')
             ->orderBy('medicines.name');

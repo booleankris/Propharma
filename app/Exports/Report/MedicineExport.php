@@ -5,9 +5,8 @@ namespace App\Exports\Report;
 use App\Models\Batches;
 use App\Models\MedicineTransferItems;
 use App\Models\MedicineTransactions;
-use App\Models\Medicines;
-use App\Models\Retur;
 use App\Support\LiphTransactionScope;
+use App\Support\SalesReturnResolver;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Concerns\FromArray;
@@ -95,76 +94,7 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
      */
     private function resolveReturns($transactions): array
     {
-        $headers = $transactions->filter(function ($trx) {
-            return in_array(strtoupper(trim((string) $trx->transaction_type)), ['RETUR JUAL', 'RETUR KREDIT'], true)
-                || strtoupper(trim((string) $trx->transaction_code)) === 'RT';
-        })->values();
-
-        if ($headers->isEmpty()) {
-            return [];
-        }
-
-        $times = $headers->map(fn ($h) => Carbon::parse($h->created_at ?? $h->updated_at));
-        $candidates = Retur::whereBetween('created_at', [
-            $times->min()->copy()->subSeconds(10),
-            $times->max()->copy()->addSeconds(10),
-        ])->get();
-
-        $medicines = Medicines::with('factory')
-            ->whereIn('id', $candidates->pluck('medicine_id')->filter()->unique())
-            ->get()->keyBy('id');
-        $originCodes = MedicineTransactions::whereIn('id', $candidates->pluck('transaction_id')->filter()->unique())
-            ->where('pharmacy_id', $this->pharmacyId)
-            ->pluck('transaction_code', 'id');
-
-        $used    = [];
-        $returns = [];
-
-        foreach ($headers as $rt) {
-            $rtTime   = Carbon::parse($rt->created_at ?? $rt->updated_at);
-            $rtAmount = (int) round((float) ($rt->subtotal ?? 0));
-
-            $match = $candidates->first(function ($r) use ($rtTime, $rtAmount, $used, $originCodes) {
-                return !isset($used[$r->id])
-                    && isset($originCodes[$r->transaction_id])
-                    && abs((float) $r->total_retur - (float) $rtAmount) < 1.0
-                    && abs(Carbon::parse($r->created_at)->diffInSeconds($rtTime, false)) <= 10;
-            });
-
-            $date = Carbon::parse($rt->created_at ?? $rt->updated_at ?? $rt->shift_logs?->clock_in);
-
-            if ($match) {
-                $used[$match->id] = true;
-                $medicine = $medicines[$match->medicine_id] ?? null;
-                $returns[] = [
-                    'key'         => $medicine ? $medicine->id : 'retur_' . $rt->id,
-                    'medicine_id' => $medicine?->id,
-                    'code'        => $medicine?->code ?? '-',
-                    'name'        => $medicine?->name ?? 'Obat Retur (Tanpa Master)',
-                    'unit'        => $medicine?->unit ?? '-',
-                    'factory'     => $medicine?->factory?->name ?? '-',
-                    'qty'         => (float) $match->qty_retur,
-                    'total'       => (int) round((float) ($rt->subtotal ?? ($match->total_retur ?? 0))),
-                    'nomor'       => 'RT/' . ($originCodes[$match->transaction_id] ?? '-'),
-                    'date'        => $date,
-                ];
-            } else {
-                $returns[] = [
-                    'key'         => 'retur_' . $rt->id,
-                    'medicine_id' => null,
-                    'code'        => '-',
-                    'name'        => '[RETUR TANPA RINCIAN OBAT]',
-                    'unit'        => '-',
-                    'factory'     => '-',
-                    'qty'         => 0,
-                    'total'       => (int) round((float) ($rt->subtotal ?? 0)),
-                    'nomor'       => 'RT#' . $rt->id,
-                    'date'        => $date,
-                ];
-            }
-        }
-
-        return $returns;
+        return SalesReturnResolver::resolveReturns($transactions, $this->pharmacyId);
     }
 
     protected function buildRecap($transactions, array $returns = []): array
