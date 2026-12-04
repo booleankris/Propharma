@@ -52,9 +52,30 @@ class SalesReturnResolver
 
         $times = $headers->map(fn (object $h) => Carbon::parse($h->created_at ?? $h->updated_at));
         $candidates = Retur::whereBetween('created_at', [
-            $times->min()->copy()->subSeconds(10),
-            $times->max()->copy()->addSeconds(10),
+            $times->min()->copy()->subSeconds(60),
+            $times->max()->copy()->addSeconds(60),
         ])->get();
+
+        // Fallback candidates if an RT header timestamp was manually adjusted or backdated:
+        // include same-amount retur rows for this pharmacy when any header lacks a +/-60s match.
+        $headerAmounts = $headers->map(fn (object $h) => self::parseAmount($h->subtotal ?? 0))->filter(fn ($v) => $v > 0)->unique()->values();
+        $hasUnmatchedHeader = $headers->contains(function (object $h) use ($candidates) {
+            $amt = round(self::parseAmount($h->subtotal ?? 0));
+            $t = Carbon::parse($h->created_at ?? $h->updated_at);
+            return !$candidates->contains(fn (Retur $r) => abs(self::parseAmount($r->total_retur) - $amt) < 1.0
+                && abs(Carbon::parse($r->created_at)->diffInSeconds($t, false)) <= 60);
+        });
+
+        if ($headerAmounts->isNotEmpty() && $hasUnmatchedHeader) {
+            $extraCandidates = Retur::whereNotIn('id', $candidates->pluck('id')->all())
+                ->whereHas('transaction', fn ($q) => $q->where('pharmacy_id', $pharmacyId))
+                ->get()
+                ->filter(function (Retur $r) use ($headerAmounts) {
+                    $retAmt = self::parseAmount($r->total_retur ?? 0);
+                    return $headerAmounts->contains(fn ($amt) => abs($retAmt - $amt) < 1.0);
+                });
+            $candidates = $candidates->concat($extraCandidates)->values();
+        }
 
         $medicines = Medicines::with(['category', 'factory'])
             ->whereIn('id', $candidates->pluck('medicine_id')->filter()->unique())
@@ -105,7 +126,7 @@ class SalesReturnResolver
                     'factory'         => $medicine?->factory?->name ?? '-',
                     'factory_group'   => $medicine?->factory?->name ?? 'LAINNYA',
                     'qty'             => (float) $match->qty_retur,
-                    'total'           => (int) round((float) ($rt->subtotal ?? ($match->total_retur ?? 0))),
+                    'total'           => (int) round(self::parseAmount($rt->subtotal ?? ($match->total_retur ?? 0))),
                     'origin_code'     => $originCode,
                     'nomor'           => 'RT/' . $originCode,
                     'date'            => $date,
@@ -131,7 +152,7 @@ class SalesReturnResolver
                     'factory'         => '-',
                     'factory_group'   => '[RETUR TANPA RINCIAN OBAT]',
                     'qty'             => 0.0,
-                    'total'           => (int) round((float) ($rt->subtotal ?? 0)),
+                    'total'           => (int) round(self::parseAmount($rt->subtotal ?? 0)),
                     'origin_code'     => '-',
                     'nomor'           => 'RT#' . $rt->id,
                     'date'            => $date,
@@ -155,6 +176,25 @@ class SalesReturnResolver
         })->sum(fn (object $trx) => is_numeric($trx->discount ?? null) ? (int) round((float) $trx->discount) : 0);
     }
 
+    private static function parseAmount($value): float
+    {
+        if (is_int($value) || is_float($value)) {
+            return (float) $value;
+        }
+        $str = trim((string) $value);
+        if ($str === '' || $str === '-') {
+            return 0.0;
+        }
+        if (preg_match('/^-?\d{1,3}(\.\d{3})+(,\d+)?$/', $str)) {
+            $str = str_replace('.', '', $str);
+            $str = str_replace(',', '.', $str);
+        } else {
+            $str = str_replace(',', '', $str);
+        }
+
+        return is_numeric($str) ? (float) $str : 0.0;
+    }
+
     private static function matchCandidate(
         object $rt,
         Collection $candidates,
@@ -162,14 +202,34 @@ class SalesReturnResolver
         array $used
     ): ?Retur {
         $rtTime = Carbon::parse($rt->created_at ?? $rt->updated_at);
-        $rtAmount = (int) round((float) ($rt->subtotal ?? 0));
+        $rtAmount = round(self::parseAmount($rt->subtotal ?? 0));
 
         $eligible = $candidates->filter(function (Retur $r) use ($rtTime, $rtAmount, $used, $origins) {
             return !isset($used[$r->id])
                 && isset($origins[$r->transaction_id])
-                && abs((float) $r->total_retur - (float) $rtAmount) < 1.0
-                && abs(Carbon::parse($r->created_at)->diffInSeconds($rtTime, false)) <= 10;
+                && abs(self::parseAmount($r->total_retur) - $rtAmount) < 1.0
+                && abs(Carbon::parse($r->created_at)->diffInSeconds($rtTime, false)) <= 60;
         });
+
+        // Fallback when timestamp drifted (e.g. legacy backdated RT header or manual timestamp edit)
+        if ($eligible->isEmpty()) {
+            $eligible = $candidates->filter(function (Retur $r) use ($rt, $rtAmount, $used, $origins) {
+                if (isset($used[$r->id]) || !isset($origins[$r->transaction_id])) {
+                    return false;
+                }
+                if (abs(self::parseAmount($r->total_retur) - $rtAmount) >= 1.0) {
+                    return false;
+                }
+                $origin = $origins[$r->transaction_id];
+                if (!empty($rt->patient_id) && (int) $origin->patient_id !== (int) $rt->patient_id) {
+                    return false;
+                }
+                if (!empty($rt->doctor_id) && (int) $origin->doctor_id !== (int) $rt->doctor_id) {
+                    return false;
+                }
+                return true;
+            });
+        }
 
         if ($eligible->count() <= 1) {
             return $eligible->first();
@@ -180,11 +240,11 @@ class SalesReturnResolver
             $origin = $origins[$r->transaction_id];
             $score = 0;
 
-            if (!empty($rt->patient_id) && $origin->patient_id !== $rt->patient_id) {
-                $score += 1000;
+            if (!empty($rt->patient_id) && (int) $origin->patient_id !== (int) $rt->patient_id) {
+                $score += 100000;
             }
-            if (!empty($rt->doctor_id) && $origin->doctor_id !== $rt->doctor_id) {
-                $score += 1000;
+            if (!empty($rt->doctor_id) && (int) $origin->doctor_id !== (int) $rt->doctor_id) {
+                $score += 100000;
             }
 
             return $score + abs(Carbon::parse($r->created_at)->diffInSeconds($rtTime, false));

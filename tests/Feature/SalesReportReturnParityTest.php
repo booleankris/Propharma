@@ -373,10 +373,16 @@ class SalesReportReturnParityTest extends TestCase
         $this->assertSame(-50000, end((new FactoryExport($this->pharmacyId, $day2, $day2, null, 'semua', 'detail'))->array())[8]);
         $this->assertSame(-50000, end((new ReturExport($this->pharmacyId, $day2, $day2))->array())[6]);
 
-        // DoctorExport on Day 2 deducts only the prescription return (-25.000, ignoring UPDS return)
+        // DoctorExport on Day 2 shows the returned doctor & medicine row AND deducts -25.000
         $docDay2All = (new DoctorExport($this->pharmacyId, $day2, $day2, null, 'semua', 'rekap'))->array();
         $docDay2Single = (new DoctorExport($this->pharmacyId, $day2, $day2, null, 'semua', 'detail', $this->doctorBudiId))->array();
         $docDay2Other = (new DoctorExport($this->pharmacyId, $day2, $day2, null, 'semua', 'rekap', $this->doctorCitraId))->array();
+        $this->assertSame('dr. Budi (RETUR)', $docDay2All[7][1]);
+        $this->assertSame(-25000, $docDay2All[7][2]);
+        $this->assertSame('dr. Budi (RETUR)', $docDay2Single[7][1]);
+        $this->assertSame('AMOXICILLIN', $docDay2Single[7][2]);
+        $this->assertEquals(-1, $docDay2Single[7][3]);
+        $this->assertSame(-25000, $docDay2Single[7][4]);
         $this->assertSame(-25000, end($docDay2All)[2]);
         $this->assertSame(-25000, end($docDay2Single)[4]);
         $this->assertSame(0, end($docDay2Other)[2]);

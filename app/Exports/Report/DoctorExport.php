@@ -111,7 +111,10 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         $resolved = SalesReturnResolver::resolveReturns(
             $transactions,
             $this->pharmacyId,
-            ['transactions' => fn ($q) => $q->where('status', 1)]
+            [
+                'doctors',
+                'transactions' => fn ($q) => $q->where('status', 1),
+            ]
         );
 
         return array_values(array_filter($resolved, function (array $ret) {
@@ -163,9 +166,11 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             if (!isset($grouped[$groupKey])) {
                 $grouped[$groupKey] = [
                     'doctor_name' => $docName,
+                    'sort_doctor' => $docName,
                     'nilai_resep' => 0,
                     'lembar'      => 0,
                     'jumlah_r'    => 0,
+                    'is_retur'    => false,
                 ];
             }
 
@@ -184,8 +189,38 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             }
         }
 
-        // Sort alphabetically by Doctor Name (A-Z)
-        uasort($grouped, fn($a, $b) => strcasecmp($a['doctor_name'], $b['doctor_name']));
+        $grandReturR = 0;
+        foreach ($returns as $ret) {
+            $docName = trim($ret['origin']?->doctors?->name ?? $ret['header']->doctors?->name ?? 'TANPA DOKTER');
+            if ($docName === '') {
+                $docName = 'TANPA DOKTER';
+            }
+            $retKey = strtoupper($docName) . '###RETUR';
+
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
+                    'doctor_name' => $docName . ' (RETUR)',
+                    'sort_doctor' => $docName,
+                    'nilai_resep' => 0,
+                    'lembar'      => 0,
+                    'jumlah_r'    => 0,
+                    'is_retur'    => true,
+                ];
+            }
+
+            $grouped[$retKey]['nilai_resep'] -= (int) ($ret['total'] ?? 0);
+            $grouped[$retKey]['jumlah_r']    -= 1;
+            $grandReturR += 1;
+        }
+
+        // Sort alphabetically by Doctor Name (A-Z), placing sales row before return row
+        uasort($grouped, function ($a, $b) {
+            $cmp = strcasecmp($a['sort_doctor'], $b['sort_doctor']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return ($a['is_retur'] ? 1 : 0) <=> ($b['is_retur'] ? 1 : 0);
+        });
 
         $rows   = [];
         $rows[] = ['No.', 'Nama Dokter', 'Nilai Resep', 'Lembar', 'Jumlah R/'];
@@ -204,22 +239,25 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 $doc['jumlah_r'],
             ];
 
-            $grandNilai   += (int) $doc['nilai_resep'];
-            $grandLembar  += $doc['lembar'];
-            $grandJumlahR += $doc['jumlah_r'];
+            if (!$doc['is_retur']) {
+                $grandNilai   += (int) $doc['nilai_resep'];
+                $grandLembar  += $doc['lembar'];
+                $grandJumlahR += $doc['jumlah_r'];
+            }
         }
 
-        $rows[] = ['', 'TOTAL', (int) $grandNilai, $grandLembar, $grandJumlahR];
-
         $totalRetur = (int) array_sum(array_column($returns, 'total'));
+        $totalLabel = $totalRetur > 0 ? 'TOTAL PENJUALAN' : 'TOTAL';
+
+        $rows[] = ['', $totalLabel, (int) $grandNilai, $grandLembar, $grandJumlahR];
 
         if ($totalRetur > 0) {
             $rows[] = [
                 '',
                 'TOTAL RETUR PENJUALAN',
                 -$totalRetur,
-                '',
-                '',
+                0,
+                -$grandReturR,
             ];
         }
 
@@ -239,7 +277,7 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 'TOTAL NETTO AKHIR',
                 (int) ($grandNilai - $totalRetur - $potonganTrx),
                 $grandLembar,
-                $grandJumlahR,
+                $grandJumlahR - $grandReturR,
             ];
         }
 
@@ -273,10 +311,12 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
                 if (!isset($grouped[$key])) {
                     $grouped[$key] = [
-                        'doctor'   => $docName,
-                        'medicine' => $medName,
-                        'qty'      => 0,
-                        'total'    => 0,
+                        'doctor'      => $docName,
+                        'sort_doctor' => $docName,
+                        'medicine'    => $medName,
+                        'qty'         => 0,
+                        'total'       => 0,
+                        'is_retur'    => false,
                     ];
                 }
 
@@ -295,10 +335,40 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             }
         }
 
-        // Sort by Doctor Name (A-Z), then Medicine Name (A-Z)
+        foreach ($returns as $ret) {
+            $docName = trim($ret['origin']?->doctors?->name ?? $ret['header']->doctors?->name ?? 'TANPA DOKTER');
+            if ($docName === '') {
+                $docName = 'TANPA DOKTER';
+            }
+            $groupDoc = strtoupper($docName);
+            $retKey   = "{$groupDoc}_RETUR_{$ret['detail_key']}";
+
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
+                    'doctor'      => $docName . ' (RETUR)',
+                    'sort_doctor' => $docName,
+                    'medicine'    => $ret['name'],
+                    'qty'         => 0,
+                    'total'       => 0,
+                    'is_retur'    => true,
+                ];
+            }
+
+            $grouped[$retKey]['qty']   -= (float) ($ret['qty'] ?? 0);
+            $grouped[$retKey]['total'] -= (int) ($ret['total'] ?? 0);
+        }
+
+        // Sort by Doctor Name (A-Z), then Medicine Name (A-Z), placing sales before return
         uasort($grouped, function ($a, $b) {
-            $cmpDoc = strcasecmp($a['doctor'], $b['doctor']);
-            return $cmpDoc !== 0 ? $cmpDoc : strcasecmp($a['medicine'], $b['medicine']);
+            $cmpDoc = strcasecmp($a['sort_doctor'], $b['sort_doctor']);
+            if ($cmpDoc !== 0) {
+                return $cmpDoc;
+            }
+            $cmpMed = strcasecmp($a['medicine'], $b['medicine']);
+            if ($cmpMed !== 0) {
+                return $cmpMed;
+            }
+            return ($a['is_retur'] ? 1 : 0) <=> ($b['is_retur'] ? 1 : 0);
         });
 
         $rows   = [];
@@ -317,14 +387,17 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 (int) $item['total'],
             ];
 
-            $grandQty   += $item['qty'];
-            $grandTotal += (int) $item['total'];
+            if (!$item['is_retur']) {
+                $grandQty   += $item['qty'];
+                $grandTotal += (int) $item['total'];
+            }
         }
-
-        $rows[] = ['', 'TOTAL', '', $grandQty, (int) $grandTotal];
 
         $totalReturQty = (float) array_sum(array_column($returns, 'qty'));
         $totalRetur    = (int) array_sum(array_column($returns, 'total'));
+        $totalLabel    = $totalRetur > 0 ? 'TOTAL PENJUALAN' : 'TOTAL';
+
+        $rows[] = ['', $totalLabel, '', $grandQty, (int) $grandTotal];
 
         if ($totalRetur > 0) {
             $rows[] = [
@@ -378,6 +451,14 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         // Bold column headers
         $sheet->getStyle("A{$dataStartRow}:{$lastCol}{$dataStartRow}")
             ->getFont()->setBold(true);
+
+        // Highlight per-doctor / per-medicine return rows inside the table
+        for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+            $cellB = trim((string) $sheet->getCell("B{$r}")->getValue());
+            if (str_ends_with($cellB, '(RETUR)')) {
+                $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+            }
+        }
 
         // Bold summary rows at bottom
         for ($r = $lastRow; $r >= $dataStartRow; $r--) {
