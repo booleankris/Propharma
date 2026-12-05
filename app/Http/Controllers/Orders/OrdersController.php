@@ -19,6 +19,7 @@ use App\Models\ReceivingDetails;
 use App\Models\ReceivingItems;
 use App\Models\Transfers;
 use App\Services\DotMatrixPrinter;
+use App\Services\StockLedgerService;
 use App\Services\SuratPesananFormatter;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
@@ -83,36 +84,17 @@ class OrdersController extends Controller
             ->orderBy('active_creditors.name', 'asc')
             ->orderBy('order_items.id', 'asc');
 
-        $targetPharmacyId = null;
-        if ($orderId) {
-            $targetPharmacyId = Order::where('id', $orderId)->value('pharmacy_id');
-        }
-        if (!$targetPharmacyId) {
-            $targetPharmacyId = getPurchasingPharmacyId();
-        }
+        $order = $orderId ? Order::find($orderId) : null;
+        $scope = $this->resolveOrderStockScope($order);
+        $targetPharmacyId = $scope['is_warehouse'] ? $scope['warehouse_pharmacy_id'] : $scope['pharmacy_id'];
 
-        $counterStocks = null;
-        $getBranchStock = function ($medicineId) use (&$counterStocks, $targetPharmacyId, $query) {
-            if ($counterStocks === null) {
+        $stockMap = null;
+        $getRealtimeStock = function ($medicineId) use (&$stockMap, $targetPharmacyId, $query) {
+            if ($stockMap === null) {
                 $medIds = (clone $query)->pluck('order_items.medicine_id')->filter()->unique()->toArray();
-                if (!empty($medIds)) {
-                    $counterStocks = \App\Models\MedicineTransferItems::join('batches', 'batches.id', '=', 'medicine_transfer_items.batches_id')
-                        ->where('batches.pharmacy_id', $targetPharmacyId)
-                        ->whereIn('batches.medicine_id', $medIds)
-                        ->where('medicine_transfer_items.status', 1)
-                        ->where(function ($q) {
-                            $q->whereNull('medicine_transfer_items.source_type')
-                              ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
-                        })
-                        ->groupBy('batches.medicine_id')
-                        ->select('batches.medicine_id', \Illuminate\Support\Facades\DB::raw('COALESCE(SUM(medicine_transfer_items.qty), 0) as total_qty'))
-                        ->pluck('total_qty', 'batches.medicine_id')
-                        ->toArray();
-                } else {
-                    $counterStocks = [];
-                }
+                $stockMap = app(StockLedgerService::class)->calculateRealtimeStockMap($medIds, (int) $targetPharmacyId);
             }
-            return (int) ($counterStocks[$medicineId] ?? 0);
+            return (int) ($stockMap[(int) $medicineId] ?? 0);
         };
 
         return DataTables::of($query)
@@ -121,8 +103,8 @@ class OrdersController extends Controller
                   ->orderBy('active_creditors.name', $order)
                   ->orderBy('order_items.id', 'asc');
             })
-            ->editColumn('medicines.stock', function ($data) use ($getBranchStock) {
-                return $getBranchStock($data->medicine_id);
+            ->editColumn('medicines.stock', function ($data) use ($getRealtimeStock) {
+                return $getRealtimeStock($data->medicine_id);
             })
             ->editColumn('medicines.packaging', function ($data) {
                 $isPack = (int) ($data->pack ?? 0) === 1;
@@ -912,6 +894,43 @@ class OrdersController extends Controller
         return view('orders.printSPB', compact('grouped'));
     }
 
+    /**
+     * Resolusi cakupan apotek untuk pemesanan / Smart Order agar konsisten dengan Kartu Stok:
+     * - Order milik cabang selalu memakai stok etalase & penjualan cabang tersebut.
+     * - Order milik Gudang / PMI (atau belum ada order saat user di Gudang/HO PMI) memakai
+     *   gabungan Gudang PMI (batches pharmacy 9) + Pelayanan PMI (transfer pharmacy 1).
+     *
+     * @return array{pharmacy_id: int, warehouse_pharmacy_id: int, is_warehouse: bool, counter_pharmacy_id: int, sales_pharmacy_id: int}
+     */
+    private function resolveOrderStockScope(?Order $order): array
+    {
+        $warehousePharmacyId = getWarehousePharmacyId();
+        $orderPharmacyId = $order && $order->pharmacy_id ? (int) $order->pharmacy_id : 0;
+
+        if ($orderPharmacyId > 0) {
+            $pharmacyId = $orderPharmacyId;
+            $isWarehouse = !isBranchPharmacy($pharmacyId);
+        } else {
+            $pharmacyId = (int) getPurchasingPharmacyId();
+            $isWarehouse = !isBranchPharmacy($pharmacyId);
+
+            $user = auth()->user();
+            if ($user && ($user->hasRole('Gudang PMI') || $user->hasRole('HO') || $user->hasRole('administrator') || $user->hasRole('Manager') || $user->hasRole('manager') || $user->hasRole('Koordinator'))) {
+                if (!session()->has('ho_pharmacy_id') || in_array((int) session('ho_pharmacy_id'), [1, $warehousePharmacyId], true)) {
+                    $isWarehouse = true;
+                }
+            }
+        }
+
+        return [
+            'pharmacy_id' => $pharmacyId,
+            'warehouse_pharmacy_id' => $warehousePharmacyId,
+            'is_warehouse' => $isWarehouse,
+            'counter_pharmacy_id' => $isWarehouse ? 1 : $pharmacyId,
+            'sales_pharmacy_id' => $isWarehouse ? 1 : $pharmacyId,
+        ];
+    }
+
     private function buildSmartMedicinesQuery(Request $request): array
     {
         $yesterday = now()->subDay()->format('Y-m-d');
@@ -921,26 +940,24 @@ class OrdersController extends Controller
         $orderId = $request->order_id;
         $sort = $request->sort ?? 'name_asc';
 
-        $order = Order::find($orderId);
-        $pharmacyId = $order?->pharmacy_id ?? getPurchasingPharmacyId();
+        $order = $orderId ? Order::find($orderId) : null;
+        $scope = $this->resolveOrderStockScope($order);
+        $pharmacyId = $scope['pharmacy_id'];
+        $warehousePharmacyId = $scope['warehouse_pharmacy_id'];
+        $isWarehouse = $scope['is_warehouse'];
+        $counterPharmacyId = $scope['counter_pharmacy_id'];
+        $salesPharmacyId = $scope['sales_pharmacy_id'];
 
         // Exclude medicines already in this order
         $existingIds = OrderItems::where('order_id', $orderId)->pluck('medicine_id');
 
-        $user = auth()->user();
-        $isWarehouse = isWarehousePharmacy($pharmacyId) || (int) $pharmacyId === 9 || (int) $pharmacyId === 1;
-        if ($user && ($user->hasRole('Gudang PMI') || $user->hasRole('HO') || $user->hasRole('administrator') || $user->hasRole('Manager') || $user->hasRole('manager') || $user->hasRole('Koordinator'))) {
-            if (!session()->has('ho_pharmacy_id') || in_array((int) session('ho_pharmacy_id'), [1, 9])) {
-                $isWarehouse = true;
-            }
-        }
-
-        $counterPharmacyId = $isWarehouse ? 1 : $pharmacyId;
-        $salesPharmacyId = $isWarehouse ? 1 : $pharmacyId;
-
-        $batchSub = \App\Models\Batches::selectRaw('COALESCE(SUM(stock), 0)')
-            ->whereColumn('batches.medicine_id', 'medicine_cart.medicine_id')
-            ->where('batches.pharmacy_id', $pharmacyId);
+        // Untuk cabang (non-gudang), stok real-time hanya dihitung dari medicine_transfer_items (Stok Etalase),
+        // BUKAN batches.stock (konsisten dengan Kartu Stock / StockLedgerService::calculateRealtimeStock).
+        $batchSub = $isWarehouse
+            ? \App\Models\Batches::selectRaw('COALESCE(SUM(stock), 0)')
+                ->whereColumn('batches.medicine_id', 'medicine_cart.medicine_id')
+                ->where('batches.pharmacy_id', $warehousePharmacyId)
+            : null;
 
         $transferSub = \App\Models\MedicineTransferItems::selectRaw('COALESCE(SUM(medicine_transfer_items.qty), 0)')
             ->join('batches', 'batches.id', '=', 'medicine_transfer_items.batches_id')
@@ -964,9 +981,15 @@ class OrdersController extends Controller
             'medicines.minimal_stock',
             DB::raw("COALESCE(factories.name, '-') as factory_name")
         )
-            ->selectRaw('SUM(medicine_cart.quantity) as total_sold')
-            ->selectSub($batchSub, 'batch_stock')
-            ->selectSub($transferSub, 'transfer_stock')
+            ->selectRaw('SUM(medicine_cart.quantity) as total_sold');
+
+        if ($isWarehouse && $batchSub) {
+            $query->selectSub($batchSub, 'batch_stock');
+        } else {
+            $query->selectRaw('0 as batch_stock');
+        }
+
+        $query->selectSub($transferSub, 'transfer_stock')
             ->join('medicine_transactions', 'medicine_transactions.id', '=', 'medicine_cart.transaction_id')
             ->join('medicines', 'medicines.id', '=', 'medicine_cart.medicine_id')
             ->leftJoin('factories', 'factories.id', '=', 'medicines.factory_id')
@@ -992,24 +1015,32 @@ class OrdersController extends Controller
             // Filter 2 : qty terbanyak
             $query->orderByDesc('total_sold')
                   ->orderBy('medicines.name', 'asc');
-        } elseif ($sort === 'stock_asc') {
-            // Filter 3 : stok paling sedikit
-            $query->orderByRaw('(batch_stock + transfer_stock) ASC')
-                  ->orderBy('medicines.name', 'asc');
-        } elseif ($sort === 'sold_desc_stock_asc') {
-            $query->orderByDesc('total_sold')
-                  ->orderByRaw('(batch_stock + transfer_stock) ASC');
+        } elseif ($sort === 'stock_asc' || $sort === 'sold_desc_stock_asc') {
+            if ($sort === 'sold_desc_stock_asc') {
+                $query->orderByDesc('total_sold');
+            }
+            if ($isWarehouse && $batchSub) {
+                $query->orderByRaw(
+                    '((COALESCE((' . $batchSub->toSql() . '), 0)) + (COALESCE((' . $transferSub->toSql() . '), 0))) ASC',
+                    array_merge($batchSub->getBindings(), $transferSub->getBindings())
+                );
+            } else {
+                $query->orderBy('transfer_stock', 'asc');
+            }
+            if ($sort === 'stock_asc') {
+                $query->orderBy('medicines.name', 'asc');
+            }
         } else {
             // Filter 1 (default) : per abjad (A - Z)
             $query->orderBy('medicines.name', 'asc');
         }
 
-        return [$query, $salesPharmacyId, $order, $dateFrom, $dateTo, $search, $sort, $pharmacyId];
+        return [$query, $salesPharmacyId, $order, $dateFrom, $dateTo, $search, $sort, $pharmacyId, $isWarehouse];
     }
 
     public function smartMedicines(Request $request)
     {
-        [$query, $salesPharmacyId] = $this->buildSmartMedicinesQuery($request);
+        [$query, $salesPharmacyId, , , , , , , $isWarehouse] = $this->buildSmartMedicinesQuery($request);
 
         $results = $query->paginate(20);
 
@@ -1036,8 +1067,8 @@ class OrdersController extends Controller
             $salesAggMap = $salesAgg;
         }
 
-        $results->getCollection()->transform(function ($row) use ($salesAggMap) {
-            $totalStocks = (int) ($row->batch_stock ?? 0) + (int) ($row->transfer_stock ?? 0);
+        $results->getCollection()->transform(function ($row) use ($salesAggMap, $isWarehouse) {
+            $totalStocks = ($isWarehouse ? (int) ($row->batch_stock ?? 0) : 0) + (int) ($row->transfer_stock ?? 0);
             $medId = $row->medicine_id;
             $sold1Month = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_1_month : 0;
             $sold3Months = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_3_months : 0;
@@ -1063,7 +1094,7 @@ class OrdersController extends Controller
 
     public function exportSmartMedicines(Request $request)
     {
-        [$query, $salesPharmacyId, $order, $dateFrom, $dateTo, $search, $sort, $pharmacyId] = $this->buildSmartMedicinesQuery($request);
+        [$query, $salesPharmacyId, $order, $dateFrom, $dateTo, $search, $sort, $pharmacyId, $isWarehouse] = $this->buildSmartMedicinesQuery($request);
 
         $pharmacy = Pharmacies::find($pharmacyId);
         $allRows = $query->get();
@@ -1093,8 +1124,8 @@ class OrdersController extends Controller
             }
         }
 
-        $exportItems = $allRows->map(function ($row) use ($salesAggMap) {
-            $totalStocks = (int) ($row->batch_stock ?? 0) + (int) ($row->transfer_stock ?? 0);
+        $exportItems = $allRows->map(function ($row) use ($salesAggMap, $isWarehouse) {
+            $totalStocks = ($isWarehouse ? (int) ($row->batch_stock ?? 0) : 0) + (int) ($row->transfer_stock ?? 0);
             $medId = $row->medicine_id;
             $sold1Month = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_1_month : 0;
             $sold3Months = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_3_months : 0;
@@ -1136,20 +1167,13 @@ class OrdersController extends Controller
 
         $orderId = $request->order_id;
         $order = $orderId ? Order::find($orderId) : null;
-        $pharmacyId = (int) ($order?->pharmacy_id ?? getPurchasingPharmacyId());
+        $scope = $this->resolveOrderStockScope($order);
+        $pharmacyId = $scope['pharmacy_id'];
         $pharmacy = Pharmacies::find($pharmacyId);
 
-        $user = auth()->user();
-        $isWarehouse = isWarehousePharmacy($pharmacyId) || (int) $pharmacyId === 9 || (int) $pharmacyId === 1;
-        if ($user && ($user->hasRole('Gudang PMI') || $user->hasRole('HO') || $user->hasRole('administrator') || $user->hasRole('Manager') || $user->hasRole('manager') || $user->hasRole('Koordinator'))) {
-            if (!session()->has('ho_pharmacy_id') || in_array((int) session('ho_pharmacy_id'), [1, 9])) {
-                $isWarehouse = true;
-            }
-        }
-
-        $counterPharmacyId = $isWarehouse ? 1 : $pharmacyId;
-        $salesPharmacyId = $isWarehouse ? 1 : $pharmacyId;
-        $warehousePharmacyId = getWarehousePharmacyId();
+        $isWarehouse = $scope['is_warehouse'];
+        $salesPharmacyId = $scope['sales_pharmacy_id'];
+        $warehousePharmacyId = $scope['warehouse_pharmacy_id'];
 
         $yesterday = now()->subDay()->format('Y-m-d');
         $dateFrom = $request->date_from ?: $yesterday;
@@ -1193,27 +1217,9 @@ class OrdersController extends Controller
 
         $salesMap = $salesAggRows->keyBy('medicine_id');
 
-        // Stock Calculation (selaras dengan modal Smart Order):
-        $batchTargetPharmacyId = $isWarehouse ? $warehousePharmacyId : $pharmacyId;
-        $storageStockMap = \App\Models\Batches::where('pharmacy_id', $batchTargetPharmacyId)
-            ->whereIn('medicine_id', $medicineIds)
-            ->selectRaw('medicine_id, SUM(stock) as total')
-            ->groupBy('medicine_id')
-            ->pluck('total', 'medicine_id')
-            ->all();
-
-        $counterStockMap = \App\Models\MedicineTransferItems::join('batches', 'batches.id', '=', 'medicine_transfer_items.batches_id')
-            ->where('batches.pharmacy_id', $counterPharmacyId)
-            ->where('medicine_transfer_items.status', 1)
-            ->where(function ($q) {
-                $q->whereNull('medicine_transfer_items.source_type')
-                  ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
-            })
-            ->whereIn('batches.medicine_id', $medicineIds)
-            ->selectRaw('batches.medicine_id, SUM(medicine_transfer_items.qty) as total')
-            ->groupBy('batches.medicine_id')
-            ->pluck('total', 'batches.medicine_id')
-            ->all();
+        // Stock Calculation (selaras dengan Kartu Stock / StockLedgerService):
+        $stockScopePharmacyId = $isWarehouse ? $warehousePharmacyId : $pharmacyId;
+        $stockMap = app(StockLedgerService::class)->calculateRealtimeStockMap($medicineIds, $stockScopePharmacyId);
 
         // Query Medicines with Factory
         $medicinesQuery = Medicines::query()
@@ -1239,15 +1245,12 @@ class OrdersController extends Controller
 
         $medicines = $medicinesQuery->get();
 
-        $items = $medicines->map(function ($med) use ($salesMap, $storageStockMap, $counterStockMap) {
+        $items = $medicines->map(function ($med) use ($salesMap, $stockMap) {
             $medId = $med->id;
             $totalSoldRange = isset($salesMap[$medId]) ? (int) $salesMap[$medId]->total_sold : 0;
             $sold1M = isset($salesMap[$medId]) ? (int) $salesMap[$medId]->sold_1_month : 0;
             $sold3M = isset($salesMap[$medId]) ? (int) $salesMap[$medId]->sold_3_months : 0;
-
-            $storageStock = (int) ($storageStockMap[$medId] ?? 0);
-            $counterStock = (int) ($counterStockMap[$medId] ?? 0);
-            $totalStock = $storageStock + $counterStock;
+            $totalStock = (int) ($stockMap[(int) $medId] ?? 0);
 
             return [
                 'name' => $med->name,

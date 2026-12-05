@@ -99,6 +99,60 @@ class StockLedgerService
     }
 
     /**
+     * Hitung peta stok real-time per medicine_id sesuai aturan Kartu Stok:
+     * - Cabang (outlet): hanya stok etalase cabang (medicine_transfer_items.qty), tidak menjumlahkan batches.stock.
+     * - Gudang / PMI (9 atau 1): gabungan stok Gudang PMI (batches.stock, pharmacy_id = 9)
+     *   dan stok etalase Pelayanan PMI (medicine_transfer_items.qty, pharmacy_id = 1).
+     *
+     * @param array<int|string> $medicineIds
+     * @return array<int, int>
+     */
+    public function calculateRealtimeStockMap(array $medicineIds, int $pharmacyId): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $medicineIds))));
+        if (empty($ids)) {
+            return [];
+        }
+
+        $warehouseId = getWarehousePharmacyId();
+        $isWarehouse = !isBranchPharmacy($pharmacyId);
+        $counterPharmacyId = $isWarehouse ? 1 : $pharmacyId;
+        $stockMap = array_fill_keys($ids, 0);
+
+        foreach (array_chunk($ids, 1000) as $chunkIds) {
+            if ($isWarehouse) {
+                $storageRows = Batches::where('pharmacy_id', $warehouseId)
+                    ->whereIn('medicine_id', $chunkIds)
+                    ->selectRaw('medicine_id, COALESCE(SUM(stock), 0) as total_qty')
+                    ->groupBy('medicine_id')
+                    ->pluck('total_qty', 'medicine_id');
+
+                foreach ($storageRows as $medId => $qty) {
+                    $stockMap[(int) $medId] = ($stockMap[(int) $medId] ?? 0) + (int) $qty;
+                }
+            }
+
+            $counterRows = MedicineTransferItems::join('batches', 'batches.id', '=', 'medicine_transfer_items.batches_id')
+                ->where('batches.pharmacy_id', $counterPharmacyId)
+                ->whereIn('batches.medicine_id', $chunkIds)
+                ->where('medicine_transfer_items.status', 1)
+                ->where(function ($q) {
+                    $q->whereNull('medicine_transfer_items.source_type')
+                      ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
+                })
+                ->groupBy('batches.medicine_id')
+                ->selectRaw('batches.medicine_id, COALESCE(SUM(medicine_transfer_items.qty), 0) as total_qty')
+                ->pluck('total_qty', 'batches.medicine_id');
+
+            foreach ($counterRows as $medId => $qty) {
+                $stockMap[(int) $medId] = ($stockMap[(int) $medId] ?? 0) + (int) $qty;
+            }
+        }
+
+        return $stockMap;
+    }
+
+    /**
      * Bangun running balance Kartu Stok yang mengunci SO-SALDO-AWAL sebagai patokan maju.
      *
      * @param Collection<int, ItemsLog> $orderedRows
