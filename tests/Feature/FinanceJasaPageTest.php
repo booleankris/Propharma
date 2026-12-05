@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Inertia\Testing\AssertableInertia as Assert;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use Tests\TestCase;
 
 class FinanceJasaPageTest extends TestCase
@@ -496,6 +497,28 @@ class FinanceJasaPageTest extends TestCase
             $this->assertSame(200000.0, (float) $kas['jasa_outflow']);
             $this->assertSame(25000.0, (float) $kas['ongkir_outflow']);
         });
+
+        // Verify Excel export prints reconciliation breakdown section & styles cleanly
+        $exportAll = new KasBankExport([1, 9], [
+            'account_id' => 'all',
+            'direction' => 'ALL',
+            'start_date' => '2026-12-04',
+            'end_date' => '2026-12-04',
+        ]);
+        $rows = $exportAll->array();
+        $netObatRow = collect($rows)->first(fn ($r) => str_starts_with((string) ($r[0] ?? ''), 'ESTIMASI PENJUALAN OBAT NETTO'));
+        $jasaInRow = collect($rows)->first(fn ($r) => ($r[0] ?? '') === 'MASUK • Jasa Masuk (Dari Pasien)');
+        $ongkirOutRow = collect($rows)->first(fn ($r) => ($r[0] ?? '') === 'KELUAR • Talangan Ongkir (Keluar Laci Kas)');
+        $this->assertNotNull($netObatRow);
+        $this->assertSame(100000.0, (float) $netObatRow[7]);
+        $this->assertNotNull($jasaInRow);
+        $this->assertSame(200000.0, (float) $jasaInRow[7]);
+        $this->assertNotNull($ongkirOutRow);
+        $this->assertSame(25000.0, (float) $ongkirOutRow[8]);
+
+        $sheet = (new Spreadsheet())->getActiveSheet();
+        $sheet->fromArray($rows);
+        $exportAll->styles($sheet);
     }
 
     private function createSchema(): void

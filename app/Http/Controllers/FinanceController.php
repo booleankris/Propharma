@@ -3688,10 +3688,16 @@ class FinanceController extends Controller
                 'obat_inflow' => 0.0,
                 'jasa_inflow' => 0.0,
                 'ongkir_inflow' => 0.0,
+                'piutang_inflow' => 0.0,
+                'transfer_inflow' => 0.0,
+                'pendapatan_inflow' => 0.0,
                 'other_inflow' => 0.0,
                 'jasa_outflow' => 0.0,
                 'ongkir_outflow' => 0.0,
                 'retur_outflow' => 0.0,
+                'biaya_outflow' => 0.0,
+                'supplier_outflow' => 0.0,
+                'transfer_outflow' => 0.0,
                 'other_outflow' => 0.0,
                 'net' => 0.0,
                 'txCount' => 0,
@@ -3740,7 +3746,11 @@ class FinanceController extends Controller
             $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
             if (in_array($row->payment_type, ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true)) {
                 $accountStats[$row->account_id]['sales_inflow'] += $amt;
+            } elseif ($row->payment_type === 'PIUTANG') {
+                $accountStats[$row->account_id]['piutang_inflow'] += $amt;
+                $accountStats[$row->account_id]['other_inflow'] += $amt;
             } else {
+                $accountStats[$row->account_id]['pendapatan_inflow'] += $amt;
                 $accountStats[$row->account_id]['other_inflow'] += $amt;
             }
         }
@@ -3767,7 +3777,11 @@ class FinanceController extends Controller
                 $accountStats[$row->account_id]['ongkir_outflow'] += $amt;
             } elseif ($row->payment_type === 'RETUR PENJUALAN') {
                 $accountStats[$row->account_id]['retur_outflow'] += $amt;
+            } elseif ($row->payment_type === 'BIAYA') {
+                $accountStats[$row->account_id]['biaya_outflow'] += $amt;
+                $accountStats[$row->account_id]['other_outflow'] += $amt;
             } else {
+                $accountStats[$row->account_id]['supplier_outflow'] += $amt;
                 $accountStats[$row->account_id]['other_outflow'] += $amt;
             }
         }
@@ -3800,6 +3814,7 @@ class FinanceController extends Controller
             if (isset($accountStats[$row->account_id])) {
                 $amt = (float) $row->total_amount;
                 $accountStats[$row->account_id]['outflow'] += $amt;
+                $accountStats[$row->account_id]['transfer_outflow'] += $amt;
                 $accountStats[$row->account_id]['other_outflow'] += $amt;
                 $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
             }
@@ -3817,6 +3832,7 @@ class FinanceController extends Controller
             if (isset($accountStats[$row->account_id])) {
                 $amt = (float) $row->total_amount;
                 $accountStats[$row->account_id]['inflow'] += $amt;
+                $accountStats[$row->account_id]['transfer_inflow'] += $amt;
                 $accountStats[$row->account_id]['other_inflow'] += $amt;
                 $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
             }
@@ -3896,10 +3912,16 @@ class FinanceController extends Controller
             $st['ongkir_inflow'] = $ongkirIn;
             $st['jasa_inflow'] = $jasaIn;
             $st['obat_inflow'] = $obatIn;
+            $st['piutang_inflow'] = round((float) $st['piutang_inflow'], 2);
+            $st['transfer_inflow'] = round((float) $st['transfer_inflow'], 2);
+            $st['pendapatan_inflow'] = round((float) $st['pendapatan_inflow'], 2);
             $st['other_inflow'] = round((float) $st['other_inflow'], 2);
             $st['jasa_outflow'] = round((float) $st['jasa_outflow'], 2);
             $st['ongkir_outflow'] = round((float) $st['ongkir_outflow'], 2);
             $st['retur_outflow'] = round((float) $st['retur_outflow'], 2);
+            $st['biaya_outflow'] = round((float) $st['biaya_outflow'], 2);
+            $st['supplier_outflow'] = round((float) $st['supplier_outflow'], 2);
+            $st['transfer_outflow'] = round((float) $st['transfer_outflow'], 2);
             $st['other_outflow'] = round((float) $st['other_outflow'], 2);
             $st['net'] = $st['inflow'] - $st['outflow'];
 

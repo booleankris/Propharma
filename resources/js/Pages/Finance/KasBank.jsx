@@ -1761,6 +1761,101 @@ export default function KasBank({
                                     </div>
                                 </div>
                             </div>
+
+                            {(() => {
+                                const statsArr = kasBankSummary?.accountStats || [];
+                                const targetStats = selectedKasBankFilter !== 'all'
+                                    ? statsArr.filter((a) => String(a.id) === String(selectedKasBankFilter))
+                                    : statsArr;
+                                const sumField = (field) => targetStats.reduce((acc, item) => acc + Number(item?.[field] || 0), 0);
+                                const bInflow = sumField('inflow');
+                                const bOutflow = sumField('outflow');
+                                const bObat = sumField('obat_inflow');
+                                const bJasaIn = sumField('jasa_inflow');
+                                const bOngkirIn = sumField('ongkir_inflow');
+                                const bPiutang = sumField('piutang_inflow');
+                                const bTransferIn = sumField('transfer_inflow');
+                                const bPendapatan = sumField('pendapatan_inflow');
+                                const bJasaOut = sumField('jasa_outflow');
+                                const bOngkirOut = sumField('ongkir_outflow');
+                                const bRetur = sumField('retur_outflow');
+                                const bTransferOut = sumField('transfer_outflow');
+                                const bBiaya = sumField('biaya_outflow');
+                                const bSupplier = sumField('supplier_outflow');
+                                const bObatNetto = bObat - bRetur;
+                                const bTargetName = selectedKasBankFilter !== 'all'
+                                    ? (targetStats[0]?.name || 'Rekening Terpilih')
+                                    : 'Semua Rekening Kas & Bank';
+
+                                if (bInflow <= 0 && bOutflow <= 0) return null;
+
+                                const inItems = [
+                                    { label: 'Penjualan Obat (Kasir)', val: bObat, cls: 'text-slate-900', always: true },
+                                    { label: 'Jasa Masuk (Dari Pasien)', val: bJasaIn, cls: 'text-amber-700' },
+                                    { label: 'Ongkir Masuk (Dari Pasien)', val: bOngkirIn, cls: 'text-sky-700' },
+                                    { label: 'Pelunasan Piutang (Kredit Lama)', val: bPiutang, cls: 'text-indigo-700' },
+                                    { label: 'Setor / Tarik / Transfer Masuk', val: bTransferIn, cls: 'text-cyan-700' },
+                                    { label: 'Pendapatan Lain-lain', val: bPendapatan, cls: 'text-emerald-700' },
+                                ].filter((x) => x.always || x.val > 0);
+
+                                const outItems = [
+                                    { label: 'Penyerahan Jasa (Numpang Lewat / Talangan Laci)', val: bJasaOut, cls: 'text-amber-700' },
+                                    { label: 'Talangan Ongkir (Keluar Laci Kas)', val: bOngkirOut, cls: 'text-sky-700' },
+                                    { label: 'Retur Penjualan (Refund)', val: bRetur, cls: 'text-rose-700' },
+                                    { label: 'Setor ke Bank / Tarik / Transfer Keluar', val: bTransferOut, cls: 'text-slate-700' },
+                                    { label: 'Biaya Operasional Toko', val: bBiaya, cls: 'text-rose-700' },
+                                    { label: 'Pembayaran Supplier (Hutang / Cash / Konsinyasi)', val: bSupplier, cls: 'text-rose-700' },
+                                ].filter((x) => x.val > 0);
+
+                                return (
+                                    <div className="rounded-xl bg-white border border-slate-200/90 p-3.5 space-y-2.5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                                            <div>
+                                                <div className="text-xs font-bold text-slate-900">
+                                                    Rincian Penyusun Keluar &amp; Masuk: <span className="text-blue-700">{bTargetName}</span>
+                                                </div>
+                                                <div className="text-[10.5px] text-slate-500">
+                                                    Penjelasan rincian rupiah penyebab angka Kas &amp; Bank berbeda dari Total di Laporan Pembayaran (ikut tercetak di bagian bawah Export Excel).
+                                                </div>
+                                            </div>
+                                            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-xs tabular-nums">
+                                                <span className="text-emerald-800 font-medium">Estimasi Penjualan Obat Netto (Obat - Retur):</span>
+                                                <strong className="text-emerald-900 font-extrabold">{formatRupiah(bObatNetto)}</strong>
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] tabular-nums">
+                                            <div className="rounded-lg bg-emerald-50/40 border border-emerald-200/70 p-2.5 space-y-1">
+                                                <div className="flex items-center justify-between font-bold text-emerald-800 pb-1 border-b border-emerald-200/60">
+                                                    <span>Rincian Total Masuk</span>
+                                                    <span>+{formatRupiah(bInflow)}</span>
+                                                </div>
+                                                {inItems.map((row) => (
+                                                    <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
+                                                        <span>{row.label}</span>
+                                                        <strong className={row.cls}>{formatRupiah(row.val)}</strong>
+                                                    </div>
+                                                ))}
+                                            </div>
+
+                                            <div className="rounded-lg bg-rose-50/40 border border-rose-200/70 p-2.5 space-y-1">
+                                                <div className="flex items-center justify-between font-bold text-rose-800 pb-1 border-b border-rose-200/60">
+                                                    <span>Rincian Total Keluar</span>
+                                                    <span>-{formatRupiah(bOutflow)}</span>
+                                                </div>
+                                                {outItems.length > 0 ? outItems.map((row) => (
+                                                    <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
+                                                        <span>{row.label}</span>
+                                                        <strong className={row.cls}>-{formatRupiah(row.val)}</strong>
+                                                    </div>
+                                                )) : (
+                                                    <div className="text-slate-400 italic">Tidak ada mutasi keluar pada filter ini.</div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
                         </div>
                     );
                 })()}

@@ -31,6 +31,10 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
     protected ?int $netRow = null;
     protected ?int $balanceRow = null;
     protected float $closingBalanceValue = 0.0;
+    protected ?int $breakdownTitleRow = null;
+    protected ?int $breakdownHeaderRow = null;
+    protected array $breakdownDataRows = [];
+    protected array $breakdownBridgeRows = [];
 
     public function __construct(array $targetPharmacyIds, array $filters = [], ?Pharmacies $activePharmacy = null)
     {
@@ -174,31 +178,48 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
 
         // 5. Format Data Rows
         $expandedRows = [];
+        $paymentPairs = [];
         $targetAccId = $filterAccountId;
 
         foreach ($payments as $p) {
             $isTransfer = in_array($p->payment_type, FinanceAccountBalanceResolver::TRANSFER_TYPES, true);
 
             if (!$isTransfer) {
-                $expandedRows[] = $this->formatRowData($p, $targetAccId);
+                $row = $this->formatRowData($p, $targetAccId);
+                $expandedRows[] = $row;
+                $paymentPairs[] = [$row, $p];
             } elseif ($targetAccId) {
-                $expandedRows[] = $this->formatRowData($p, $targetAccId);
+                $row = $this->formatRowData($p, $targetAccId);
+                $expandedRows[] = $row;
+                $paymentPairs[] = [$row, $p];
             } elseif ($filterDirection === 'IN') {
                 if ($p->transfer_account_id) {
-                    $expandedRows[] = $this->formatRowData($p, $p->transfer_account_id);
+                    $row = $this->formatRowData($p, $p->transfer_account_id);
+                    $expandedRows[] = $row;
+                    $paymentPairs[] = [$row, $p];
                 }
             } elseif ($filterDirection === 'OUT') {
-                $expandedRows[] = $this->formatRowData($p, null);
+                $row = $this->formatRowData($p, null);
+                $expandedRows[] = $row;
+                $paymentPairs[] = [$row, $p];
             } else {
                 // Tampilkan dua sisi mutasi transfer antar akun agar buku kas & bank balance
-                $expandedRows[] = $this->formatRowData($p, null);
+                $outRow = $this->formatRowData($p, null);
+                $expandedRows[] = $outRow;
+                $paymentPairs[] = [$outRow, $p];
                 if ($p->transfer_account_id) {
-                    $expandedRows[] = $this->formatRowData($p, $p->transfer_account_id);
+                    $inRow = $this->formatRowData($p, $p->transfer_account_id);
+                    $expandedRows[] = $inRow;
+                    $paymentPairs[] = [$inRow, $p];
                 }
             }
         }
 
         $this->dataRowCount = count($expandedRows);
+        $this->breakdownTitleRow = null;
+        $this->breakdownHeaderRow = null;
+        $this->breakdownDataRows = [];
+        $this->breakdownBridgeRows = [];
 
         $closingDate = $this->resolveClosingDate($endDate, $startDate);
         $balanceSummary = $this->buildClosingBalanceRow($selectedAccount, $closingDate);
@@ -282,7 +303,222 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
 
         $rows[] = $balanceSummary;
 
+        // 6. Rincian Penyusun Keluar & Masuk (Rekonsiliasi Selisih ke Laporan Pembayaran)
+        $reconciliation = $this->buildReconciliationSummaryRows($paymentPairs, $totalMasuk, $totalKeluar, count($rows) + 1);
+        foreach ($reconciliation as $recRow) {
+            $rows[] = $recRow;
+        }
+
         return $rows;
+    }
+
+    /**
+     * Susun ringkasan kategori Masuk & Keluar di bagian bawah Excel agar selisih dengan Laporan Pembayaran langsung terlihat.
+     */
+    protected function buildReconciliationSummaryRows(array $paymentPairs, float $totalMasuk, float $totalKeluar, int $nextRowNum): array
+    {
+        $inBuckets = [
+            'obat' => ['label' => 'Penjualan Obat (Kasir)', 'note' => 'Komponen inti untuk dicocokkan dengan Total Netto di Laporan Pembayaran', 'amount' => 0.0, 'count' => 0],
+            'jasa_in' => ['label' => 'Jasa Masuk (Dari Pasien)', 'note' => 'Dipisah ke baris TOTAL JASA & ONGKIR pada Laporan Pembayaran', 'amount' => 0.0, 'count' => 0],
+            'ongkir_in' => ['label' => 'Ongkir Masuk (Dari Pasien)', 'note' => 'Dipisah ke baris TOTAL JASA & ONGKIR pada Laporan Pembayaran', 'amount' => 0.0, 'count' => 0],
+            'piutang' => ['label' => 'Pelunasan Piutang (Kredit Lama)', 'note' => 'Pembayaran tagihan kredit lama (bukan omzet kasir periode ini)', 'amount' => 0.0, 'count' => 0],
+            'transfer_in' => ['label' => 'Transfer / Tarik Tunai / Setor Masuk', 'note' => 'Perpindahan saldo antar rekening kas & bank (bukan penjualan)', 'amount' => 0.0, 'count' => 0],
+            'pendapatan' => ['label' => 'Pendapatan Lain-lain', 'note' => 'Penerimaan di luar transaksi kasir', 'amount' => 0.0, 'count' => 0],
+        ];
+
+        $outBuckets = [
+            'jasa_out' => ['label' => 'Penyerahan Jasa (Numpang Lewat / Talangan Laci)', 'note' => 'Pembayaran jasa dari Kas Apotek (termasuk talangan transaksi QRIS/Transfer Bank)', 'amount' => 0.0, 'count' => 0],
+            'ongkir_out' => ['label' => 'Talangan Ongkir (Keluar Laci Kas)', 'note' => 'Pembayaran ongkir dari Kas Apotek (termasuk ongkir QRIS/Transfer Bank)', 'amount' => 0.0, 'count' => 0],
+            'retur' => ['label' => 'Retur Penjualan (Refund Kas / Bank)', 'note' => 'Di Laporan Pembayaran langsung memotong angka Total Netto', 'amount' => 0.0, 'count' => 0],
+            'transfer_out' => ['label' => 'Setor Kas ke Bank / Tarik / Transfer Keluar', 'note' => 'Perpindahan dana antar rekening kas & bank', 'amount' => 0.0, 'count' => 0],
+            'biaya' => ['label' => 'Biaya Operasional Toko', 'note' => 'Pengeluaran beban toko (tidak tercatat di Laporan Pembayaran)', 'amount' => 0.0, 'count' => 0],
+            'supplier' => ['label' => 'Pembayaran Supplier / PBF (Hutang / Cash / Konsinyasi)', 'note' => 'Pembelian & pelunasan ke supplier (tidak tercatat di Laporan Pembayaran)', 'amount' => 0.0, 'count' => 0],
+        ];
+
+        $hasServicesTable = Schema::hasTable('transaction_services');
+
+        foreach ($paymentPairs as [$item, $p]) {
+            if (($item['category_type'] ?? null) === 'PENYESUAIAN SALDO' || ($item['direction'] ?? '') === 'OPENING') {
+                continue;
+            }
+
+            $amt = (float) ($item['amount'] ?? 0);
+            if ($amt <= 0) {
+                continue;
+            }
+
+            $type = (string) ($item['category_type'] ?? '');
+            if (($item['direction'] ?? '') === 'IN') {
+                if (in_array($type, ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true)) {
+                    $notesLower = mb_strtolower(trim((string) ($p->notes ?? '')));
+                    if (str_starts_with($notesLower, 'penerimaan talangan ongkir')) {
+                        $inBuckets['ongkir_in']['amount'] += $amt;
+                        $inBuckets['ongkir_in']['count']++;
+                    } elseif ($p->transaction && (($hasServicesTable && $p->transaction->service) || strtoupper(trim((string) ($p->transaction->transaction_type ?? ''))) === 'JASA')) {
+                        $svcPrice = ($hasServicesTable && $p->transaction->service) ? (float) ($p->transaction->service->price ?? 0) : 0.0;
+                        $jasaPortion = $svcPrice > 0 ? min($amt, $svcPrice) : $amt;
+                        $obatPortion = round(max(0.0, $amt - $jasaPortion), 2);
+                        if ($jasaPortion > 0) {
+                            $inBuckets['jasa_in']['amount'] += $jasaPortion;
+                            $inBuckets['jasa_in']['count']++;
+                        }
+                        if ($obatPortion > 0) {
+                            $inBuckets['obat']['amount'] += $obatPortion;
+                            $inBuckets['obat']['count']++;
+                        }
+                    } else {
+                        $inBuckets['obat']['amount'] += $amt;
+                        $inBuckets['obat']['count']++;
+                    }
+                } elseif ($type === 'PIUTANG') {
+                    $inBuckets['piutang']['amount'] += $amt;
+                    $inBuckets['piutang']['count']++;
+                } elseif ($type === 'PENDAPATAN') {
+                    $inBuckets['pendapatan']['amount'] += $amt;
+                    $inBuckets['pendapatan']['count']++;
+                } else {
+                    $inBuckets['transfer_in']['amount'] += $amt;
+                    $inBuckets['transfer_in']['count']++;
+                }
+            } elseif (($item['direction'] ?? '') === 'OUT') {
+                if ($type === 'JASA') {
+                    $outBuckets['jasa_out']['amount'] += $amt;
+                    $outBuckets['jasa_out']['count']++;
+                } elseif ($type === 'ONGKIR') {
+                    $outBuckets['ongkir_out']['amount'] += $amt;
+                    $outBuckets['ongkir_out']['count']++;
+                } elseif ($type === 'RETUR PENJUALAN') {
+                    $outBuckets['retur']['amount'] += $amt;
+                    $outBuckets['retur']['count']++;
+                } elseif ($type === 'BIAYA') {
+                    $outBuckets['biaya']['amount'] += $amt;
+                    $outBuckets['biaya']['count']++;
+                } elseif (in_array($type, ['KREDIT', 'CASH', 'KONSINYASI'], true)) {
+                    $outBuckets['supplier']['amount'] += $amt;
+                    $outBuckets['supplier']['count']++;
+                } else {
+                    $outBuckets['transfer_out']['amount'] += $amt;
+                    $outBuckets['transfer_out']['count']++;
+                }
+            }
+        }
+
+        $sectionRows = [];
+        $sectionRows[] = array_fill(0, 10, '');
+        $r = $nextRowNum + 1;
+
+        $this->breakdownTitleRow = $r++;
+        $sectionRows[] = array_merge(['RINCIAN PENYUSUN KELUAR & MASUK (PENJELASAN SELISIH KE LAPORAN PEMBAYARAN)'], array_fill(0, 9, ''));
+
+        $this->breakdownHeaderRow = $r++;
+        $sectionRows[] = [
+            'Kategori Penyusun Mutasi',
+            '',
+            '',
+            '',
+            '',
+            'Keterangan / Perbandingan ke Laporan Pembayaran',
+            '',
+            'Masuk (Rp)',
+            'Keluar (Rp)',
+            'Jml Mutasi',
+        ];
+
+        foreach ($inBuckets as $key => $b) {
+            $val = round($b['amount'], 2);
+            if ($val <= 0 && !($key === 'obat' && $totalMasuk > 0)) {
+                continue;
+            }
+            $this->breakdownDataRows[] = $r++;
+            $sectionRows[] = [
+                'MASUK • ' . $b['label'],
+                '',
+                '',
+                '',
+                '',
+                $b['note'],
+                '',
+                $val,
+                0,
+                $b['count'] . ' baris',
+            ];
+        }
+
+        foreach ($outBuckets as $b) {
+            $val = round($b['amount'], 2);
+            if ($val <= 0) {
+                continue;
+            }
+            $this->breakdownDataRows[] = $r++;
+            $sectionRows[] = [
+                'KELUAR • ' . $b['label'],
+                '',
+                '',
+                '',
+                '',
+                $b['note'],
+                '',
+                0,
+                $val,
+                $b['count'] . ' baris',
+            ];
+        }
+
+        $obatMasuk = round($inBuckets['obat']['amount'], 2);
+        $returKeluar = round($outBuckets['retur']['amount'], 2);
+        $obatNetto = round($obatMasuk - $returKeluar, 2);
+        $nonObatMasuk = round(max(0.0, $totalMasuk - $obatMasuk), 2);
+        $nonReturKeluar = round(max(0.0, $totalKeluar - $returKeluar), 2);
+
+        if ($totalMasuk > 0 || $returKeluar > 0) {
+            $this->breakdownBridgeRows[] = ['row' => $r++, 'type' => 'net_obat'];
+            $sectionRows[] = [
+                'ESTIMASI PENJUALAN OBAT NETTO (Obat Masuk - Retur)',
+                '',
+                '',
+                '',
+                '',
+                'Angka acuan untuk dicocokkan ke Total Kas / Bank pada Laporan Pembayaran',
+                '',
+                $obatNetto,
+                0,
+                'Acuan Obat',
+            ];
+        }
+
+        if ($nonObatMasuk > 0) {
+            $this->breakdownBridgeRows[] = ['row' => $r++, 'type' => 'non_obat_in'];
+            $sectionRows[] = [
+                'SELISIH MASUK NON-OBAT (Jasa + Ongkir + Piutang + Transfer + Pendapatan)',
+                '',
+                '',
+                '',
+                '',
+                'Total pemasukan non-obat yang membuat Total Masuk Kas/Bank > Laporan Pembayaran',
+                '',
+                $nonObatMasuk,
+                0,
+                'Non-Obat (+)',
+            ];
+        }
+
+        if ($nonReturKeluar > 0) {
+            $this->breakdownBridgeRows[] = ['row' => $r++, 'type' => 'non_obat_out'];
+            $sectionRows[] = [
+                'PENGELUARAN TALANGAN & NON-PENJUALAN (Jasa + Ongkir + Biaya + Supplier + Setor)',
+                '',
+                '',
+                '',
+                '',
+                'Uang keluar operasional/talangan bank yang mengurangi Arus Kas Bersih',
+                '',
+                0,
+                $nonReturKeluar,
+                'Pengeluaran (-)',
+            ];
+        }
+
+        return $sectionRows;
     }
 
     /**
@@ -712,6 +948,95 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                 'value_text' => $isNegative ? 'B91C1C' : '047857',
                 'tag_text' => $isNegative ? 'B91C1C' : '047857',
             ], true);
+        }
+
+        // 7. Reconciliation Summary Section Styling
+        if ($this->breakdownTitleRow !== null) {
+            $tRow = $this->breakdownTitleRow;
+            $sheet->mergeCells("A{$tRow}:J{$tRow}");
+            $sheet->getStyle("A{$tRow}:J{$tRow}")->applyFromArray([
+                'font' => ['bold' => true, 'size' => 11, 'color' => ['rgb' => '0F172A']],
+                'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'FEF3C7']],
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_LEFT, 'vertical' => Alignment::VERTICAL_CENTER],
+                'borders' => [
+                    'allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => 'F59E0B']],
+                ],
+            ]);
+            $sheet->getRowDimension($tRow)->setRowHeight(24);
+        }
+
+        if ($this->breakdownHeaderRow !== null) {
+            $hRow = $this->breakdownHeaderRow;
+            $sheet->mergeCells("A{$hRow}:E{$hRow}");
+            $sheet->mergeCells("F{$hRow}:G{$hRow}");
+            $sheet->getStyle("A{$hRow}:J{$hRow}")->applyFromArray([
+                'font' => ['bold' => true, 'size' => 10, 'color' => ['rgb' => 'FFFFFF']],
+                'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '334155']],
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER, 'vertical' => Alignment::VERTICAL_CENTER],
+                'borders' => [
+                    'allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => '1E293B']],
+                ],
+            ]);
+            $sheet->getRowDimension($hRow)->setRowHeight(22);
+        }
+
+        foreach ($this->breakdownDataRows as $dRow) {
+            $sheet->mergeCells("A{$dRow}:E{$dRow}");
+            $sheet->mergeCells("F{$dRow}:G{$dRow}");
+            $sheet->getStyle("A{$dRow}:J{$dRow}")->applyFromArray([
+                'borders' => [
+                    'allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => 'CBD5E1']],
+                ],
+                'alignment' => ['vertical' => Alignment::VERTICAL_CENTER],
+                'font' => ['size' => 9],
+            ]);
+            $sheet->getStyle("A{$dRow}:E{$dRow}")->applyFromArray([
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_LEFT],
+                'font' => ['bold' => true, 'color' => ['rgb' => '1E293B']],
+            ]);
+            $sheet->getStyle("F{$dRow}:G{$dRow}")->applyFromArray([
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_LEFT, 'wrapText' => true],
+                'font' => ['color' => ['rgb' => '475569']],
+            ]);
+            $sheet->getStyle("H{$dRow}")->applyFromArray([
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
+                'numberFormat' => ['formatCode' => '#,##0'],
+                'font' => ['bold' => true, 'color' => ['rgb' => '059669']],
+            ]);
+            $sheet->getStyle("I{$dRow}")->applyFromArray([
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
+                'numberFormat' => ['formatCode' => '#,##0'],
+                'font' => ['bold' => true, 'color' => ['rgb' => 'DC2626']],
+            ]);
+            $sheet->getStyle("J{$dRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getRowDimension($dRow)->setRowHeight(22);
+        }
+
+        foreach ($this->breakdownBridgeRows as $bridge) {
+            $bRow = $bridge['row'];
+            $isNetObat = $bridge['type'] === 'net_obat';
+            $isNonObatIn = $bridge['type'] === 'non_obat_in';
+            $fill = $isNetObat ? 'DCFCE7' : ($isNonObatIn ? 'EFF6FF' : 'FEF2F2');
+            $border = $isNetObat ? '16A34A' : ($isNonObatIn ? '3B82F6' : 'EF4444');
+            $textColor = $isNetObat ? '14532D' : ($isNonObatIn ? '1E3A8A' : '7F1D1D');
+
+            $sheet->mergeCells("A{$bRow}:E{$bRow}");
+            $sheet->mergeCells("F{$bRow}:G{$bRow}");
+            $sheet->getStyle("A{$bRow}:J{$bRow}")->applyFromArray([
+                'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => $fill]],
+                'borders' => [
+                    'allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $border]],
+                ],
+                'font' => ['bold' => true, 'size' => 9, 'color' => ['rgb' => $textColor]],
+                'alignment' => ['vertical' => Alignment::VERTICAL_CENTER],
+            ]);
+            $sheet->getStyle("F{$bRow}:G{$bRow}")->getAlignment()->setWrapText(true);
+            $sheet->getStyle("H{$bRow}:I{$bRow}")->applyFromArray([
+                'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
+                'numberFormat' => ['formatCode' => '#,##0'],
+            ]);
+            $sheet->getStyle("J{$bRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getRowDimension($bRow)->setRowHeight(24);
         }
 
         return [];
