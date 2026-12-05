@@ -3684,6 +3684,15 @@ class FinanceController extends Controller
                 'account_number' => $acc->account_number,
                 'inflow' => 0.0,
                 'outflow' => 0.0,
+                'sales_inflow' => 0.0,
+                'obat_inflow' => 0.0,
+                'jasa_inflow' => 0.0,
+                'ongkir_inflow' => 0.0,
+                'other_inflow' => 0.0,
+                'jasa_outflow' => 0.0,
+                'ongkir_outflow' => 0.0,
+                'retur_outflow' => 0.0,
+                'other_outflow' => 0.0,
                 'net' => 0.0,
                 'txCount' => 0,
                 'sharePercent' => 0,
@@ -3699,6 +3708,14 @@ class FinanceController extends Controller
                 'closingDateLabel' => $closingDateLabel,
                 'totalMasuk' => 0,
                 'totalKeluar' => 0,
+                'totalObatInflow' => 0.0,
+                'totalJasaInflow' => 0.0,
+                'totalOngkirInflow' => 0.0,
+                'totalOtherInflow' => 0.0,
+                'totalJasaOutflow' => 0.0,
+                'totalOngkirOutflow' => 0.0,
+                'totalReturOutflow' => 0.0,
+                'totalOtherOutflow' => 0.0,
                 'netCashflow' => 0,
                 'totalFlowVolume' => 0,
                 'accountStats' => [],
@@ -3707,33 +3724,51 @@ class FinanceController extends Controller
 
         // 1. Inflows: PIUTANG, PENDAPATAN, PENJUALAN TUNAI, PENJUALAN NON TUNAI
         $regularInflowsQuery = FinancePayment::query()
-            ->select('account_id', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
+            ->select('account_id', 'payment_type', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('account_id', $accountIds)
             ->whereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($regularInflowsQuery, $targetPharmacyIds);
-        $regularInflows = $regularInflowsQuery->groupBy('account_id')->get();
+        $regularInflows = $regularInflowsQuery->groupBy('account_id', 'payment_type')->get();
 
         foreach ($regularInflows as $row) {
-            if (isset($accountStats[$row->account_id])) {
-                $accountStats[$row->account_id]['inflow'] += (float) $row->total_amount;
-                $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
+            if (!isset($accountStats[$row->account_id])) {
+                continue;
+            }
+            $amt = (float) $row->total_amount;
+            $accountStats[$row->account_id]['inflow'] += $amt;
+            $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
+            if (in_array($row->payment_type, ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true)) {
+                $accountStats[$row->account_id]['sales_inflow'] += $amt;
+            } else {
+                $accountStats[$row->account_id]['other_inflow'] += $amt;
             }
         }
 
         // 2. Outflows: KREDIT, CASH, KONSINYASI, BIAYA, RETUR PENJUALAN, ONGKIR, JASA
         $regularOutflowsQuery = FinancePayment::query()
-            ->select('account_id', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
+            ->select('account_id', 'payment_type', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('account_id', $accountIds)
             ->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($regularOutflowsQuery, $targetPharmacyIds);
-        $regularOutflows = $regularOutflowsQuery->groupBy('account_id')->get();
+        $regularOutflows = $regularOutflowsQuery->groupBy('account_id', 'payment_type')->get();
 
         foreach ($regularOutflows as $row) {
-            if (isset($accountStats[$row->account_id])) {
-                $accountStats[$row->account_id]['outflow'] += (float) $row->total_amount;
-                $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
+            if (!isset($accountStats[$row->account_id])) {
+                continue;
+            }
+            $amt = (float) $row->total_amount;
+            $accountStats[$row->account_id]['outflow'] += $amt;
+            $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
+            if ($row->payment_type === 'JASA') {
+                $accountStats[$row->account_id]['jasa_outflow'] += $amt;
+            } elseif ($row->payment_type === 'ONGKIR') {
+                $accountStats[$row->account_id]['ongkir_outflow'] += $amt;
+            } elseif ($row->payment_type === 'RETUR PENJUALAN') {
+                $accountStats[$row->account_id]['retur_outflow'] += $amt;
+            } else {
+                $accountStats[$row->account_id]['other_outflow'] += $amt;
             }
         }
 
@@ -3763,7 +3798,9 @@ class FinanceController extends Controller
 
         foreach ($transfersOut as $row) {
             if (isset($accountStats[$row->account_id])) {
-                $accountStats[$row->account_id]['outflow'] += (float) $row->total_amount;
+                $amt = (float) $row->total_amount;
+                $accountStats[$row->account_id]['outflow'] += $amt;
+                $accountStats[$row->account_id]['other_outflow'] += $amt;
                 $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
             }
         }
@@ -3778,19 +3815,104 @@ class FinanceController extends Controller
 
         foreach ($transfersIn as $row) {
             if (isset($accountStats[$row->account_id])) {
-                $accountStats[$row->account_id]['inflow'] += (float) $row->total_amount;
+                $amt = (float) $row->total_amount;
+                $accountStats[$row->account_id]['inflow'] += $amt;
+                $accountStats[$row->account_id]['other_inflow'] += $amt;
                 $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
+            }
+        }
+
+        // 5. Breakdown Penjualan Masuk: pisahkan Ongkir Masuk & Jasa Masuk per rekening agar mudah dicocokkan ke Laporan Pembayaran
+        $ongkirInflowsQuery = FinancePayment::query()
+            ->select('account_id', DB::raw('SUM(amount) as total_amount'))
+            ->whereIn('account_id', $accountIds)
+            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
+            ->whereBetween('payment_date', [$monthStart, $monthEnd])
+            ->whereRaw("LOWER(COALESCE(notes, '')) LIKE ?", ['penerimaan talangan ongkir%']);
+        $this->applyMutasiBranchScope($ongkirInflowsQuery, $targetPharmacyIds);
+        foreach ($ongkirInflowsQuery->groupBy('account_id')->get() as $row) {
+            if (isset($accountStats[$row->account_id])) {
+                $accountStats[$row->account_id]['ongkir_inflow'] += (float) $row->total_amount;
+            }
+        }
+
+        $hasTxTypeCol = Schema::hasTable('medicine_transactions') && Schema::hasColumn('medicine_transactions', 'transaction_type');
+        $hasServicesTable = Schema::hasTable('transaction_services');
+        if ($hasTxTypeCol || $hasServicesTable) {
+            $jasaInflowQuery = FinancePayment::query()
+                ->when($hasServicesTable, fn($q) => $q->with('transaction.service'), fn($q) => $q->with('transaction'))
+                ->whereIn('account_id', $accountIds)
+                ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
+                ->whereBetween('payment_date', [$monthStart, $monthEnd])
+                ->where(function ($q) {
+                    $q->whereNull('notes')
+                        ->orWhereRaw("LOWER(notes) NOT LIKE ?", ['penerimaan talangan ongkir%']);
+                })
+                ->whereHas('transaction', function ($txQ) use ($hasTxTypeCol, $hasServicesTable) {
+                    $txQ->where(function ($sub) use ($hasTxTypeCol, $hasServicesTable) {
+                        if ($hasTxTypeCol) {
+                            $sub->where('transaction_type', 'JASA');
+                        }
+                        if ($hasServicesTable) {
+                            $hasTxTypeCol
+                                ? $sub->orWhereHas('service')
+                                : $sub->whereHas('service');
+                        }
+                    });
+                });
+            $this->applyMutasiBranchScope($jasaInflowQuery, $targetPharmacyIds);
+
+            foreach ($jasaInflowQuery->get() as $p) {
+                if (!isset($accountStats[$p->account_id])) {
+                    continue;
+                }
+                $servicePrice = ($hasServicesTable && $p->transaction?->service)
+                    ? (float) ($p->transaction->service->price ?? 0)
+                    : 0.0;
+                $payAmount = (float) $p->amount;
+                $jasaPortion = $servicePrice > 0 ? min($payAmount, $servicePrice) : $payAmount;
+                $accountStats[$p->account_id]['jasa_inflow'] += $jasaPortion;
             }
         }
 
         $totalMasuk = 0.0;
         $totalKeluar = 0.0;
+        $totalObatInflow = 0.0;
+        $totalJasaInflow = 0.0;
+        $totalOngkirInflow = 0.0;
+        $totalOtherInflow = 0.0;
+        $totalJasaOutflow = 0.0;
+        $totalOngkirOutflow = 0.0;
+        $totalReturOutflow = 0.0;
+        $totalOtherOutflow = 0.0;
         $statsList = array_values($accountStats);
 
         foreach ($statsList as &$st) {
+            $salesIn = (float) $st['sales_inflow'];
+            $ongkirIn = round(min($salesIn, (float) $st['ongkir_inflow']), 2);
+            $jasaIn = round(min(max(0.0, $salesIn - $ongkirIn), (float) $st['jasa_inflow']), 2);
+            $obatIn = round(max(0.0, $salesIn - $ongkirIn - $jasaIn), 2);
+
+            $st['ongkir_inflow'] = $ongkirIn;
+            $st['jasa_inflow'] = $jasaIn;
+            $st['obat_inflow'] = $obatIn;
+            $st['other_inflow'] = round((float) $st['other_inflow'], 2);
+            $st['jasa_outflow'] = round((float) $st['jasa_outflow'], 2);
+            $st['ongkir_outflow'] = round((float) $st['ongkir_outflow'], 2);
+            $st['retur_outflow'] = round((float) $st['retur_outflow'], 2);
+            $st['other_outflow'] = round((float) $st['other_outflow'], 2);
             $st['net'] = $st['inflow'] - $st['outflow'];
+
             $totalMasuk += $st['inflow'];
             $totalKeluar += $st['outflow'];
+            $totalObatInflow += $st['obat_inflow'];
+            $totalJasaInflow += $st['jasa_inflow'];
+            $totalOngkirInflow += $st['ongkir_inflow'];
+            $totalOtherInflow += $st['other_inflow'];
+            $totalJasaOutflow += $st['jasa_outflow'];
+            $totalOngkirOutflow += $st['ongkir_outflow'];
+            $totalReturOutflow += $st['retur_outflow'];
+            $totalOtherOutflow += $st['other_outflow'];
         }
         unset($st);
 
@@ -3809,6 +3931,14 @@ class FinanceController extends Controller
             'closingDateLabel' => $closingDateLabel,
             'totalMasuk' => $totalMasuk,
             'totalKeluar' => $totalKeluar,
+            'totalObatInflow' => round($totalObatInflow, 2),
+            'totalJasaInflow' => round($totalJasaInflow, 2),
+            'totalOngkirInflow' => round($totalOngkirInflow, 2),
+            'totalOtherInflow' => round($totalOtherInflow, 2),
+            'totalJasaOutflow' => round($totalJasaOutflow, 2),
+            'totalOngkirOutflow' => round($totalOngkirOutflow, 2),
+            'totalReturOutflow' => round($totalReturOutflow, 2),
+            'totalOtherOutflow' => round($totalOtherOutflow, 2),
             'netCashflow' => $totalMasuk - $totalKeluar,
             'totalFlowVolume' => $totalFlowVolume,
             'accountStats' => $statsList,

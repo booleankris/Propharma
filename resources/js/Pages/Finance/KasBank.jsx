@@ -40,6 +40,7 @@ import {
     Wallet,
     Stethoscope,
     EyeOff,
+    Truck,
 } from 'lucide-react';
 
 const MONTH_OPTIONS = [
@@ -1618,76 +1619,151 @@ export default function KasBank({
                     </div>
                 </div>
 
-                {/* 1B. RINGKASAN RIIL JASA (TANPA NUMPANG LEWAT) */}
-                {jasaSummary && (
-                    <div className="bg-gradient-to-r from-amber-50/90 via-white to-white rounded-2xl border border-amber-200/90 p-4 sm:px-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                        <div className="flex items-start gap-3">
-                            <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                                <Stethoscope className="w-5 h-5" />
-                            </div>
-                            <div>
-                                <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="text-xs font-bold text-slate-900">
-                                        Total Riil Jasa Masuk ({monthLabel}):
-                                    </span>
-                                    <span className="text-base font-extrabold text-amber-700 tabular-nums">
-                                        {formatRupiah(jasaSummary.totalJasaMasuk || 0)}
-                                    </span>
-                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
-                                        {jasaSummary.paidCount || 0} transaksi lunas
-                                    </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 mt-1">
-                                    <span>Tunai: <strong className="text-emerald-700">{formatRupiah(jasaSummary.jasaTunai || 0)}</strong></span>
-                                    <span className="text-slate-300">•</span>
-                                    <span>Non-Tunai: <strong className="text-blue-700">{formatRupiah(jasaSummary.jasaNonTunai || 0)}</strong></span>
-                                    {(jasaSummary.totalObatTerkait || 0) > 0 && (
-                                        <>
-                                            <span className="text-slate-300">•</span>
-                                            <span>Obat Terkait: <strong className="text-slate-800">{formatRupiah(jasaSummary.totalObatTerkait)}</strong></span>
-                                        </>
-                                    )}
-                                    {(jasaSummary.jasaBelumLunas || 0) > 0 && (
-                                        <>
-                                            <span className="text-slate-300">•</span>
-                                            <span>Belum Lunas: <strong className="text-rose-600">{formatRupiah(jasaSummary.jasaBelumLunas)}</strong></span>
-                                        </>
-                                    )}
-                                </div>
-                                <p className="text-[11px] text-slate-500 mt-1">
-                                    Nominal Jasa dihitung 1x per transaksi tanpa terpengaruh baris keluar penyeimbang di Kas Apotek (&ldquo;numpang lewat&rdquo;).
-                                </p>
-                            </div>
-                        </div>
+                {/* 1B. RINGKASAN JASA & ONGKIR (COCOKKAN DENGAN LAPORAN PEMBAYARAN) */}
+                {jasaSummary && (() => {
+                    const kasBankJasaIn = Number(kasBankSummary.totalJasaInflow ?? jasaSummary.totalJasaMasuk ?? 0);
+                    const kasBankJasaOut = Number(kasBankSummary.totalJasaOutflow || 0);
+                    const laporanJasa = Number(jasaSummary.laporanJasaTotal ?? jasaSummary.totalJasaMasuk ?? 0);
+                    const diffJasa = Math.round(kasBankJasaIn - laporanJasa);
 
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    const nextVal = !hideJasaPassthrough;
-                                    setHideJasaPassthrough(nextVal);
-                                    setMutasiCurrentPage(1);
-                                    applyFilters({ hide_jasa_passthrough: nextVal, page: 1 });
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${hideJasaPassthrough
-                                    ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50 hover:border-amber-300'
-                                    }`}
-                                title="Sembunyikan baris pengeluaran penyerahan Jasa dari Kas Apotek (numpang lewat) pada tabel mutasi di bawah"
-                            >
-                                <EyeOff className="w-3.5 h-3.5" />
-                                <span>{hideJasaPassthrough ? 'Mode: Numpang Lewat Disembunyikan' : 'Sembunyikan Numpang Lewat Jasa'}</span>
-                            </button>
-                            <Link
-                                href="/finance/jasa"
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition shadow-xs"
-                            >
-                                <span>Buka Halaman Jasa</span>
-                                <ChevronRight className="w-3.5 h-3.5" />
-                            </Link>
+                    const kasBankOngkirIn = Number(kasBankSummary.totalOngkirInflow || 0);
+                    const kasBankOngkirOut = Number(kasBankSummary.totalOngkirOutflow || 0);
+                    const laporanOngkir = Number(jasaSummary.laporanOngkirTotal || 0);
+                    const diffOngkir = Math.round(kasBankOngkirIn - laporanOngkir);
+
+                    return (
+                        <div className="bg-gradient-to-r from-amber-50/80 via-white to-sky-50/50 rounded-2xl border border-amber-200/90 p-4 sm:px-5 shadow-xs space-y-3.5">
+                            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 flex-wrap">
+                                    <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                                        <Stethoscope className="w-4 h-4" />
+                                    </div>
+                                    <div>
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <span className="text-xs font-bold text-slate-900">
+                                                Ringkasan Jasa &amp; Ongkir ({monthLabel})
+                                            </span>
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                                Ikuti filter tanggal/periode aktif
+                                            </span>
+                                        </div>
+                                        <p className="text-[11px] text-slate-500 mt-0.5">
+                                            Pemisahan Jasa &amp; Ongkir dari total Masuk/Keluar rekening untuk pencocokan ke baris <strong>TOTAL JASA &amp; ONGKIR</strong> pada Laporan Pembayaran.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const nextVal = !hideJasaPassthrough;
+                                            setHideJasaPassthrough(nextVal);
+                                            setMutasiCurrentPage(1);
+                                            applyFilters({ hide_jasa_passthrough: nextVal, page: 1 });
+                                        }}
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${hideJasaPassthrough
+                                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                            : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50 hover:border-amber-300'
+                                            }`}
+                                        title="Sembunyikan baris pengeluaran penyerahan Jasa dari Kas Apotek (numpang lewat) pada tabel mutasi di bawah"
+                                    >
+                                        <EyeOff className="w-3.5 h-3.5" />
+                                        <span>{hideJasaPassthrough ? 'Mode: Numpang Lewat Disembunyikan' : 'Sembunyikan Numpang Lewat Jasa'}</span>
+                                    </button>
+                                    <Link
+                                        href="/finance/jasa"
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition shadow-xs"
+                                    >
+                                        <span>Buka Halaman Jasa</span>
+                                        <ChevronRight className="w-3.5 h-3.5" />
+                                    </Link>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {/* Kartu Jasa */}
+                                <div className="rounded-xl bg-white/95 border border-amber-200/80 p-3.5 flex flex-col justify-between gap-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
+                                            <Stethoscope className="w-3.5 h-3.5" />
+                                            <span>Jasa ({jasaSummary.paidCount || 0} trx lunas)</span>
+                                        </div>
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${diffJasa === 0
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                                            }`}>
+                                            {diffJasa === 0
+                                                ? 'Cocok dgn Laporan Pembayaran'
+                                                : `Selisih ${diffJasa > 0 ? '+' : ''}${formatRupiah(diffJasa)}`}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                                        <div>
+                                            <div className="text-slate-400 text-[10px]">Masuk Kas/Bank</div>
+                                            <div className="font-bold text-slate-900">{formatRupiah(kasBankJasaIn)}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-slate-400 text-[10px]">Keluar Laci Kas</div>
+                                            <div className="font-bold text-rose-600">{formatRupiah(kasBankJasaOut)}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-slate-400 text-[10px]">Laporan Pembayaran</div>
+                                            <div className="font-bold text-amber-700">{formatRupiah(laporanJasa)}</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-500 pt-1 border-t border-slate-100">
+                                        <span>Tunai: <strong className="text-emerald-700">{formatRupiah(jasaSummary.jasaTunai || 0)}</strong></span>
+                                        <span>Non-Tunai: <strong className="text-blue-700">{formatRupiah(jasaSummary.jasaNonTunai || 0)}</strong></span>
+                                        {(jasaSummary.totalObatTerkait || 0) > 0 && (
+                                            <span>Obat Terkait: <strong className="text-slate-700">{formatRupiah(jasaSummary.totalObatTerkait)}</strong></span>
+                                        )}
+                                        {(jasaSummary.jasaBelumLunas || 0) > 0 && (
+                                            <span className="text-rose-600 font-semibold">Piutang: {formatRupiah(jasaSummary.jasaBelumLunas)}</span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* Kartu Ongkir */}
+                                <div className="rounded-xl bg-white/95 border border-sky-200/80 p-3.5 flex flex-col justify-between gap-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800">
+                                            <Truck className="w-3.5 h-3.5" />
+                                            <span>Ongkir Dokter / Pengiriman ({jasaSummary.laporanOngkirCount || 0} trx)</span>
+                                        </div>
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${diffOngkir === 0
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                                            }`}>
+                                            {diffOngkir === 0
+                                                ? 'Cocok dgn Laporan Pembayaran'
+                                                : `Selisih ${diffOngkir > 0 ? '+' : ''}${formatRupiah(diffOngkir)}`}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                                        <div>
+                                            <div className="text-slate-400 text-[10px]">Masuk Kas/Bank</div>
+                                            <div className="font-bold text-slate-900">{formatRupiah(kasBankOngkirIn)}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-slate-400 text-[10px]">Keluar Talangan Kas</div>
+                                            <div className="font-bold text-rose-600">{formatRupiah(kasBankOngkirOut)}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-slate-400 text-[10px]">Laporan Pembayaran</div>
+                                            <div className="font-bold text-sky-700">{formatRupiah(laporanOngkir)}</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-500 pt-1 border-t border-slate-100">
+                                        <span>Tunai: <strong className="text-emerald-700">{formatRupiah(jasaSummary.laporanOngkirTunai || 0)}</strong></span>
+                                        <span>Non-Tunai: <strong className="text-blue-700">{formatRupiah(jasaSummary.laporanOngkirNonTunai || 0)}</strong></span>
+                                        <span className="text-slate-400">Talangan keluar tercatat pada Kas Apotek / Drawer</span>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                    </div>
-                )}
+                    );
+                })()}
 
                 {/* 2. VISUALISASI CHART & GRAPH AKUN KAS & BANK */}
                 <div className="finance-account-panels grid grid-cols-1 xl:grid-cols-12 gap-6">
@@ -1857,6 +1933,43 @@ export default function KasBank({
                                                     title={`Keluar: ${outPercent}%`}
                                                 />
                                             </div>
+
+                                            {(acc.inflow > 0 || acc.outflow > 0) && (
+                                                <div className="rounded-lg bg-white/90 border border-slate-200/70 px-2.5 py-1.5 text-[10px] space-y-1 tabular-nums">
+                                                    {acc.inflow > 0 && (
+                                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-600">
+                                                            <span className="font-semibold text-slate-500">Masuk:</span>
+                                                            <span>Obat <strong className="text-slate-800">{formatRupiah(acc.obat_inflow || 0)}</strong></span>
+                                                            {(acc.jasa_inflow || 0) > 0 && (
+                                                                <span>Jasa <strong className="text-amber-700">{formatRupiah(acc.jasa_inflow)}</strong></span>
+                                                            )}
+                                                            {(acc.ongkir_inflow || 0) > 0 && (
+                                                                <span>Ongkir <strong className="text-sky-700">{formatRupiah(acc.ongkir_inflow)}</strong></span>
+                                                            )}
+                                                            {(acc.other_inflow || 0) > 0 && (
+                                                                <span>Lainnya <strong className="text-slate-700">{formatRupiah(acc.other_inflow)}</strong></span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                    {((acc.jasa_outflow || 0) > 0 || (acc.ongkir_outflow || 0) > 0 || (acc.retur_outflow || 0) > 0) && (
+                                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-600 pt-0.5 border-t border-slate-100">
+                                                            <span className="font-semibold text-slate-500">Keluar:</span>
+                                                            {(acc.jasa_outflow || 0) > 0 && (
+                                                                <span>Jasa <strong className="text-amber-700">-{formatRupiah(acc.jasa_outflow)}</strong></span>
+                                                            )}
+                                                            {(acc.ongkir_outflow || 0) > 0 && (
+                                                                <span>Ongkir <strong className="text-sky-700">-{formatRupiah(acc.ongkir_outflow)}</strong></span>
+                                                            )}
+                                                            {(acc.retur_outflow || 0) > 0 && (
+                                                                <span>Retur <strong className="text-rose-600">-{formatRupiah(acc.retur_outflow)}</strong></span>
+                                                            )}
+                                                            {(acc.other_outflow || 0) > 0 && (
+                                                                <span>Lainnya <strong className="text-slate-700">-{formatRupiah(acc.other_outflow)}</strong></span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
 
                                             <div className="finance-account-balance flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
                                                 <div>

@@ -2,10 +2,13 @@
 
 namespace App\Services\Finance;
 
+use App\Exports\Report\BankSalesExport;
+use App\Exports\Report\LiphExport;
 use App\Models\FinanceAccount;
 use App\Models\FinancePayment;
 use App\Models\MedicineTransactions;
 use App\Support\FinanceShift;
+use App\Support\LiphTransactionScope;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -118,7 +121,10 @@ class JasaReportService
         string $paymentScope = 'all'
     ): array {
         if (!self::schemaReady()) {
-            return $this->emptySummary();
+            return array_merge(
+                $this->emptySummary(),
+                $this->summarizePaymentReportReference($targetPharmacyIds, $startDate, $endDate)
+            );
         }
 
         $transactions = $this->baseQuery($targetPharmacyIds, $startDate, $endDate, 'all', $search)
@@ -177,7 +183,7 @@ class JasaReportService
             }
         }
 
-        return [
+        return array_merge([
             'totalJasaMasuk' => round($totalJasaMasuk, 2),
             'jasaTunai' => round($jasaTunai, 2),
             'jasaNonTunai' => round($jasaNonTunai, 2),
@@ -193,7 +199,138 @@ class JasaReportService
             'mixedCount' => $mixedCount,
             'filteredCount' => $filteredCount,
             'filteredJasaTotal' => round($filteredJasaTotal, 2),
+        ], $this->summarizePaymentReportReference($targetPharmacyIds, $startDate, $endDate));
+    }
+
+    /**
+     * Ringkas Jasa & Ongkir acuan Laporan Pembayaran (BankSalesExport) pada periode tanggal operasional yang sama.
+     * Menjaga pengecualian aman apabila tabel/kolom opsional tidak ada pada skema test tertentu.
+     */
+    public function summarizePaymentReportReference(array $targetPharmacyIds, string $startDate, string $endDate): array
+    {
+        $result = [
+            'laporanJasaTotal' => 0.0,
+            'laporanJasaTunai' => 0.0,
+            'laporanJasaNonTunai' => 0.0,
+            'laporanJasaCount' => 0,
+            'laporanOngkirTotal' => 0.0,
+            'laporanOngkirTunai' => 0.0,
+            'laporanOngkirNonTunai' => 0.0,
+            'laporanOngkirCount' => 0,
         ];
+
+        if (
+            !Schema::hasTable('medicine_transactions')
+            || !Schema::hasColumn('medicine_transactions', 'transaction_type')
+            || !Schema::hasColumn('medicine_transactions', 'status')
+        ) {
+            return $result;
+        }
+
+        $startAt = FinanceShift::start($startDate);
+        $untilAt = FinanceShift::endExclusive($endDate);
+        $hasCartTable = Schema::hasTable('medicine_cart');
+
+        $applyOperationalPeriodAndStatus = function (Builder $q) use ($targetPharmacyIds, $startAt, $untilAt, $hasCartTable) {
+            $q->whereIn('pharmacy_id', $targetPharmacyIds);
+
+            if ($hasCartTable) {
+                LiphTransactionScope::applySalesStatus($q);
+            } else {
+                $q->where('status', 1);
+            }
+
+            $q->where(function (Builder $period) use ($startAt, $untilAt) {
+                $period->where(function (Builder $main) use ($startAt, $untilAt) {
+                    $main->where('created_at', '>=', $startAt)->where('created_at', '<', $untilAt);
+                })->orWhere(function (Builder $legacy) use ($startAt, $untilAt) {
+                    $legacy->whereNull('created_at')
+                        ->where('updated_at', '>=', $startAt)
+                        ->where('updated_at', '<', $untilAt);
+                });
+            });
+        };
+
+        if (Schema::hasTable('transaction_services')) {
+            $jasaQuery = MedicineTransactions::with(['service'])
+                ->where(function (Builder $q) {
+                    $q->where('transaction_type', 'JASA')->orWhereHas('service');
+                });
+            if ($hasCartTable) {
+                $jasaQuery->with(['transactions' => fn($q) => $q->select('id', 'transaction_id', 'status')->where('status', 1)]);
+            }
+            $applyOperationalPeriodAndStatus($jasaQuery);
+
+            foreach ($jasaQuery->get() as $trx) {
+                $rawType = strtoupper(trim((string) ($trx->transaction_type ?? '')));
+                $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
+                $typeGroup = LiphExport::TYPE_MAP[$effectiveType][0] ?? 'tunai';
+                $originalLabel = (LiphExport::TYPE_MAP[$effectiveType] ?? (LiphExport::TYPE_MAP[$rawType] ?? []))[1] ?? '';
+                $isReturnTrx = in_array($originalLabel, ['Retur Tunai', 'Retur Kredit'], true)
+                    || in_array($rawType, ['RETUR JUAL', 'RETUR KREDIT'], true)
+                    || str_starts_with(strtoupper(trim((string) ($trx->transaction_code ?? ''))), 'RT');
+                $methodUpper = strtoupper(trim((string) ($trx->payment_method ?? 'CASH')));
+
+                if ($isReturnTrx || $typeGroup === 'kredit' || in_array($methodUpper, ['KREDIT', 'BELUM BAYAR'], true)) {
+                    continue;
+                }
+
+                $items = $hasCartTable ? collect($trx->transactions ?? []) : collect();
+                $serviceAmt = (float) ($trx->service->price ?? 0);
+                if ($serviceAmt <= 0 && $rawType === 'JASA' && $items->isEmpty() && is_numeric($trx->subtotal)) {
+                    $serviceAmt = (float) $trx->subtotal;
+                }
+                if ($serviceAmt <= 0) {
+                    continue;
+                }
+
+                $amt = (float) round($serviceAmt);
+                $result['laporanJasaTotal'] += $amt;
+                $result['laporanJasaCount']++;
+                if (in_array($methodUpper, ['CASH', 'TUNAI', ''], true)) {
+                    $result['laporanJasaTunai'] += $amt;
+                } else {
+                    $result['laporanJasaNonTunai'] += $amt;
+                }
+            }
+        }
+
+        if (
+            Schema::hasColumn('medicine_transactions', 'has_doctor_shipping_fee')
+            && Schema::hasColumn('medicine_transactions', 'doctor_shipping_fee')
+        ) {
+            $ongkirQuery = MedicineTransactions::query()
+                ->where('has_doctor_shipping_fee', 1)
+                ->where('doctor_shipping_fee', '>', 0);
+            $applyOperationalPeriodAndStatus($ongkirQuery);
+
+            foreach ($ongkirQuery->get() as $trx) {
+                $shipCat = BankSalesExport::resolveShippingCategory($trx);
+                $shipCatUpper = strtoupper(trim((string) $shipCat));
+                if ($shipCat === null || in_array($shipCatUpper, ['KREDIT', 'BELUM BAYAR'], true)) {
+                    continue;
+                }
+
+                $shipAmt = (float) round((float) ($trx->doctor_shipping_fee ?? 0));
+                if ($shipAmt <= 0) {
+                    continue;
+                }
+
+                $shipMethod = strtoupper(trim((string) (!empty($trx->doctor_shipping_payment_method)
+                    ? $trx->doctor_shipping_payment_method
+                    : ($trx->payment_method ?? 'CASH'))));
+
+                $result['laporanOngkirTotal'] += $shipAmt;
+                $result['laporanOngkirCount']++;
+                if (in_array($shipMethod, ['CASH', 'TUNAI', ''], true)) {
+                    $result['laporanOngkirTunai'] += $shipAmt;
+                } else {
+                    $result['laporanOngkirNonTunai'] += $shipAmt;
+                }
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -542,6 +679,14 @@ class JasaReportService
             'mixedCount' => 0,
             'filteredCount' => 0,
             'filteredJasaTotal' => 0.0,
+            'laporanJasaTotal' => 0.0,
+            'laporanJasaTunai' => 0.0,
+            'laporanJasaNonTunai' => 0.0,
+            'laporanJasaCount' => 0,
+            'laporanOngkirTotal' => 0.0,
+            'laporanOngkirTunai' => 0.0,
+            'laporanOngkirNonTunai' => 0.0,
+            'laporanOngkirCount' => 0,
         ];
     }
 }

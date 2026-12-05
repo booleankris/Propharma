@@ -352,14 +352,150 @@ class FinanceJasaPageTest extends TestCase
             ->has('jasaList.data', 1)
         );
 
-        // Route /finance/kas-bank also passes jasaSummary and hide_jasa_passthrough filter
+        // Route /finance/kas-bank also passes jasaSummary, ongkir/jasa account breakdown, and hide_jasa_passthrough filter
         $kasBankResponse = $this->get('/finance/kas-bank?month=12&year=2026&hide_jasa_passthrough=1');
         $kasBankResponse->assertOk()->assertInertia(fn (Assert $page) => $page
             ->component('Finance/KasBank')
             ->where('jasaSummary.totalJasaMasuk', 150000)
+            ->where('jasaSummary.laporanJasaTotal', 150000)
+            ->where('kasBankSummary.totalJasaInflow', 150000)
+            ->where('kasBankSummary.totalJasaOutflow', 150000)
             ->where('filters.hide_jasa_passthrough', true)
             ->has('mutasiKasBank.data', 1)
         );
+    }
+
+    public function test_kas_bank_account_cards_split_obat_jasa_ongkir_and_match_payment_report_dates(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-04 14:00:00'));
+
+        // Transaction on 04/12/2026: Obat 100.000 + Jasa 200.000 + Ongkir 25.000 via QRIS BNI
+        $txBni = MedicineTransactions::create([
+            'pharmacy_id' => 1,
+            'user_id' => $this->financeUser->id,
+            'patient_id' => $this->patientId,
+            'doctor_id' => $this->doctorId,
+            'transaction_type' => 'JASA',
+            'transaction_code' => 'JSA-BNI-004',
+            'subtotal' => 300000,
+            'discount' => 0,
+            'paid' => 325000,
+            'payment_method' => 'QRIS',
+            'transfer_bank_name' => 'BNI',
+            'has_doctor_shipping_fee' => true,
+            'doctor_shipping_fee' => 25000,
+            'doctor_shipping_payment_method' => 'QRIS',
+            'doctor_shipping_bank_name' => 'BNI',
+            'status' => 1,
+        ]);
+        TransactionService::create([
+            'medicine_transaction_id' => $txBni->id,
+            'service_name' => 'Tindakan Klinik',
+            'price' => 200000,
+        ]);
+
+        // BNI receives Obat+Jasa (300.000) + Ongkir (25.000)
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'medicine_transaction_id' => $txBni->id,
+            'account_id' => $this->bniAccount->id,
+            'payment_type' => 'PENJUALAN NON TUNAI',
+            'payment_date' => '2026-12-04',
+            'amount' => 300000,
+            'reference_number' => $txBni->transaction_code,
+            'notes' => 'Penerimaan penjualan QRIS melalui BNI',
+            'created_by' => $this->financeUser->id,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'medicine_transaction_id' => $txBni->id,
+            'account_id' => $this->bniAccount->id,
+            'payment_type' => 'PENJUALAN NON TUNAI',
+            'payment_date' => '2026-12-04',
+            'amount' => 25000,
+            'reference_number' => $txBni->transaction_code,
+            'notes' => 'Penerimaan talangan ongkir (QRIS melalui BNI)',
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Kas Apotek pays out Jasa (200.000) + Ongkir talangan (25.000)
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'medicine_transaction_id' => $txBni->id,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'JASA',
+            'payment_date' => '2026-12-04',
+            'amount' => 200000,
+            'reference_number' => $txBni->transaction_code,
+            'notes' => 'Pengeluaran pembayaran jasa (Tindakan Klinik) dari Kas Apotek (QRIS melalui BNI)',
+            'created_by' => $this->financeUser->id,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'medicine_transaction_id' => $txBni->id,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'ONGKIR',
+            'payment_date' => '2026-12-04',
+            'amount' => 25000,
+            'reference_number' => $txBni->transaction_code,
+            'notes' => 'Pengeluaran talangan ongkir dari Kas Apotek (QRIS melalui BNI)',
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        // Different date transaction on 05/12/2026 must be excluded when filtering 2026-12-04..2026-12-04
+        Carbon::setTestNow(Carbon::parse('2026-12-05 10:00:00'));
+        $txNextDay = MedicineTransactions::create([
+            'pharmacy_id' => 1,
+            'user_id' => $this->financeUser->id,
+            'patient_id' => $this->patientId,
+            'transaction_type' => 'UPDS',
+            'transaction_code' => 'UPDS-005',
+            'subtotal' => 50000,
+            'paid' => 50000,
+            'payment_method' => 'CASH',
+            'has_doctor_shipping_fee' => true,
+            'doctor_shipping_fee' => 15000,
+            'doctor_shipping_payment_method' => 'TRANSFER',
+            'doctor_shipping_bank_name' => 'BNI',
+            'status' => 1,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'medicine_transaction_id' => $txNextDay->id,
+            'account_id' => $this->kasAccount->id,
+            'payment_type' => 'PENJUALAN TUNAI',
+            'payment_date' => '2026-12-05',
+            'amount' => 50000,
+            'reference_number' => $txNextDay->transaction_code,
+            'created_by' => $this->financeUser->id,
+        ]);
+
+        Cache::put('finance_stats_summary_branch_v3_1_1_9', [
+            'nilaiStok' => ['total' => 0],
+            'countCashbondActive' => 0,
+        ], 60);
+
+        $response = $this->get('/finance/kas-bank?start_date=2026-12-04&end_date=2026-12-04');
+        $response->assertOk()->assertInertia(function (Assert $page) {
+            $page->component('Finance/KasBank')
+                ->where('jasaSummary.laporanJasaTotal', 200000)
+                ->where('jasaSummary.laporanOngkirTotal', 25000)
+                ->where('kasBankSummary.totalObatInflow', 100000)
+                ->where('kasBankSummary.totalJasaInflow', 200000)
+                ->where('kasBankSummary.totalOngkirInflow', 25000)
+                ->where('kasBankSummary.totalJasaOutflow', 200000)
+                ->where('kasBankSummary.totalOngkirOutflow', 25000);
+
+            $accountStats = collect($page->toArray()['props']['kasBankSummary']['accountStats']);
+            $bni = $accountStats->firstWhere('id', $this->bniAccount->id);
+            $kas = $accountStats->firstWhere('id', $this->kasAccount->id);
+
+            $this->assertSame(100000.0, (float) $bni['obat_inflow']);
+            $this->assertSame(200000.0, (float) $bni['jasa_inflow']);
+            $this->assertSame(25000.0, (float) $bni['ongkir_inflow']);
+            $this->assertSame(200000.0, (float) $kas['jasa_outflow']);
+            $this->assertSame(25000.0, (float) $kas['ongkir_outflow']);
+        });
     }
 
     private function createSchema(): void
@@ -416,6 +552,10 @@ class FinanceJasaPageTest extends TestCase
             $table->decimal('changes', 15, 2)->default(0);
             $table->string('payment_method')->nullable();
             $table->string('transfer_bank_name')->nullable();
+            $table->boolean('has_doctor_shipping_fee')->default(false);
+            $table->decimal('doctor_shipping_fee', 15, 2)->default(0);
+            $table->string('doctor_shipping_payment_method')->nullable();
+            $table->string('doctor_shipping_bank_name')->nullable();
             $table->boolean('is_submitted')->default(false);
             $table->integer('status')->default(0);
             $table->timestamps();
