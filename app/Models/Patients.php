@@ -17,7 +17,11 @@ class Patients extends Model
         'phone',
         'city',
         'birth',
+        'status',
+    ];
 
+    protected $casts = [
+        'status' => 'integer',
     ];
     public function transactions()
     {

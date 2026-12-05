@@ -278,6 +278,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::resource('debtors', DebtorsController::class)->except(['show']);
         Route::get('doctors/duplicates', [DoctorsController::class, 'getDuplicates'])->name('doctors.duplicates');
         Route::post('doctors/merge-duplicates', [DoctorsController::class, 'mergeDuplicates'])->name('doctors.mergeDuplicates');
+        Route::patch('doctors/{doctor}/toggle-status', [DoctorsController::class, 'toggleStatus'])->name('doctors.toggle-status');
         Route::resource('doctors', DoctorsController::class)->except(['show']);
 
         // Master Jasa & Ongkir (jasa/tindakan dokter & ongkir)

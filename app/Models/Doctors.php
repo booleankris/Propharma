@@ -15,11 +15,17 @@ class Doctors extends Model
         'code',
         'name',
         'specialist',
+        'practice',
         'address',
         'city',
         'phone',
         'status',
     ];
+
+    protected $casts = [
+        'status' => 'integer',
+    ];
+
     public function pharmacy()
     {
         return $this->belongsTo(Pharmacies::class, 'pharmacy_id', 'id');
@@ -28,5 +34,10 @@ class Doctors extends Model
     public function pharmacies()
     {
         return $this->belongsTo(Pharmacies::class, 'pharmacy_id', 'id');
+    }
+
+    public function transactions()
+    {
+        return $this->hasMany(MedicineTransactions::class, 'doctor_id');
     }
 }
