@@ -161,6 +161,13 @@ export default function KasBank({
     const [startDate, setStartDate] = useState(filters?.start_date || '');
     const [endDate, setEndDate] = useState(filters?.end_date || '');
     const [hideJasaPassthrough, setHideJasaPassthrough] = useState(Boolean(filters?.hide_jasa_passthrough));
+    const [expandedAccountIds, setExpandedAccountIds] = useState({});
+    const toggleAccountBreakdown = (accountId) => {
+        setExpandedAccountIds((prev) => ({
+            ...prev,
+            [accountId]: !prev[accountId],
+        }));
+    };
     const lastAppliedSearchRef = useRef(filters?.search || '');
     const mutasiItemsPerPage = mutasiPerPage;
 
@@ -2054,58 +2061,86 @@ export default function KasBank({
                                                     : 0;
                                                 const setaraTotalKas = obatNettoAcc - bankReturCash;
                                                 const showObatNetto = Number(acc.obat_inflow || 0) > 0 || Number(acc.retur_outflow || 0) > 0;
+                                                const isBreakdownExpanded = Boolean(expandedAccountIds[acc.id]);
 
                                                 return (
-                                                    <div className="rounded-lg bg-white/95 border border-slate-200/80 px-3 py-2 text-[10.5px] space-y-1.5 tabular-nums">
-                                                        {acc.inflow > 0 && (
-                                                            <div className="space-y-0.5">
-                                                                <div className="font-bold text-[10px] uppercase tracking-wide text-emerald-700">
-                                                                    Rincian Masuk ({formatRupiah(acc.inflow)})
-                                                                </div>
-                                                                {accInRows.map((row) => (
-                                                                    <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
-                                                                        <span>{row.label}</span>
-                                                                        <strong className={row.cls}>{formatRupiah(row.val)}</strong>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
+                                                    <div
+                                                        onClick={(e) => e.stopPropagation()}
+                                                        className="rounded-lg bg-white/95 border border-slate-200/80 overflow-hidden tabular-nums"
+                                                    >
+                                                        <button
+                                                            type="button"
+                                                            aria-expanded={isBreakdownExpanded}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                toggleAccountBreakdown(acc.id);
+                                                            }}
+                                                            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                                                        >
+                                                            <span className="flex items-center gap-1.5">
+                                                                <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-200 ${isBreakdownExpanded ? 'rotate-180 text-blue-600' : ''}`} />
+                                                                <span>Rincian</span>
+                                                            </span>
+                                                            {showObatNetto && (
+                                                                <span className="text-[10px] font-medium text-slate-500">
+                                                                    Obat Netto <strong className="text-emerald-700">{formatRupiah(obatNettoAcc)}</strong>
+                                                                </span>
+                                                            )}
+                                                        </button>
 
-                                                        {accOutRows.length > 0 && (
-                                                            <div className={`space-y-0.5 ${acc.inflow > 0 ? 'pt-1.5 border-t border-slate-100' : ''}`}>
-                                                                <div className="font-bold text-[10px] uppercase tracking-wide text-rose-700">
-                                                                    Rincian Keluar (-{formatRupiah(acc.outflow)})
-                                                                </div>
-                                                                {accOutRows.map((row) => (
-                                                                    <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
-                                                                        <span>{row.label}</span>
-                                                                        <strong className={row.cls}>-{formatRupiah(row.val)}</strong>
+                                                        {isBreakdownExpanded && (
+                                                            <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-100 text-[10.5px] space-y-1.5">
+                                                                {acc.inflow > 0 && (
+                                                                    <div className="space-y-0.5">
+                                                                        <div className="font-bold text-[10px] uppercase tracking-wide text-emerald-700">
+                                                                            Rincian Masuk ({formatRupiah(acc.inflow)})
+                                                                        </div>
+                                                                        {accInRows.map((row) => (
+                                                                            <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
+                                                                                <span>{row.label}</span>
+                                                                                <strong className={row.cls}>{formatRupiah(row.val)}</strong>
+                                                                            </div>
+                                                                        ))}
                                                                     </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
-
-                                                        {showObatNetto && (
-                                                            <div className="pt-1.5 border-t border-slate-200/80 space-y-0.5">
-                                                                <div className="flex items-center justify-between gap-2 font-semibold text-slate-700">
-                                                                    <span>Obat Netto (Obat − Retur)</span>
-                                                                    <strong className="text-emerald-700">{formatRupiah(obatNettoAcc)}</strong>
-                                                                </div>
-                                                                {bankReturCash > 0 && (
-                                                                    <>
-                                                                        <div className="flex items-center justify-between gap-2 text-[10px] text-rose-600">
-                                                                            <span>Retur via Bank (terhitung di Total Kas)</span>
-                                                                            <strong>-{formatRupiah(bankReturCash)}</strong>
-                                                                        </div>
-                                                                        <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-dashed border-slate-200 font-bold text-slate-900">
-                                                                            <span>Setara Total Kas Lap. Pembayaran</span>
-                                                                            <span className="text-blue-700">{formatRupiah(setaraTotalKas)}</span>
-                                                                        </div>
-                                                                    </>
                                                                 )}
-                                                                {acc.account_type !== 'kas_apotek' && Number(acc.retur_counted_as_cash || 0) > 0 && (
-                                                                    <div className="text-[10px] text-slate-500">
-                                                                        Retur bank {formatRupiah(acc.retur_counted_as_cash)} di Lap. Pembayaran ikut memotong Total Kas.
+
+                                                                {accOutRows.length > 0 && (
+                                                                    <div className={`space-y-0.5 ${acc.inflow > 0 ? 'pt-1.5 border-t border-slate-100' : ''}`}>
+                                                                        <div className="font-bold text-[10px] uppercase tracking-wide text-rose-700">
+                                                                            Rincian Keluar (-{formatRupiah(acc.outflow)})
+                                                                        </div>
+                                                                        {accOutRows.map((row) => (
+                                                                            <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
+                                                                                <span>{row.label}</span>
+                                                                                <strong className={row.cls}>-{formatRupiah(row.val)}</strong>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+
+                                                                {showObatNetto && (
+                                                                    <div className="pt-1.5 border-t border-slate-200/80 space-y-0.5">
+                                                                        <div className="flex items-center justify-between gap-2 font-semibold text-slate-700">
+                                                                            <span>Obat Netto (Obat − Retur)</span>
+                                                                            <strong className="text-emerald-700">{formatRupiah(obatNettoAcc)}</strong>
+                                                                        </div>
+                                                                        {bankReturCash > 0 && (
+                                                                            <>
+                                                                                <div className="flex items-center justify-between gap-2 text-[10px] text-rose-600">
+                                                                                    <span>Retur via Bank (terhitung di Total Kas)</span>
+                                                                                    <strong>-{formatRupiah(bankReturCash)}</strong>
+                                                                                </div>
+                                                                                <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-dashed border-slate-200 font-bold text-slate-900">
+                                                                                    <span>Setara Total Kas Lap. Pembayaran</span>
+                                                                                    <span className="text-blue-700">{formatRupiah(setaraTotalKas)}</span>
+                                                                                </div>
+                                                                            </>
+                                                                        )}
+                                                                        {acc.account_type !== 'kas_apotek' && Number(acc.retur_counted_as_cash || 0) > 0 && (
+                                                                            <div className="text-[10px] text-slate-500">
+                                                                                Retur bank {formatRupiah(acc.retur_counted_as_cash)} di Lap. Pembayaran ikut memotong Total Kas.
+                                                                            </div>
+                                                                        )}
                                                                     </div>
                                                                 )}
                                                             </div>
