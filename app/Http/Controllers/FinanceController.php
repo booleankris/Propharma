@@ -3695,6 +3695,7 @@ class FinanceController extends Controller
                 'jasa_outflow' => 0.0,
                 'ongkir_outflow' => 0.0,
                 'retur_outflow' => 0.0,
+                'retur_counted_as_cash' => 0.0,
                 'biaya_outflow' => 0.0,
                 'supplier_outflow' => 0.0,
                 'transfer_outflow' => 0.0,
@@ -3721,6 +3722,7 @@ class FinanceController extends Controller
                 'totalJasaOutflow' => 0.0,
                 'totalOngkirOutflow' => 0.0,
                 'totalReturOutflow' => 0.0,
+                'bankReturCountedAsCash' => 0.0,
                 'totalOtherOutflow' => 0.0,
                 'netCashflow' => 0,
                 'totalFlowVolume' => 0,
@@ -3891,6 +3893,40 @@ class FinanceController extends Controller
             }
         }
 
+        // 6. Hitung Retur Penjualan via Rekening Bank yang pada Laporan Pembayaran masih terbaca CASH (payment_method NULL/kosong)
+        $bankReturCountedAsCash = 0.0;
+        $bankAccountIds = collect($accountStats)
+            ->filter(fn($st) => ($st['account_type'] ?? '') !== 'kas_apotek')
+            ->pluck('id')
+            ->all();
+
+        if (
+            !empty($bankAccountIds)
+            && Schema::hasTable('medicine_transactions')
+            && Schema::hasColumn('medicine_transactions', 'payment_method')
+        ) {
+            $bankReturNullQuery = FinancePayment::query()
+                ->select('account_id', DB::raw('SUM(amount) as total_amount'))
+                ->whereIn('account_id', $bankAccountIds)
+                ->where('payment_type', 'RETUR PENJUALAN')
+                ->whereBetween('payment_date', [$monthStart, $monthEnd])
+                ->whereHas('transaction', function ($txQ) {
+                    $txQ->where(function ($sub) {
+                        $sub->whereNull('payment_method')
+                            ->orWhereRaw("TRIM(COALESCE(payment_method, '')) = ''");
+                    });
+                });
+            $this->applyMutasiBranchScope($bankReturNullQuery, $targetPharmacyIds);
+
+            foreach ($bankReturNullQuery->groupBy('account_id')->get() as $row) {
+                if (isset($accountStats[$row->account_id])) {
+                    $amt = round((float) $row->total_amount, 2);
+                    $accountStats[$row->account_id]['retur_counted_as_cash'] = $amt;
+                    $bankReturCountedAsCash += $amt;
+                }
+            }
+        }
+
         $totalMasuk = 0.0;
         $totalKeluar = 0.0;
         $totalObatInflow = 0.0;
@@ -3960,6 +3996,7 @@ class FinanceController extends Controller
             'totalJasaOutflow' => round($totalJasaOutflow, 2),
             'totalOngkirOutflow' => round($totalOngkirOutflow, 2),
             'totalReturOutflow' => round($totalReturOutflow, 2),
+            'bankReturCountedAsCash' => round($bankReturCountedAsCash, 2),
             'totalOtherOutflow' => round($totalOtherOutflow, 2),
             'netCashflow' => $totalMasuk - $totalKeluar,
             'totalFlowVolume' => $totalFlowVolume,

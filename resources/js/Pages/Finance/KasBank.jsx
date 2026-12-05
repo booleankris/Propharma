@@ -2029,42 +2029,90 @@ export default function KasBank({
                                                 />
                                             </div>
 
-                                            {(acc.inflow > 0 || acc.outflow > 0) && (
-                                                <div className="rounded-lg bg-white/90 border border-slate-200/70 px-2.5 py-1.5 text-[10px] space-y-1 tabular-nums">
-                                                    {acc.inflow > 0 && (
-                                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-600">
-                                                            <span className="font-semibold text-slate-500">Masuk:</span>
-                                                            <span>Obat <strong className="text-slate-800">{formatRupiah(acc.obat_inflow || 0)}</strong></span>
-                                                            {(acc.jasa_inflow || 0) > 0 && (
-                                                                <span>Jasa <strong className="text-amber-700">{formatRupiah(acc.jasa_inflow)}</strong></span>
-                                                            )}
-                                                            {(acc.ongkir_inflow || 0) > 0 && (
-                                                                <span>Ongkir <strong className="text-sky-700">{formatRupiah(acc.ongkir_inflow)}</strong></span>
-                                                            )}
-                                                            {(acc.other_inflow || 0) > 0 && (
-                                                                <span>Lainnya <strong className="text-slate-700">{formatRupiah(acc.other_inflow)}</strong></span>
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                    {((acc.jasa_outflow || 0) > 0 || (acc.ongkir_outflow || 0) > 0 || (acc.retur_outflow || 0) > 0) && (
-                                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-600 pt-0.5 border-t border-slate-100">
-                                                            <span className="font-semibold text-slate-500">Keluar:</span>
-                                                            {(acc.jasa_outflow || 0) > 0 && (
-                                                                <span>Jasa <strong className="text-amber-700">-{formatRupiah(acc.jasa_outflow)}</strong></span>
-                                                            )}
-                                                            {(acc.ongkir_outflow || 0) > 0 && (
-                                                                <span>Ongkir <strong className="text-sky-700">-{formatRupiah(acc.ongkir_outflow)}</strong></span>
-                                                            )}
-                                                            {(acc.retur_outflow || 0) > 0 && (
-                                                                <span>Retur <strong className="text-rose-600">-{formatRupiah(acc.retur_outflow)}</strong></span>
-                                                            )}
-                                                            {(acc.other_outflow || 0) > 0 && (
-                                                                <span>Lainnya <strong className="text-slate-700">-{formatRupiah(acc.other_outflow)}</strong></span>
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
+                                            {(acc.inflow > 0 || acc.outflow > 0) && (() => {
+                                                const accInRows = [
+                                                    { label: 'Penj. Obat (Kotor)', val: acc.obat_inflow || 0, cls: 'text-slate-900', always: true },
+                                                    { label: 'Jasa Masuk', val: acc.jasa_inflow || 0, cls: 'text-amber-700' },
+                                                    { label: 'Ongkir Masuk', val: acc.ongkir_inflow || 0, cls: 'text-sky-700' },
+                                                    { label: 'Pelunasan Piutang', val: acc.piutang_inflow || 0, cls: 'text-indigo-700' },
+                                                    { label: 'Tarik / Transfer Masuk', val: acc.transfer_inflow || 0, cls: 'text-cyan-700' },
+                                                    { label: 'Pendapatan Lain', val: acc.pendapatan_inflow || 0, cls: 'text-emerald-700' },
+                                                ].filter((r) => r.always || r.val > 0);
+
+                                                const accOutRows = [
+                                                    { label: 'Penyerahan Jasa', val: acc.jasa_outflow || 0, cls: 'text-amber-700' },
+                                                    { label: 'Talangan Ongkir', val: acc.ongkir_outflow || 0, cls: 'text-sky-700' },
+                                                    { label: 'Retur (Refund)', val: acc.retur_outflow || 0, cls: 'text-rose-600' },
+                                                    { label: 'Setor / Transfer Keluar', val: acc.transfer_outflow || 0, cls: 'text-slate-700' },
+                                                    { label: 'Biaya Operasional', val: acc.biaya_outflow || 0, cls: 'text-rose-700' },
+                                                    { label: 'Bayar Supplier', val: acc.supplier_outflow || 0, cls: 'text-rose-700' },
+                                                ].filter((r) => r.val > 0);
+
+                                                const obatNettoAcc = Number(acc.obat_inflow || 0) - Number(acc.retur_outflow || 0);
+                                                const bankReturCash = acc.account_type === 'kas_apotek'
+                                                    ? Number(kasBankSummary?.bankReturCountedAsCash || 0)
+                                                    : 0;
+                                                const setaraTotalKas = obatNettoAcc - bankReturCash;
+                                                const showObatNetto = Number(acc.obat_inflow || 0) > 0 || Number(acc.retur_outflow || 0) > 0;
+
+                                                return (
+                                                    <div className="rounded-lg bg-white/95 border border-slate-200/80 px-3 py-2 text-[10.5px] space-y-1.5 tabular-nums">
+                                                        {acc.inflow > 0 && (
+                                                            <div className="space-y-0.5">
+                                                                <div className="font-bold text-[10px] uppercase tracking-wide text-emerald-700">
+                                                                    Rincian Masuk ({formatRupiah(acc.inflow)})
+                                                                </div>
+                                                                {accInRows.map((row) => (
+                                                                    <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
+                                                                        <span>{row.label}</span>
+                                                                        <strong className={row.cls}>{formatRupiah(row.val)}</strong>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        )}
+
+                                                        {accOutRows.length > 0 && (
+                                                            <div className={`space-y-0.5 ${acc.inflow > 0 ? 'pt-1.5 border-t border-slate-100' : ''}`}>
+                                                                <div className="font-bold text-[10px] uppercase tracking-wide text-rose-700">
+                                                                    Rincian Keluar (-{formatRupiah(acc.outflow)})
+                                                                </div>
+                                                                {accOutRows.map((row) => (
+                                                                    <div key={row.label} className="flex items-center justify-between gap-2 text-slate-600">
+                                                                        <span>{row.label}</span>
+                                                                        <strong className={row.cls}>-{formatRupiah(row.val)}</strong>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        )}
+
+                                                        {showObatNetto && (
+                                                            <div className="pt-1.5 border-t border-slate-200/80 space-y-0.5">
+                                                                <div className="flex items-center justify-between gap-2 font-semibold text-slate-700">
+                                                                    <span>Obat Netto (Obat − Retur)</span>
+                                                                    <strong className="text-emerald-700">{formatRupiah(obatNettoAcc)}</strong>
+                                                                </div>
+                                                                {bankReturCash > 0 && (
+                                                                    <>
+                                                                        <div className="flex items-center justify-between gap-2 text-[10px] text-rose-600">
+                                                                            <span>Retur via Bank (terhitung di Total Kas)</span>
+                                                                            <strong>-{formatRupiah(bankReturCash)}</strong>
+                                                                        </div>
+                                                                        <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-dashed border-slate-200 font-bold text-slate-900">
+                                                                            <span>Setara Total Kas Lap. Pembayaran</span>
+                                                                            <span className="text-blue-700">{formatRupiah(setaraTotalKas)}</span>
+                                                                        </div>
+                                                                    </>
+                                                                )}
+                                                                {acc.account_type !== 'kas_apotek' && Number(acc.retur_counted_as_cash || 0) > 0 && (
+                                                                    <div className="text-[10px] text-slate-500">
+                                                                        Retur bank {formatRupiah(acc.retur_counted_as_cash)} di Lap. Pembayaran ikut memotong Total Kas.
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()}
 
                                             <div className="finance-account-balance flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
                                                 <div>

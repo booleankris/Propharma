@@ -443,6 +443,29 @@ class FinanceJasaPageTest extends TestCase
             'created_by' => $this->financeUser->id,
         ]);
 
+        // Bank refund (RETUR JUAL with payment_method = null) on 04/12/2026 out of BNI
+        $txReturBni = MedicineTransactions::create([
+            'pharmacy_id' => 1,
+            'user_id' => $this->financeUser->id,
+            'patient_id' => $this->patientId,
+            'transaction_type' => 'RETUR JUAL',
+            'transaction_code' => 'RT',
+            'subtotal' => 12000,
+            'payment_method' => null,
+            'status' => 1,
+        ]);
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'medicine_transaction_id' => $txReturBni->id,
+            'account_id' => $this->bniAccount->id,
+            'payment_type' => 'RETUR PENJUALAN',
+            'payment_date' => '2026-12-04',
+            'amount' => 12000,
+            'reference_number' => '2612R0044',
+            'notes' => 'Pengembalian dana retur penjualan (rekening Rekening BNI)',
+            'created_by' => $this->financeUser->id,
+        ]);
+
         // Different date transaction on 05/12/2026 must be excluded when filtering 2026-12-04..2026-12-04
         Carbon::setTestNow(Carbon::parse('2026-12-05 10:00:00'));
         $txNextDay = MedicineTransactions::create([
@@ -485,7 +508,9 @@ class FinanceJasaPageTest extends TestCase
                 ->where('kasBankSummary.totalJasaInflow', 200000)
                 ->where('kasBankSummary.totalOngkirInflow', 25000)
                 ->where('kasBankSummary.totalJasaOutflow', 200000)
-                ->where('kasBankSummary.totalOngkirOutflow', 25000);
+                ->where('kasBankSummary.totalOngkirOutflow', 25000)
+                ->where('kasBankSummary.totalReturOutflow', 12000)
+                ->where('kasBankSummary.bankReturCountedAsCash', 12000);
 
             $accountStats = collect($page->toArray()['props']['kasBankSummary']['accountStats']);
             $bni = $accountStats->firstWhere('id', $this->bniAccount->id);
@@ -494,6 +519,8 @@ class FinanceJasaPageTest extends TestCase
             $this->assertSame(100000.0, (float) $bni['obat_inflow']);
             $this->assertSame(200000.0, (float) $bni['jasa_inflow']);
             $this->assertSame(25000.0, (float) $bni['ongkir_inflow']);
+            $this->assertSame(12000.0, (float) $bni['retur_outflow']);
+            $this->assertSame(12000.0, (float) $bni['retur_counted_as_cash']);
             $this->assertSame(200000.0, (float) $kas['jasa_outflow']);
             $this->assertSame(25000.0, (float) $kas['ongkir_outflow']);
         });
@@ -510,7 +537,7 @@ class FinanceJasaPageTest extends TestCase
         $jasaInRow = collect($rows)->first(fn ($r) => ($r[0] ?? '') === 'MASUK • Jasa Masuk (Dari Pasien)');
         $ongkirOutRow = collect($rows)->first(fn ($r) => ($r[0] ?? '') === 'KELUAR • Talangan Ongkir (Keluar Laci Kas)');
         $this->assertNotNull($netObatRow);
-        $this->assertSame(100000.0, (float) $netObatRow[7]);
+        $this->assertSame(88000.0, (float) $netObatRow[7]);
         $this->assertNotNull($jasaInRow);
         $this->assertSame(200000.0, (float) $jasaInRow[7]);
         $this->assertNotNull($ongkirOutRow);
