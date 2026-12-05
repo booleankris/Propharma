@@ -4,6 +4,7 @@ namespace App\Support;
 
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Schema;
 
 class KasBankMutationQuery
 {
@@ -96,7 +97,8 @@ class KasBankMutationQuery
         string $filterDirection = 'ALL',
         ?string $startDate = null,
         ?string $endDate = null,
-        string $search = ''
+        string $search = '',
+        bool $hideJasaPassthrough = false
     ): Builder {
         $direction = strtoupper(trim($filterDirection));
         if (!in_array($direction, ['ALL', 'IN', 'OUT'], true)) {
@@ -104,6 +106,9 @@ class KasBankMutationQuery
         }
 
         $query->whereNotIn('payment_type', self::EXCLUDED_TYPES);
+        if ($hideJasaPassthrough) {
+            $query->where('payment_type', '!=', 'JASA');
+        }
 
         // Pastikan baris dimiliki rekening Kas & Bank aktif pada cabang aktif (termasuk transfer masuk).
         $query->where(function (Builder $q) use ($activePharmacyId) {
@@ -247,7 +252,15 @@ class KasBankMutationQuery
                     ->orWhereHas('transaction', function (Builder $sub) use ($trimmedSearch) {
                         $sub->where('transaction_code', 'like', "%{$trimmedSearch}%")
                             ->orWhereHas('debtors', fn (Builder $d) => $d->where('name', 'like', "%{$trimmedSearch}%"))
-                            ->orWhereHas('patients', fn (Builder $p) => $p->where('name', 'like', "%{$trimmedSearch}%"));
+                            ->orWhereHas('patients', fn (Builder $p) => $p->where('name', 'like', "%{$trimmedSearch}%"))
+                            ->when(
+                                Schema::hasTable('transaction_services'),
+                                fn (Builder $txQ) => $txQ->orWhereHas('service', fn (Builder $s) => $s->where('service_name', 'like', "%{$trimmedSearch}%"))
+                            )
+                            ->when(
+                                Schema::hasTable('doctors'),
+                                fn (Builder $txQ) => $txQ->orWhereHas('doctors', fn (Builder $doc) => $doc->where('name', 'like', "%{$trimmedSearch}%"))
+                            );
                     })
                     ->orWhereHas('receivingDetail', function (Builder $sub) use ($trimmedSearch) {
                         $sub->where('invoice_number', 'like', "%{$trimmedSearch}%")

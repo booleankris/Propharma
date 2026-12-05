@@ -21,6 +21,7 @@ import {
     BookOpenCheck,
     Percent,
     WalletCards,
+    Stethoscope,
 } from 'lucide-react';
 
 export default function FinanceLayout({ title, subtitle, children, stats = {} }) {
@@ -109,6 +110,13 @@ export default function FinanceLayout({ title, subtitle, children, stats = {} })
             href: '/finance/kas-bank',
             icon: Landmark,
             active: currentUrl.startsWith('/finance/kas-bank'),
+            badge: null,
+        },
+        {
+            name: 'Jasa',
+            href: '/finance/jasa',
+            icon: Stethoscope,
+            active: currentUrl.startsWith('/finance/jasa'),
             badge: null,
         },
         {

@@ -7,6 +7,7 @@ use App\Exports\Finance\CashExport;
 use App\Exports\Finance\CashflowExport;
 use App\Exports\Finance\CashflowTradeExport;
 use App\Exports\Finance\HutangExport;
+use App\Exports\Finance\JasaExport;
 use App\Exports\Finance\KasBankExport;
 use App\Exports\Finance\KinerjaOmzetExport;
 use App\Exports\Finance\MonitoringPenjualanExport;
@@ -27,6 +28,7 @@ use App\Models\ReceivingDetails;
 use App\Models\Retur;
 use App\Services\Finance\CashflowReportService;
 use App\Services\Finance\CashflowTradeReportService;
+use App\Services\Finance\JasaReportService;
 use App\Services\Finance\KeuanganReportService;
 use App\Services\Finance\KinerjaOmzetService;
 use App\Services\Finance\MonitoringPenjualanService;
@@ -889,15 +891,10 @@ class FinanceController extends Controller
     }
 
     /**
-     * Halaman Pengelolaan Rekening Kas & Bank serta Buku Mutasi Kas.
+     * Helper: Resolusi periode bulan/tahun atau custom date range untuk halaman Kas & Bank dan Jasa.
      */
-    public function kasBank(Request $request)
+    protected function resolveFinancePeriod(Request $request): array
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
-            session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
-        }
-
-        // Filter periode Bulan & Tahun untuk Mutasi Kas & Bank (default: bulan & tahun berjalan, reset otomatis tiap bulan)
         $now = \Carbon\Carbon::now();
         $selectedMonth = (int) $request->query('month', $now->month);
         $selectedYear = (int) $request->query('year', $now->year);
@@ -926,6 +923,33 @@ class FinanceController extends Controller
             $monthLabel = \Carbon\Carbon::parse($filterStart)->format('d/m/Y') . ' - ' . \Carbon\Carbon::parse($filterEnd)->format('d/m/Y');
         }
 
+        return [
+            'selectedMonth' => $selectedMonth,
+            'selectedYear' => $selectedYear,
+            'monthLabel' => $monthLabel,
+            'isCustomRange' => $isCustomRange,
+            'filterStart' => $filterStart,
+            'filterEnd' => $filterEnd,
+        ];
+    }
+
+    /**
+     * Halaman Pengelolaan Rekening Kas & Bank serta Buku Mutasi Kas.
+     */
+    public function kasBank(Request $request)
+    {
+        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+            session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
+        }
+
+        $period = $this->resolveFinancePeriod($request);
+        $selectedMonth = $period['selectedMonth'];
+        $selectedYear = $period['selectedYear'];
+        $monthLabel = $period['monthLabel'];
+        $isCustomRange = $period['isCustomRange'];
+        $filterStart = $period['filterStart'];
+        $filterEnd = $period['filterEnd'];
+
         // Hanya akun berkategori Kas & Bank untuk halaman Kas & Bank
         $accounts = $this->branchKasBankAccountsQuery()->orderBy('code')->get();
         $categories = ['Kas & Bank'];
@@ -938,12 +962,14 @@ class FinanceController extends Controller
 
         $requestedDirection = strtoupper(trim((string) $request->query('direction', 'all')));
         $effectiveDirection = in_array($requestedDirection, ['IN', 'OUT'], true) ? $requestedDirection : 'all';
+        $hideJasaPassthrough = filter_var($request->query('hide_jasa_passthrough', false), FILTER_VALIDATE_BOOLEAN);
 
         // Ringkasan statistik bulanan via agregasi SQL (cepat, tanpa memuat ribuan objek ke RAM)
         $kasBankSummary = $this->getMonthlyKasBankSummary($accounts, $filterStart, $filterEnd, $targetPharmacyIds, $isCustomRange);
+        $jasaSummary = (new JasaReportService())->summarize($targetPharmacyIds, $filterStart, $filterEnd, '', 'all');
 
         // Ambil mutasi transaksi dengan server-side pagination
-        $mutasiKasBank = $this->getPaginatedMutasiData($request, $filterStart, $filterEnd, $targetPharmacyIds, $effectiveAccountId);
+        $mutasiKasBank = $this->getPaginatedMutasiData($request, $filterStart, $filterEnd, $targetPharmacyIds, $effectiveAccountId, $hideJasaPassthrough);
         $stats = $this->getStats(null, null, null);
         $openingBalances = FinancePayment::with('creator')
             ->where('payment_type', 'SALDO AWAL')
@@ -987,6 +1013,7 @@ class FinanceController extends Controller
             'categories' => $categories,
             'mutasiKasBank' => $mutasiKasBank,
             'kasBankSummary' => $kasBankSummary,
+            'jasaSummary' => $jasaSummary,
             'filters' => [
                 'account_id' => $effectiveAccountId,
                 'direction' => $effectiveDirection,
@@ -994,6 +1021,7 @@ class FinanceController extends Controller
                 'per_page' => max(5, min(200, (int) $request->query('per_page', 25))),
                 'start_date' => $isCustomRange ? $filterStart : '',
                 'end_date' => $isCustomRange ? $filterEnd : '',
+                'hide_jasa_passthrough' => $hideJasaPassthrough,
             ],
             'stats' => $stats,
             'openingBalances' => $openingBalances,
@@ -1003,6 +1031,47 @@ class FinanceController extends Controller
             'selectedMonth' => $selectedMonth,
             'selectedYear' => $selectedYear,
             'monthLabel' => $monthLabel,
+            'branchContext' => $this->getBranchContext(),
+        ]);
+    }
+
+    /**
+     * Halaman khusus Laporan Pemasukan Jasa Riil (1 baris per transaksi, tanpa duplikasi mutasi "numpang lewat").
+     */
+    public function jasa(Request $request)
+    {
+        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+            session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
+        }
+
+        $period = $this->resolveFinancePeriod($request);
+        $targetPharmacyIds = $this->getTargetPharmacyIds();
+
+        $rawScope = strtolower(trim((string) $request->query('payment_scope', 'all')));
+        $paymentScope = in_array($rawScope, JasaReportService::VALID_SCOPES, true) ? $rawScope : 'all';
+        $search = trim((string) $request->query('search', ''));
+        $perPage = max(5, min(200, (int) $request->query('per_page', 25)));
+        $page = max(1, (int) $request->query('page', 1));
+
+        $service = new JasaReportService();
+        $summary = $service->summarize($targetPharmacyIds, $period['filterStart'], $period['filterEnd'], $search, $paymentScope);
+        $jasaList = $service->paginate($targetPharmacyIds, $period['filterStart'], $period['filterEnd'], $paymentScope, $search, $perPage, $page);
+        $stats = $this->getStats(null, null, null);
+
+        return Inertia::render('Finance/Jasa', [
+            'jasaList' => $jasaList,
+            'summary' => $summary,
+            'filters' => [
+                'payment_scope' => $paymentScope,
+                'search' => $search,
+                'per_page' => $perPage,
+                'start_date' => $period['isCustomRange'] ? $period['filterStart'] : '',
+                'end_date' => $period['isCustomRange'] ? $period['filterEnd'] : '',
+            ],
+            'stats' => $stats,
+            'selectedMonth' => $period['selectedMonth'],
+            'selectedYear' => $period['selectedYear'],
+            'monthLabel' => $period['monthLabel'],
             'branchContext' => $this->getBranchContext(),
         ]);
     }
@@ -3402,18 +3471,15 @@ class FinanceController extends Controller
             $doc = $p->transaction->transaction_code ?? $p->reference_number;
             if ($doc)
                 $noDokumen = $doc;
-            if (!$deskripsi)
-                $deskripsi = 'Penerimaan penjualan tunai kasir';
+            $deskripsi = JasaReportService::resolveKasBankDescription($p, 'Penerimaan penjualan tunai kasir');
         } elseif ($p->payment_type === 'PENJUALAN NON TUNAI') {
             $pihakTerkait = $p->transaction->debtors->name ?? ($p->transaction->patients->name ?? 'Pelanggan Umum');
             $doc = $p->transaction->transaction_code ?? $p->reference_number;
             if ($doc)
                 $noDokumen = $doc;
-            if (!$deskripsi) {
-                $method = $p->transaction->payment_method ?? 'NON-TUNAI';
-                $bank = $p->transaction->transfer_bank_name ?? ($p->account->name ?? 'Bank');
-                $deskripsi = "Penerimaan penjualan {$method} melalui {$bank}";
-            }
+            $method = $p->transaction->payment_method ?? 'NON-TUNAI';
+            $bank = $p->transaction->transfer_bank_name ?? ($p->account->name ?? 'Bank');
+            $deskripsi = JasaReportService::resolveKasBankDescription($p, "Penerimaan penjualan {$method} melalui {$bank}");
         } elseif ($p->payment_type === 'PIUTANG') {
             $pihakTerkait = $p->openingInvoice?->debtor?->name
                 ?? $p->transaction?->debtors?->name
@@ -3477,8 +3543,7 @@ class FinanceController extends Controller
             $pihakTerkait = $p->transaction->patients->name ?? ($p->transaction->debtors->name ?? 'Pelanggan Umum');
             $doc = $p->transaction->transaction_code ?? $p->reference_number;
             $noDokumen = $doc ?: ('JSA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT));
-            if (!$deskripsi)
-                $deskripsi = 'Pengeluaran pembayaran jasa dari Kas Apotek';
+            $deskripsi = JasaReportService::resolveKasBankDescription($p, 'Pengeluaran pembayaran jasa dari Kas Apotek');
         } elseif ($isSaldoAwal) {
             $pihakTerkait = $p->account->name ?? 'Kas / Bank';
             $noDokumen = 'SA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT);
@@ -3753,7 +3818,7 @@ class FinanceController extends Controller
     /**
      * Helper: Ambil data mutasi Kas & Bank dengan Paginasi Server-Side.
      */
-    protected function getPaginatedMutasiData(Request $request, $monthStart, $monthEnd, array $targetPharmacyIds, ?string $overrideAccountId = null)
+    protected function getPaginatedMutasiData(Request $request, $monthStart, $monthEnd, array $targetPharmacyIds, ?string $overrideAccountId = null, ?bool $hideJasaPassthrough = null)
     {
         $perPage = (int) $request->query('per_page', 25);
         if ($perPage < 5 || $perPage > 200) {
@@ -3769,6 +3834,7 @@ class FinanceController extends Controller
         }
 
         $search = trim((string) $request->query('search', ''));
+        $effectiveHidePassthrough = $hideJasaPassthrough ?? filter_var($request->query('hide_jasa_passthrough', false), FILTER_VALIDATE_BOOLEAN);
         $dateRange = KasBankMutationQuery::resolveDateRange(
             $request->query('start_date'),
             $request->query('end_date'),
@@ -3776,7 +3842,7 @@ class FinanceController extends Controller
             (string) $monthEnd
         );
 
-        $query = FinancePayment::with([
+        $eagerRelations = [
             'account',
             'expenseAccount',
             'incomeAccount',
@@ -3788,7 +3854,15 @@ class FinanceController extends Controller
             'transaction.patients',
             'openingInvoice.creditor',
             'openingInvoice.debtor',
-        ]);
+        ];
+        if (Schema::hasTable('transaction_services')) {
+            $eagerRelations[] = 'transaction.service';
+        }
+        if (Schema::hasTable('doctors')) {
+            $eagerRelations[] = 'transaction.doctors';
+        }
+
+        $query = FinancePayment::with($eagerRelations);
 
         KasBankMutationQuery::apply(
             $query,
@@ -3798,7 +3872,8 @@ class FinanceController extends Controller
             $filterDirection,
             $dateRange['start'],
             $dateRange['end'],
-            $search
+            $search,
+            $effectiveHidePassthrough
         );
 
         $query->orderByDesc('payment_date')->orderByDesc('id');
@@ -6744,10 +6819,37 @@ class FinanceController extends Controller
             'direction' => (string) $request->query('direction', 'all'),
             'start_date' => $startDate,
             'end_date' => $endDate,
+            'hide_jasa_passthrough' => filter_var($request->query('hide_jasa_passthrough', false), FILTER_VALIDATE_BOOLEAN),
             'pharmacy_id' => $request->query('pharmacy_id', ''),
         ];
 
         return Excel::download(new KasBankExport($targetPharmacyIds, $filters, $activePharmacy), $filename);
+    }
+
+    /**
+     * Export Laporan Pemasukan Jasa Riil ke Excel (.xlsx).
+     */
+    public function exportJasa(Request $request)
+    {
+        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+            session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
+        }
+
+        $period = $this->resolveFinancePeriod($request);
+        $targetPharmacyIds = $this->getTargetPharmacyIds();
+        $activePharmacy = Pharmacies::find(getActivePharmacyId()) ?? Pharmacies::find(1);
+        $branchName = $activePharmacy ? preg_replace('/[^A-Za-z0-9_]/', '_', $activePharmacy->name) : 'Apotek';
+        $filename = "Laporan_Jasa_Riil_{$branchName}_" . date('Ymd_His') . '.xlsx';
+
+        $rawScope = strtolower(trim((string) $request->query('payment_scope', 'all')));
+        $filters = [
+            'payment_scope' => in_array($rawScope, JasaReportService::VALID_SCOPES, true) ? $rawScope : 'all',
+            'search' => trim((string) $request->query('search', '')),
+            'start_date' => $period['filterStart'],
+            'end_date' => $period['filterEnd'],
+        ];
+
+        return Excel::download(new JasaExport($targetPharmacyIds, $filters, $activePharmacy), $filename);
     }
 
     // --- Submit Logic (Pengajuan) ---

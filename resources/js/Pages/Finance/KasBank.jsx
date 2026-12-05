@@ -38,6 +38,8 @@ import {
     Calculator,
     RefreshCw,
     Wallet,
+    Stethoscope,
+    EyeOff,
 } from 'lucide-react';
 
 const MONTH_OPTIONS = [
@@ -124,6 +126,7 @@ export default function KasBank({
     categories = [],
     mutasiKasBank = [],
     kasBankSummary: serverKasBankSummary = null,
+    jasaSummary = null,
     filters = {},
     stats = {},
     openingBalances = {},
@@ -156,6 +159,7 @@ export default function KasBank({
     const [mutasiPerPage, setMutasiPerPage] = useState(Number(filters?.per_page || 25));
     const [startDate, setStartDate] = useState(filters?.start_date || '');
     const [endDate, setEndDate] = useState(filters?.end_date || '');
+    const [hideJasaPassthrough, setHideJasaPassthrough] = useState(Boolean(filters?.hide_jasa_passthrough));
     const lastAppliedSearchRef = useRef(filters?.search || '');
     const mutasiItemsPerPage = mutasiPerPage;
 
@@ -171,8 +175,9 @@ export default function KasBank({
         setMutasiPerPage(Number(filters?.per_page || 25));
         setStartDate(filters?.start_date || '');
         setEndDate(filters?.end_date || '');
+        setHideJasaPassthrough(Boolean(filters?.hide_jasa_passthrough));
         setMutasiCurrentPage(1);
-    }, [filters?.account_id, filters?.direction, filters?.search, filters?.per_page, filters?.start_date, filters?.end_date]);
+    }, [filters?.account_id, filters?.direction, filters?.search, filters?.per_page, filters?.start_date, filters?.end_date, filters?.hide_jasa_passthrough]);
 
     // URL Export Excel dengan filter aktif
     const exportUrl = useMemo(() => {
@@ -194,9 +199,12 @@ export default function KasBank({
         if (mutasiSearchQuery.trim()) {
             params.append('search', mutasiSearchQuery.trim());
         }
+        if (hideJasaPassthrough) {
+            params.append('hide_jasa_passthrough', '1');
+        }
         const qs = params.toString();
         return `/finance/export/kas-bank${qs ? `?${qs}` : ''}`;
-    }, [startDate, endDate, selectedMonth, selectedYear, selectedKasBankFilter, mutasiTypeFilter, mutasiSearchQuery]);
+    }, [startDate, endDate, selectedMonth, selectedYear, selectedKasBankFilter, mutasiTypeFilter, mutasiSearchQuery, hideJasaPassthrough]);
 
     // Navigasi Filter Server-Side via Inertia
     const applyFilters = (updated = {}) => {
@@ -209,6 +217,7 @@ export default function KasBank({
         const nextYear = updated.year !== undefined ? updated.year : selectedYear;
         const nextStartDate = updated.start_date !== undefined ? updated.start_date : startDate;
         const nextEndDate = updated.end_date !== undefined ? updated.end_date : endDate;
+        const nextHidePassthrough = updated.hide_jasa_passthrough !== undefined ? updated.hide_jasa_passthrough : hideJasaPassthrough;
 
         lastAppliedSearchRef.current = nextSearch;
 
@@ -219,6 +228,9 @@ export default function KasBank({
             per_page: nextPerPage,
             page: nextPage,
         };
+        if (nextHidePassthrough) {
+            params.hide_jasa_passthrough = 1;
+        }
 
         if (nextStartDate && nextEndDate) {
             const [normStart, normEnd] = nextStartDate <= nextEndDate
@@ -1606,6 +1618,77 @@ export default function KasBank({
                     </div>
                 </div>
 
+                {/* 1B. RINGKASAN RIIL JASA (TANPA NUMPANG LEWAT) */}
+                {jasaSummary && (
+                    <div className="bg-gradient-to-r from-amber-50/90 via-white to-white rounded-2xl border border-amber-200/90 p-4 sm:px-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                                <Stethoscope className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-bold text-slate-900">
+                                        Total Riil Jasa Masuk ({monthLabel}):
+                                    </span>
+                                    <span className="text-base font-extrabold text-amber-700 tabular-nums">
+                                        {formatRupiah(jasaSummary.totalJasaMasuk || 0)}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                                        {jasaSummary.paidCount || 0} transaksi lunas
+                                    </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 mt-1">
+                                    <span>Tunai: <strong className="text-emerald-700">{formatRupiah(jasaSummary.jasaTunai || 0)}</strong></span>
+                                    <span className="text-slate-300">•</span>
+                                    <span>Non-Tunai: <strong className="text-blue-700">{formatRupiah(jasaSummary.jasaNonTunai || 0)}</strong></span>
+                                    {(jasaSummary.totalObatTerkait || 0) > 0 && (
+                                        <>
+                                            <span className="text-slate-300">•</span>
+                                            <span>Obat Terkait: <strong className="text-slate-800">{formatRupiah(jasaSummary.totalObatTerkait)}</strong></span>
+                                        </>
+                                    )}
+                                    {(jasaSummary.jasaBelumLunas || 0) > 0 && (
+                                        <>
+                                            <span className="text-slate-300">•</span>
+                                            <span>Belum Lunas: <strong className="text-rose-600">{formatRupiah(jasaSummary.jasaBelumLunas)}</strong></span>
+                                        </>
+                                    )}
+                                </div>
+                                <p className="text-[11px] text-slate-500 mt-1">
+                                    Nominal Jasa dihitung 1x per transaksi tanpa terpengaruh baris keluar penyeimbang di Kas Apotek (&ldquo;numpang lewat&rdquo;).
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const nextVal = !hideJasaPassthrough;
+                                    setHideJasaPassthrough(nextVal);
+                                    setMutasiCurrentPage(1);
+                                    applyFilters({ hide_jasa_passthrough: nextVal, page: 1 });
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${hideJasaPassthrough
+                                    ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50 hover:border-amber-300'
+                                    }`}
+                                title="Sembunyikan baris pengeluaran penyerahan Jasa dari Kas Apotek (numpang lewat) pada tabel mutasi di bawah"
+                            >
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>{hideJasaPassthrough ? 'Mode: Numpang Lewat Disembunyikan' : 'Sembunyikan Numpang Lewat Jasa'}</span>
+                            </button>
+                            <Link
+                                href="/finance/jasa"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition shadow-xs"
+                            >
+                                <span>Buka Halaman Jasa</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                            </Link>
+                        </div>
+                    </div>
+                )}
+
                 {/* 2. VISUALISASI CHART & GRAPH AKUN KAS & BANK */}
                 <div className="finance-account-panels grid grid-cols-1 xl:grid-cols-12 gap-6">
                     {/* Panel Kiri (8 cols): Distribusi Aliran Kas & Kartu Rekening Interaktif */}
@@ -2006,7 +2089,7 @@ export default function KasBank({
                             </a>
 
                             {/* Reset Filter Button */}
-                            {(selectedKasBankFilter !== 'all' || mutasiTypeFilter !== 'all' || mutasiSearchQuery || startDate || endDate) && (
+                            {(selectedKasBankFilter !== 'all' || mutasiTypeFilter !== 'all' || mutasiSearchQuery || startDate || endDate || hideJasaPassthrough) && (
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -2016,8 +2099,9 @@ export default function KasBank({
                                         setMutasiSearchQuery('');
                                         setStartDate('');
                                         setEndDate('');
+                                        setHideJasaPassthrough(false);
                                         setMutasiCurrentPage(1);
-                                        applyFilters({ account_id: 'all', direction: 'all', search: '', start_date: '', end_date: '', page: 1 });
+                                        applyFilters({ account_id: 'all', direction: 'all', search: '', start_date: '', end_date: '', hide_jasa_passthrough: false, page: 1 });
                                     }}
                                     className="px-2.5 py-1.5 text-xs text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition"
                                     title="Reset Semua Filter"
@@ -2027,6 +2111,26 @@ export default function KasBank({
                             )}
                         </div>
                     </div>
+
+                    {hideJasaPassthrough && (
+                        <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200/70 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                            <span className="flex items-center gap-1.5 font-medium">
+                                <EyeOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                Baris keluar penyerahan Jasa dari Kas Apotek (numpang lewat) sedang disembunyikan dari tabel &amp; export. Saldo rekening di atas tetap mencerminkan saldo kas &amp; bank sebenarnya.
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setHideJasaPassthrough(false);
+                                    setMutasiCurrentPage(1);
+                                    applyFilters({ hide_jasa_passthrough: false, page: 1 });
+                                }}
+                                className="font-semibold text-amber-800 underline hover:text-amber-950 cursor-pointer"
+                            >
+                                Tampilkan Semua Baris
+                            </button>
+                        </div>
+                    )}
 
                     {/* Table Mutasi */}
                     <div className="overflow-x-auto">
@@ -2071,7 +2175,7 @@ export default function KasBank({
                                             <td className="px-4 py-3 font-medium text-slate-800">
                                                 {item.party}
                                             </td>
-                                            <td className="px-4 py-3 text-slate-500 max-w-xs truncate" title={item.description}>
+                                            <td className="px-4 py-3 text-slate-600 max-w-md whitespace-normal leading-snug" title={item.description}>
                                                 {item.description}
                                             </td>
                                             <td className="px-4 py-3 text-right whitespace-nowrap">

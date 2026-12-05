@@ -654,6 +654,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::post('/piutang/opening', [\App\Http\Controllers\FinanceController::class, 'storeOpeningPiutang'])->name('piutang.opening.store');
         Route::delete('/piutang/opening/{id}', [\App\Http\Controllers\FinanceController::class, 'destroyOpeningInvoice'])->whereNumber('id')->name('piutang.opening.destroy');
         Route::get('/kas-bank', [\App\Http\Controllers\FinanceController::class, 'kasBank'])->name('kasBank');
+        Route::get('/jasa', [\App\Http\Controllers\FinanceController::class, 'jasa'])->name('jasa');
         Route::get('/pendapatan-lain-lain', [\App\Http\Controllers\FinanceController::class, 'pendapatanLainLain'])->name('pendapatanLainLain');
         Route::get('/biaya', [\App\Http\Controllers\FinanceController::class, 'biaya'])->name('biaya');
         Route::get('/diskon', [\App\Http\Controllers\FinanceController::class, 'diskon'])->name('diskon');
@@ -698,6 +699,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::delete('/biaya/{id}', [\App\Http\Controllers\FinanceController::class, 'destroyBiaya'])->name('biaya.destroy');
         Route::get('/export/biaya', [\App\Http\Controllers\FinanceController::class, 'exportBiaya'])->name('export.biaya');
         Route::get('/export/kas-bank', [\App\Http\Controllers\FinanceController::class, 'exportKasBank'])->name('export.kasBank');
+        Route::get('/export/jasa', [\App\Http\Controllers\FinanceController::class, 'exportJasa'])->name('export.jasa');
         Route::post('/diskon', [\App\Http\Controllers\FinanceController::class, 'storeDiskon'])->name('diskon.store');
         Route::put('/diskon/{id}', [\App\Http\Controllers\FinanceController::class, 'updateDiskon'])->name('diskon.update');
         Route::delete('/diskon/{id}', [\App\Http\Controllers\FinanceController::class, 'destroyDiskon'])->name('diskon.destroy');

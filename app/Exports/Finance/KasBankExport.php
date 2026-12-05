@@ -5,9 +5,11 @@ namespace App\Exports\Finance;
 use App\Models\FinanceAccount;
 use App\Models\FinancePayment;
 use App\Models\Pharmacies;
+use App\Services\Finance\JasaReportService;
 use App\Support\FinanceAccountBalanceResolver;
 use App\Support\KasBankMutationQuery;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Schema;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -108,11 +110,14 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             default => 'Semua Transaksi (Masuk & Keluar)',
         };
 
+        $hideJasaPassthrough = !empty($this->filters['hide_jasa_passthrough']);
+        $modeLabel = $hideJasaPassthrough ? ' | Mode: Tanpa Numpang Lewat Jasa' : '';
+
         // Header Title Block (Row 1-5)
         $rows = [
             ["APOTEK SAHABAT - {$branchName}"],
             ['BUKU MUTASI KAS & BANK'],
-            ["Periode: {$filterDateStr} | Rekening: {$filterAccountName} | Aliran: {$filterDirectionName} | Dicetak: " . Carbon::now()->format('d/m/Y H:i')],
+            ["Periode: {$filterDateStr} | Rekening: {$filterAccountName} | Aliran: {$filterDirectionName}{$modeLabel} | Dicetak: " . Carbon::now()->format('d/m/Y H:i')],
             array_fill(0, 10, ''),  // Row 4 Blank
             [  // Row 5 Table Headers
                 'No',
@@ -129,7 +134,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
         ];
 
         // 4. Query Data Mutasi (identik dengan tabel Buku Mutasi Kas & Bank)
-        $query = FinancePayment::with([
+        $eagerRelations = [
             'account',
             'expenseAccount',
             'incomeAccount',
@@ -141,7 +146,16 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             'transaction.patients',
             'openingInvoice.creditor',
             'openingInvoice.debtor',
-        ]);
+        ];
+        if (Schema::hasTable('transaction_services')) {
+            $eagerRelations[] = 'transaction.service';
+        }
+        if (Schema::hasTable('doctors')) {
+            $eagerRelations[] = 'transaction.doctors';
+        }
+
+        $query = FinancePayment::with($eagerRelations);
+        $hideJasaPassthrough = !empty($this->filters['hide_jasa_passthrough']);
 
         KasBankMutationQuery::apply(
             $query,
@@ -151,7 +165,8 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             $filterDirection,
             $startDate,
             $endDate,
-            (string) ($this->filters['search'] ?? '')
+            (string) ($this->filters['search'] ?? ''),
+            $hideJasaPassthrough
         );
 
         // Sort ascending by date and id for chronological ledger export
@@ -416,18 +431,15 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             $doc = $p->transaction->transaction_code ?? $p->reference_number;
             if ($doc)
                 $noDokumen = $doc;
-            if (!$deskripsi)
-                $deskripsi = 'Penerimaan penjualan tunai kasir';
+            $deskripsi = JasaReportService::resolveKasBankDescription($p, 'Penerimaan penjualan tunai kasir');
         } elseif ($p->payment_type === 'PENJUALAN NON TUNAI') {
             $pihakTerkait = $p->transaction->debtors->name ?? ($p->transaction->patients->name ?? 'Pelanggan Umum');
             $doc = $p->transaction->transaction_code ?? $p->reference_number;
             if ($doc)
                 $noDokumen = $doc;
-            if (!$deskripsi) {
-                $method = $p->transaction->payment_method ?? 'NON-TUNAI';
-                $bank = $p->transaction->transfer_bank_name ?? ($p->account->name ?? 'Bank');
-                $deskripsi = "Penerimaan penjualan {$method} melalui {$bank}";
-            }
+            $method = $p->transaction->payment_method ?? 'NON-TUNAI';
+            $bank = $p->transaction->transfer_bank_name ?? ($p->account->name ?? 'Bank');
+            $deskripsi = JasaReportService::resolveKasBankDescription($p, "Penerimaan penjualan {$method} melalui {$bank}");
         } elseif ($p->payment_type === 'PIUTANG') {
             $pihakTerkait = $p->openingInvoice?->debtor?->name
                 ?? $p->transaction?->debtors?->name
@@ -491,8 +503,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             $pihakTerkait = $p->transaction->patients->name ?? ($p->transaction->debtors->name ?? 'Pelanggan Umum');
             $doc = $p->transaction->transaction_code ?? $p->reference_number;
             $noDokumen = $doc ?: ('JSA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT));
-            if (!$deskripsi)
-                $deskripsi = 'Pengeluaran pembayaran jasa dari Kas Apotek';
+            $deskripsi = JasaReportService::resolveKasBankDescription($p, 'Pengeluaran pembayaran jasa dari Kas Apotek');
         } elseif ($isSaldoAwal) {
             $pihakTerkait = $p->account->name ?? 'Kas / Bank';
             $noDokumen = 'SA-' . str_pad($p->id, 5, '0', STR_PAD_LEFT);
