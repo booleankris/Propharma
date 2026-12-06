@@ -148,11 +148,13 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                     $grouped[$key] = [
                         'medicine_id' => $medId,
                         'name'        => $name,
+                        'sort_name'   => $name,
                         'factory'     => $factory,
                         'qty'         => 0,
                         'total'       => 0,
                         'qty_retur'   => 0,
                         'total_retur' => 0,
+                        'is_retur'    => false,
                     ];
                 }
 
@@ -167,28 +169,50 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
         }
 
         foreach ($returns as $ret) {
-            $key = $ret['key'];
-            if (!isset($grouped[$key])) {
-                $grouped[$key] = [
+            $salesKey = $ret['key'];
+            if (!empty($ret['origin_in_period']) && isset($grouped[$salesKey])) {
+                $grouped[$salesKey]['qty']   -= (float) $ret['qty'];
+                $grouped[$salesKey]['total'] -= (int) ($ret['total'] ?? 0);
+                continue;
+            }
+
+            $retKey = 'retur_' . $salesKey;
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
                     'medicine_id' => $ret['medicine_id'] ?? null,
-                    'name'        => $ret['name'],
+                    'name'        => $ret['name'] . ' (RETUR)',
+                    'sort_name'   => $ret['name'],
                     'factory'     => $ret['factory'],
                     'qty'         => 0,
                     'total'       => 0,
                     'qty_retur'   => 0,
                     'total_retur' => 0,
+                    'is_retur'    => true,
                 ];
             }
-            $grouped[$key]['qty_retur']   += (float) $ret['qty'];
-            $grouped[$key]['total_retur'] += (int) ($ret['total'] ?? 0);
+            $grouped[$retKey]['qty_retur']   += (float) $ret['qty'];
+            $grouped[$retKey]['total_retur'] += (int) ($ret['total'] ?? 0);
         }
+
+        $grouped = array_filter($grouped, function (array $row) {
+            return (float) $row['qty'] != 0.0
+                || (int) $row['total'] !== 0
+                || (float) $row['qty_retur'] != 0.0
+                || (int) $row['total_retur'] !== 0;
+        });
 
         // Fetch realtime stock matching Smart Order (/createorder) logic
         $medicineIds = array_values(array_filter(array_column($grouped, 'medicine_id')));
         $stockMap = $this->resolveStockMap($medicineIds);
 
-        // Sort alphabetically by medicine name
-        uasort($grouped, fn($a, $b) => strcasecmp($a['name'], $b['name']));
+        // Sort alphabetically by medicine name, placing sales row before cross-period return
+        uasort($grouped, function ($a, $b) {
+            $cmp = strcasecmp($a['sort_name'] ?? $a['name'], $b['sort_name'] ?? $b['name']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return (!empty($a['is_retur']) ? 1 : 0) <=> (!empty($b['is_retur']) ? 1 : 0);
+        });
 
         $rows   = [];
         $rows[] = ['No', 'Nama Obat', 'Pabrik', 'Qty Jual', 'Nilai Jual', 'Qty Retur', 'Nilai Retur', 'Qty Netto', 'Nilai Netto', 'Sisa Stok'];
@@ -277,13 +301,16 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                 $fallbackTotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
                 if ($fallbackTotal !== 0) {
                     $itemsList[] = [
-                        'nomor'     => $trx->transaction_code ?? '-',
-                        'jns_harga' => '-',
-                        'name'      => '[TRANSAKSI TANPA RINCIAN ITEM]',
-                        'qty'       => 0,
-                        'bruto'     => $fallbackTotal,
-                        'disc'      => 0,
-                        'netto'     => $fallbackTotal,
+                        'trx_id'      => $trx->id,
+                        'medicine_id' => null,
+                        'nomor'       => $trx->transaction_code ?? '-',
+                        'jns_harga'   => '-',
+                        'name'        => '[TRANSAKSI TANPA RINCIAN ITEM]',
+                        'qty'         => 0,
+                        'bruto'       => $fallbackTotal,
+                        'disc'        => 0,
+                        'netto'       => $fallbackTotal,
+                        'is_retur'    => false,
                     ];
                 }
                 continue;
@@ -292,6 +319,7 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
             foreach ($items as $item) {
                 $medicine = $item->medicine;
                 $medName  = $medicine?->name ?? ($item->medicine_name ?? '-');
+                $medId    = $medicine?->id ?? $item->medicine_id ?? null;
 
                 $trxCode  = $trx->transaction_code ?? '-';
                 $jnsHarga = LiphTransactionScope::resolveEffectiveCartAbbr($trx, $item);
@@ -303,34 +331,102 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                 $netto = (int) round((float) ($item->final_price ?? $item->total_price ?? ($price * $qty - $disc)));
 
                 $itemsList[] = [
-                    'nomor'     => $trxCode,
-                    'jns_harga' => $jnsHarga,
-                    'name'      => $medName,
-                    'qty'       => $qty,
-                    'bruto'     => $bruto,
-                    'disc'      => $disc,
-                    'netto'     => $netto,
+                    'trx_id'      => $trx->id,
+                    'medicine_id' => $medId,
+                    'nomor'       => $trxCode,
+                    'jns_harga'   => $jnsHarga,
+                    'name'        => $medName,
+                    'qty'         => $qty,
+                    'bruto'       => $bruto,
+                    'disc'        => $disc,
+                    'netto'       => $netto,
+                    'is_retur'    => false,
                 ];
             }
         }
 
         foreach ($returns as $ret) {
+            $appliedInline = false;
+
+            if (!empty($ret['origin_in_period']) && !empty($ret['origin']?->id)) {
+                $originId = (int) $ret['origin']->id;
+                $rawMedId = $ret['raw_medicine_id'] ?? null;
+
+                if ($rawMedId !== null) {
+                    $matchingIdxs = [];
+                    foreach ($itemsList as $idx => $entry) {
+                        if (
+                            !$entry['is_retur']
+                            && (int) $entry['trx_id'] === $originId
+                            && (string) ($entry['medicine_id'] ?? '') === (string) $rawMedId
+                        ) {
+                            $matchingIdxs[] = $idx;
+                        }
+                    }
+
+                    if (!empty($matchingIdxs)) {
+                        $remQty = (float) $ret['qty'];
+                        $remTotal = (int) $ret['total'];
+                        $lastMatchIdx = end($matchingIdxs);
+
+                        foreach ($matchingIdxs as $idx) {
+                            if ($idx === $lastMatchIdx || (float) $itemsList[$idx]['qty'] >= $remQty) {
+                                $itemsList[$idx]['qty']   -= $remQty;
+                                $itemsList[$idx]['bruto'] -= $remTotal;
+                                $itemsList[$idx]['netto'] -= $remTotal;
+                                break;
+                            }
+
+                            $takeQty   = max(0.0, (float) $itemsList[$idx]['qty']);
+                            $takeNetto = max(0, (int) $itemsList[$idx]['netto']);
+                            $takeAmt   = min($remTotal, $takeNetto);
+
+                            $itemsList[$idx]['qty']   -= $takeQty;
+                            $itemsList[$idx]['bruto'] -= $takeAmt;
+                            $itemsList[$idx]['netto'] -= $takeAmt;
+                            $remQty   -= $takeQty;
+                            $remTotal -= $takeAmt;
+                        }
+                        $appliedInline = true;
+                    }
+                }
+            }
+
+            if ($appliedInline) {
+                continue;
+            }
+
             $itemsList[] = [
-                'nomor'     => $ret['nomor'],
-                'jns_harga' => 'RT',
-                'name'      => $ret['name'],
-                'qty'       => -(float) $ret['qty'],
-                'bruto'     => -(int) $ret['total'],
-                'disc'      => 0,
-                'netto'     => -(int) $ret['total'],
+                'trx_id'      => null,
+                'medicine_id' => $ret['medicine_id'] ?? null,
+                'nomor'       => $ret['nomor'],
+                'jns_harga'   => 'RT',
+                'name'        => $ret['name'],
+                'qty'         => -(float) $ret['qty'],
+                'bruto'       => -(int) $ret['total'],
+                'disc'        => 0,
+                'netto'       => -(int) $ret['total'],
+                'is_retur'    => true,
             ];
         }
 
-        // Sort by Nama Obat (A-Z), then by Nomor Transaksi
+        // Hide rows completely cancelled by in-period returns
+        $itemsList = array_values(array_filter($itemsList, function (array $row) {
+            if ($row['is_retur']) {
+                return true;
+            }
+            return (float) $row['qty'] != 0.0 || (int) $row['netto'] !== 0;
+        }));
+
+        // Sort by Nama Obat (A-Z), placing sales before cross-period returns
         usort($itemsList, function ($a, $b) {
             $cmp = strcasecmp($a['name'], $b['name']);
             if ($cmp !== 0) {
                 return $cmp;
+            }
+            $retCmp = ($a['is_retur'] ? 1 : 0) <=> ($b['is_retur'] ? 1 : 0);
+            if ($retCmp !== 0) {
+                return $retCmp;
             }
             return strcasecmp($a['nomor'], $b['nomor']);
         });
@@ -423,7 +519,7 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
             }
 
             $trxDate = Carbon::parse($trx->created_at ?? $trx->updated_at ?? $trx->shift_logs?->clock_in);
-            $monthKey = $trxDate->format('Y-m');
+            $monthKey = $trxDate->copy()->subHours(7)->subMinutes(30)->format('Y-m');
 
             foreach ($trx->transactions ?? [] as $item) {
                 $medicine = $item->medicine;
@@ -449,10 +545,12 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                         'id'        => $medId,
                         'code'      => $code,
                         'name'      => $name,
+                        'sort_name' => $name,
                         'unit'      => $unit,
                         'factory'   => $factory,
                         'monthly'   => array_fill_keys(array_keys($months), 0),
                         'total_qty' => 0,
+                        'is_retur'  => false,
                     ];
                 }
 
@@ -471,29 +569,60 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
             if (!$ret['medicine_id']) {
                 continue; // retur tanpa rincian obat tidak punya qty per obat
             }
-            $key = $ret['key'];
-            if (!isset($grouped[$key])) {
-                $grouped[$key] = [
+            $salesKey = $ret['key'];
+            $mKey = $ret['date']->copy()->subHours(7)->subMinutes(30)->format('Y-m');
+
+            if (!empty($ret['origin_in_period']) && isset($grouped[$salesKey])) {
+                $grouped[$salesKey]['monthly'][$mKey] = ($grouped[$salesKey]['monthly'][$mKey] ?? 0) - $ret['qty'];
+                $grouped[$salesKey]['total_qty'] -= $ret['qty'];
+                continue;
+            }
+
+            $retKey = 'retur_' . $salesKey;
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
                     'id'        => $ret['medicine_id'],
                     'code'      => $ret['code'],
-                    'name'      => $ret['name'],
+                    'name'      => $ret['name'] . ' (RETUR)',
+                    'sort_name' => $ret['name'],
                     'unit'      => $ret['unit'],
                     'factory'   => $ret['factory'],
                     'monthly'   => array_fill_keys(array_keys($months), 0),
                     'total_qty' => 0,
+                    'is_retur'  => true,
                 ];
                 $medicineIds[$ret['medicine_id']] = $ret['medicine_id'];
             }
-            $mKey = $ret['date']->format('Y-m');
-            $grouped[$key]['monthly'][$mKey] = ($grouped[$key]['monthly'][$mKey] ?? 0) - $ret['qty'];
-            $grouped[$key]['total_qty'] -= $ret['qty'];
+            $grouped[$retKey]['monthly'][$mKey] = ($grouped[$retKey]['monthly'][$mKey] ?? 0) - $ret['qty'];
+            $grouped[$retKey]['total_qty'] -= $ret['qty'];
         }
+
+        $grouped = array_filter($grouped, function (array $row) {
+            if (!empty($row['is_retur'])) {
+                return true;
+            }
+            if ((float) $row['total_qty'] != 0.0) {
+                return true;
+            }
+            foreach ($row['monthly'] as $val) {
+                if ((float) $val != 0.0) {
+                    return true;
+                }
+            }
+            return false;
+        });
 
         // Realtime stock calculation matching Smart Order (/createorder)
         $stockMap = $this->resolveStockMap(array_values($medicineIds));
 
-        // Sort alphabetically by medicine name
-        uasort($grouped, fn($a, $b) => strcasecmp($a['name'], $b['name']));
+        // Sort alphabetically by medicine name, placing sales before cross-period returns
+        uasort($grouped, function ($a, $b) {
+            $cmp = strcasecmp($a['sort_name'] ?? $a['name'], $b['sort_name'] ?? $b['name']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return (!empty($a['is_retur']) ? 1 : 0) <=> (!empty($b['is_retur']) ? 1 : 0);
+        });
 
         $headerCols = ['No', 'Kode Obat', 'Nama Obat', 'Satuan', 'Pabrik'];
         foreach ($months as $label) {
@@ -623,9 +752,11 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
         // Bold the summary rows at the bottom (TOTAL, POTONGAN TRANSAKSI, TOTAL NETTO AKHIR)
         for ($r = $lastRow; $r >= $dataStartRow; $r--) {
             $cellB = trim((string) $sheet->getCell("B{$r}")->getValue());
-            if ($cellB === 'TOTAL' || str_starts_with($cellB, 'TOTAL') || str_starts_with($cellB, 'POTONGAN')) {
+            $cellC = trim((string) $sheet->getCell("C{$r}")->getValue());
+            $summaryLabel = $cellB !== '' ? $cellB : $cellC;
+            if ($summaryLabel === 'TOTAL' || str_starts_with($summaryLabel, 'TOTAL') || str_starts_with($summaryLabel, 'POTONGAN')) {
                 $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->setBold(true);
-                if (str_starts_with($cellB, 'POTONGAN')) {
+                if (str_starts_with($summaryLabel, 'POTONGAN')) {
                     $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
                 }
             } else {
@@ -672,6 +803,14 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
             $sheet->getStyle("F" . ($dataStartRow + 1) . ":{$lastCol}{$lastRow}")
                 ->getNumberFormat()
                 ->setFormatCode('#,##0');
+
+            // Highlight cross-period (RETUR) rows in red
+            for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+                $label = trim((string) $sheet->getCell("C{$r}")->getValue());
+                if (str_ends_with($label, '(RETUR)')) {
+                    $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+                }
+            }
         } elseif ($this->selectedType === 'rekap') {
             // Align Qty & Nilai (jual, retur, netto) and Sisa Stok right (Columns D to J)
             $sheet->getStyle("D{$dataStartRow}:J{$lastRow}")
@@ -682,9 +821,16 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                 ->getNumberFormat()
                 ->setFormatCode('#,##0');
 
-            // Retur columns in red
+            // Retur columns and cross-period (RETUR) rows in red
             $sheet->getStyle("F" . ($dataStartRow + 1) . ":G{$lastRow}")
                 ->getFont()->getColor()->setRGB('B91C1C');
+
+            for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+                $label = trim((string) $sheet->getCell("B{$r}")->getValue());
+                if (str_ends_with($label, '(RETUR)')) {
+                    $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+                }
+            }
         } else {
             // Align Qty, Bruto, Disc, Netto right (Columns E to H)
             $sheet->getStyle("E{$dataStartRow}:H{$lastRow}")
@@ -705,6 +851,14 @@ class MedicineExport implements FromArray, WithStyles, WithColumnWidths, WithTit
             $sheet->getStyle("B" . ($dataStartRow + 1) . ":B{$lastRow}")
                 ->getNumberFormat()
                 ->setFormatCode(\PhpOffice\PhpSpreadsheet\Style\NumberFormat::FORMAT_TEXT);
+
+            // Highlight cross-period RT rows in red
+            for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+                $jns = trim((string) $sheet->getCell("C{$r}")->getValue());
+                if ($jns === 'RT') {
+                    $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+                }
+            }
         }
     }
 

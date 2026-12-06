@@ -148,6 +148,17 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         $grouped     = [];
         $potonganTrx = 0;
 
+        $inPeriodReturnsByOrigin = [];
+        $crossPeriodReturns      = [];
+
+        foreach ($returns as $ret) {
+            if (!empty($ret['origin_in_period']) && !empty($ret['origin']?->id)) {
+                $inPeriodReturnsByOrigin[$ret['origin']->id][] = $ret;
+            } else {
+                $crossPeriodReturns[] = $ret;
+            }
+        }
+
         foreach ($transactions as $trx) {
             if (SalesReturnResolver::isReturnTransaction($trx)) {
                 continue;
@@ -174,14 +185,39 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 ];
             }
 
-            $grouped[$groupKey]['nilai_resep'] += (int) $resepItems->sum(function ($i) {
+            $grossNilai = (int) $resepItems->sum(function ($i) {
                 $qty   = (float) ($i->quantity ?? 0);
                 $price = (int) round((float) ($i->item_price ?? 0));
                 $disc  = (int) round((float) ($i->discount ?? 0));
                 return (int) round((float) ($i->final_price ?? $i->total_price ?? ($price * $qty - $disc)));
             });
-            $grouped[$groupKey]['lembar']      += 1;
-            $grouped[$groupKey]['jumlah_r']    += $resepItems->count();
+
+            $inPeriodRet = $inPeriodReturnsByOrigin[$trx->id] ?? [];
+            if (!empty($inPeriodRet)) {
+                $returSum   = (int) array_sum(array_column($inPeriodRet, 'total'));
+                $netNilai   = $grossNilai - $returSum;
+                $trxReturs  = collect(array_map(
+                    fn (array $ret) => $ret['retur'] ?? (object) [
+                        'medicine_id' => null,
+                        'qty_retur'   => 0,
+                        'total_retur' => $ret['total'],
+                        'status'      => 1,
+                    ],
+                    $inPeriodRet
+                ));
+                $evaluated  = RecipeExport::evaluateRecipeItemsAfterReturns($resepItems, $trxReturs);
+                $remCount   = $evaluated['active_items']->count();
+                $trxLembar  = ($evaluated['active_items']->isEmpty() || $netNilai <= 0) ? 0 : 1;
+                $trxJumlahR = $trxLembar > 0 ? $remCount : 0;
+            } else {
+                $netNilai   = $grossNilai;
+                $trxLembar  = 1;
+                $trxJumlahR = $resepItems->count();
+            }
+
+            $grouped[$groupKey]['nilai_resep'] += $netNilai;
+            $grouped[$groupKey]['lembar']      += $trxLembar;
+            $grouped[$groupKey]['jumlah_r']    += $trxJumlahR;
 
             $trxDisc = is_numeric($trx->discount) ? (int) round((float) $trx->discount) : 0;
             if ($trxDisc > 0) {
@@ -189,8 +225,16 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             }
         }
 
+        // Remove doctor rows whose in-period sales were completely cancelled by returns.
+        $grouped = array_filter($grouped, function (array $row) {
+            return (int) $row['nilai_resep'] !== 0
+                || (int) $row['lembar'] !== 0
+                || (int) $row['jumlah_r'] !== 0;
+        });
+
+        // Cross-period returns (e.g., origin sale outside selected period) stay separated.
         $grandReturR = 0;
-        foreach ($returns as $ret) {
+        foreach ($crossPeriodReturns as $ret) {
             $docName = trim($ret['origin']?->doctors?->name ?? $ret['header']->doctors?->name ?? 'TANPA DOKTER');
             if ($docName === '') {
                 $docName = 'TANPA DOKTER';
@@ -246,16 +290,16 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             }
         }
 
-        $totalRetur = (int) array_sum(array_column($returns, 'total'));
-        $totalLabel = $totalRetur > 0 ? 'TOTAL PENJUALAN' : 'TOTAL';
+        $totalCrossPeriodRetur = (int) array_sum(array_column($crossPeriodReturns, 'total'));
+        $totalLabel = $totalCrossPeriodRetur > 0 ? 'TOTAL PENJUALAN' : 'TOTAL';
 
         $rows[] = ['', $totalLabel, (int) $grandNilai, $grandLembar, $grandJumlahR];
 
-        if ($totalRetur > 0) {
+        if ($totalCrossPeriodRetur > 0) {
             $rows[] = [
                 '',
                 'TOTAL RETUR PENJUALAN',
-                -$totalRetur,
+                -$totalCrossPeriodRetur,
                 0,
                 -$grandReturR,
             ];
@@ -271,11 +315,11 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             ];
         }
 
-        if ($totalRetur > 0 || $potonganTrx > 0) {
+        if ($totalCrossPeriodRetur > 0 || $potonganTrx > 0) {
             $rows[] = [
                 '',
                 'TOTAL NETTO AKHIR',
-                (int) ($grandNilai - $totalRetur - $potonganTrx),
+                (int) ($grandNilai - $totalCrossPeriodRetur - $potonganTrx),
                 $grandLembar,
                 $grandJumlahR - $grandReturR,
             ];
@@ -305,7 +349,7 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
             foreach ($resepItems as $item) {
                 $med     = $item->medicine;
-                $medId   = $med?->id ?? ('item_' . $item->id);
+                $medId   = $med?->id ?? $item->medicine_id ?? ('item_' . $item->id);
                 $medName = $med?->name ?? ($item->medicine_name ?? '-');
                 $key     = "{$groupDoc}_{$medId}";
 
@@ -335,13 +379,24 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             }
         }
 
+        $crossPeriodReturns = [];
         foreach ($returns as $ret) {
             $docName = trim($ret['origin']?->doctors?->name ?? $ret['header']->doctors?->name ?? 'TANPA DOKTER');
             if ($docName === '') {
                 $docName = 'TANPA DOKTER';
             }
             $groupDoc = strtoupper($docName);
-            $retKey   = "{$groupDoc}_RETUR_{$ret['detail_key']}";
+            $medId    = $ret['medicine']?->id ?? $ret['raw_medicine_id'] ?? null;
+            $salesKey = $medId ? "{$groupDoc}_{$medId}" : null;
+
+            if (!empty($ret['origin_in_period']) && $salesKey && isset($grouped[$salesKey])) {
+                $grouped[$salesKey]['qty']   -= (float) ($ret['qty'] ?? 0);
+                $grouped[$salesKey]['total'] -= (int) ($ret['total'] ?? 0);
+                continue;
+            }
+
+            $crossPeriodReturns[] = $ret;
+            $retKey = "{$groupDoc}_RETUR_{$ret['detail_key']}";
 
             if (!isset($grouped[$retKey])) {
                 $grouped[$retKey] = [
@@ -357,6 +412,11 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             $grouped[$retKey]['qty']   -= (float) ($ret['qty'] ?? 0);
             $grouped[$retKey]['total'] -= (int) ($ret['total'] ?? 0);
         }
+
+        // Remove items completely cancelled within the same period
+        $grouped = array_filter($grouped, function (array $row) {
+            return (float) $row['qty'] != 0.0 || (int) $row['total'] !== 0;
+        });
 
         // Sort by Doctor Name (A-Z), then Medicine Name (A-Z), placing sales before return
         uasort($grouped, function ($a, $b) {
@@ -393,8 +453,8 @@ class DoctorExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
             }
         }
 
-        $totalReturQty = (float) array_sum(array_column($returns, 'qty'));
-        $totalRetur    = (int) array_sum(array_column($returns, 'total'));
+        $totalReturQty = (float) array_sum(array_column($crossPeriodReturns, 'qty'));
+        $totalRetur    = (int) array_sum(array_column($crossPeriodReturns, 'total'));
         $totalLabel    = $totalRetur > 0 ? 'TOTAL PENJUALAN' : 'TOTAL';
 
         $rows[] = ['', $totalLabel, '', $grandQty, (int) $grandTotal];

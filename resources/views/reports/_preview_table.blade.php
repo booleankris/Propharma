@@ -95,6 +95,11 @@
                             $isGroupHeader = true;
                         }
                     }
+                    $isReturRow = !$isHeader && !$isGrandTotal && !$isSubTotal && (
+                        str_contains($rowText, '(RETUR)')
+                        || (is_array($row) && in_array(trim((string) ($row[2] ?? '')), ['RT'], true))
+                        || (is_array($row) && str_starts_with(trim((string) ($row[3] ?? '')), 'RT'))
+                    );
                 @endphp
                 
                 @if($isNoticeRow)
@@ -113,7 +118,7 @@
                         <td class="px-2 py-1 border border-slate-200" colspan="{{ $maxCols }}"></td>
                     </tr>
                 @else
-                    <tr class="{{ $isHeader ? 'bg-slate-100 font-bold text-slate-900 border-b border-slate-300 sticky top-0' : '' }} {{ $isSubTotal || $isGrandTotal ? 'bg-slate-50 font-bold text-slate-900 border-t-2 border-slate-400' : '' }} {{ $isGroupHeader ? 'bg-slate-50 font-bold text-slate-800' : '' }} {{ $isTitle ? 'font-bold text-[14px] text-slate-900' : '' }}">
+                    <tr class="{{ $isHeader ? 'bg-slate-100 font-bold text-slate-900 border-b border-slate-300 sticky top-0' : '' }} {{ $isSubTotal || $isGrandTotal ? 'bg-slate-50 font-bold text-slate-900 border-t-2 border-slate-400' : '' }} {{ $isGroupHeader ? 'bg-slate-50 font-bold text-slate-800' : '' }} {{ $isReturRow ? 'bg-rose-50/40 text-red-700' : '' }} {{ $isTitle ? 'font-bold text-[14px] text-slate-900' : '' }}">
                         @if(!is_array($row) || count($row) === 1)
                             @php
                                 $singleText = trim((string) (is_array($row) ? ($row[0] ?? '') : $row));

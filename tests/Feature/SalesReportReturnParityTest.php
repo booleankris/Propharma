@@ -447,17 +447,200 @@ class SalesReportReturnParityTest extends TestCase
         // 6 header rows + 1 column header + 1 merged data row + 1 TOTAL row = 9 rows total
         $this->assertCount(9, $catDetail);
         $this->assertSame('PARACETAMOL', $catDetail[7][2]);
-        $this->assertEquals(3, $catDetail[7][3]);
-        $this->assertEquals(-1, $catDetail[7][5]);
+        $this->assertEquals(2, $catDetail[7][3]);
+        $this->assertEquals(0, $catDetail[7][5]);
         $this->assertEquals(2, $catDetail[7][7]);
         $this->assertSame(50000, $catDetail[7][8]);
 
         $this->assertCount(9, $facDetail);
         $this->assertSame('PARACETAMOL', $facDetail[7][2]);
-        $this->assertEquals(3, $facDetail[7][3]);
-        $this->assertEquals(-1, $facDetail[7][5]);
+        $this->assertEquals(2, $facDetail[7][3]);
+        $this->assertEquals(0, $facDetail[7][5]);
         $this->assertEquals(2, $facDetail[7][7]);
         $this->assertSame(50000, $facDetail[7][8]);
+    }
+
+    public function test_non_liph_reports_deduct_inline_when_in_period_and_separate_when_cross_period(): void
+    {
+        $tsDay3 = '2026-12-03 10:00:00';
+        $tsDay5 = '2026-12-05 14:00:00';
+        $tsDay7 = '2026-12-07 10:00:00';
+
+        // Day 3: dr. Budi 4 x 25.000 = 100.000; dr. Citra 2 x 25.000 = 50.000 (will be 100% returned Day 5)
+        $txBudiDay3 = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'patient_id' => $this->patientId,
+            'doctor_id' => $this->doctorBudiId,
+            'transaction_type' => 'RESEP TUNAI',
+            'transaction_code' => '26120301',
+            'subtotal' => 100000,
+            'status' => 1,
+        ]);
+        $txBudiDay3->forceFill(['created_at' => $tsDay3, 'updated_at' => $tsDay3])->save();
+        MedicineCart::create([
+            'user_id' => $this->userId,
+            'medicine_id' => $this->medResepId,
+            'transaction_id' => $txBudiDay3->id,
+            'quantity' => 4,
+            'item_price' => 25000,
+            'total_price' => 100000,
+            'final_price' => 100000,
+            'cart_type' => 'UM',
+            'status' => 1,
+        ]);
+
+        $txCitraDay3 = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'patient_id' => $this->patientId,
+            'doctor_id' => $this->doctorCitraId,
+            'transaction_type' => 'RESEP TUNAI',
+            'transaction_code' => '26120302',
+            'subtotal' => 50000,
+            'status' => 1,
+        ]);
+        $txCitraDay3->forceFill(['created_at' => $tsDay3, 'updated_at' => $tsDay3])->save();
+        MedicineCart::create([
+            'user_id' => $this->userId,
+            'medicine_id' => $this->medUpdsId,
+            'transaction_id' => $txCitraDay3->id,
+            'quantity' => 2,
+            'item_price' => 25000,
+            'total_price' => 50000,
+            'final_price' => 50000,
+            'cart_type' => 'UM',
+            'status' => 1,
+        ]);
+
+        // Day 5: Partial return for dr. Budi (1 x 25.000), full return for dr. Citra (2 x 25.000)
+        $rBudi = Retur::create([
+            'code' => 'RT-D5-1',
+            'transaction_id' => $txBudiDay3->id,
+            'medicine_id' => $this->medResepId,
+            'qty_retur' => 1,
+            'total_retur' => 25000,
+            'status' => 1,
+        ]);
+        $rBudi->forceFill(['created_at' => $tsDay5, 'updated_at' => $tsDay5])->save();
+        $rtBudi = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'doctor_id' => $this->doctorBudiId,
+            'transaction_type' => 'RETUR JUAL',
+            'transaction_code' => 'RT',
+            'subtotal' => 25000,
+            'status' => 1,
+        ]);
+        $rtBudi->forceFill(['created_at' => $tsDay5, 'updated_at' => $tsDay5])->save();
+
+        $tsDay5b = '2026-12-05 14:05:00';
+        $rCitra = Retur::create([
+            'code' => 'RT-D5-2',
+            'transaction_id' => $txCitraDay3->id,
+            'medicine_id' => $this->medUpdsId,
+            'qty_retur' => 2,
+            'total_retur' => 50000,
+            'status' => 1,
+        ]);
+        $rCitra->forceFill(['created_at' => $tsDay5b, 'updated_at' => $tsDay5b])->save();
+        $rtCitra = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'doctor_id' => $this->doctorCitraId,
+            'transaction_type' => 'RETUR JUAL',
+            'transaction_code' => 'RT',
+            'subtotal' => 50000,
+            'status' => 1,
+        ]);
+        $rtCitra->forceFill(['created_at' => $tsDay5b, 'updated_at' => $tsDay5b])->save();
+
+        // Day 7: Fresh sale for dr. Budi 5 x 25.000 = 125.000 (should NOT be mixed with Day 3->Day 5 return in 5-10!)
+        $txBudiDay7 = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'patient_id' => $this->patientId,
+            'doctor_id' => $this->doctorBudiId,
+            'transaction_type' => 'RESEP TUNAI',
+            'transaction_code' => '26120701',
+            'subtotal' => 125000,
+            'status' => 1,
+        ]);
+        $txBudiDay7->forceFill(['created_at' => $tsDay7, 'updated_at' => $tsDay7])->save();
+        MedicineCart::create([
+            'user_id' => $this->userId,
+            'medicine_id' => $this->medResepId,
+            'transaction_id' => $txBudiDay7->id,
+            'quantity' => 5,
+            'item_price' => 25000,
+            'total_price' => 125000,
+            'final_price' => 125000,
+            'cart_type' => 'UM',
+            'status' => 1,
+        ]);
+
+        // 1) Filter 1-5: Both Day 3 sales and Day 5 returns are in period -> reduced directly, zero (RETUR)/RT rows.
+        $docRecap15 = (new DoctorExport($this->pharmacyId, '2026-12-01', '2026-12-05', null, 'semua', 'rekap'))->array();
+        $docDetail15 = (new DoctorExport($this->pharmacyId, '2026-12-01', '2026-12-05', null, 'semua', 'detail'))->array();
+        $medDetail15 = (new MedicineExport($this->pharmacyId, '2026-12-01', '2026-12-05', null, 'semua', 'detail'))->array();
+        $medRecap15 = (new MedicineExport($this->pharmacyId, '2026-12-01', '2026-12-05', null, 'semua', 'rekap'))->array();
+        $catRecap15 = (new CategoryExport($this->pharmacyId, '2026-12-01', '2026-12-05', null, 'semua', 'rekap'))->array();
+        $facRecap15 = (new FactoryExport($this->pharmacyId, '2026-12-01', '2026-12-05', null, 'semua', 'rekap'))->array();
+
+        // Only dr. Budi remains (75.000, 1 lembar, 1 R/); dr. Citra's full return is omitted, no (RETUR) row.
+        $this->assertCount(9, $docRecap15);
+        $this->assertSame('dr. Budi', $docRecap15[7][1]);
+        $this->assertSame(75000, $docRecap15[7][2]);
+        $this->assertSame(1, $docRecap15[7][3]);
+        $this->assertSame(1, $docRecap15[7][4]);
+        $this->assertSame('TOTAL', $docRecap15[8][1]);
+        $this->assertSame(75000, $docRecap15[8][2]);
+
+        $this->assertCount(9, $docDetail15);
+        $this->assertSame('dr. Budi', $docDetail15[7][1]);
+        $this->assertEquals(3, $docDetail15[7][3]);
+        $this->assertSame(75000, $docDetail15[7][4]);
+
+        $this->assertCount(9, $medDetail15);
+        $this->assertSame('26120301', $medDetail15[7][1]);
+        $this->assertEquals(3, $medDetail15[7][4]);
+        $this->assertSame(75000, $medDetail15[7][7]);
+
+        $this->assertCount(9, $medRecap15);
+        $this->assertSame('AMOXICILLIN', $medRecap15[7][1]);
+        $this->assertEquals(3, $medRecap15[7][3]);
+        $this->assertEquals(0, $medRecap15[7][5]);
+        $this->assertSame(75000, $medRecap15[7][8]);
+
+        $this->assertSame(75000, end($catRecap15)[7]);
+        $this->assertSame(75000, end($facRecap15)[7]);
+
+        // 2) Filter 5-10: Day 3 sale is outside period, Day 5 return & Day 7 sale are in period -> returns stay separate!
+        $docRecap510 = (new DoctorExport($this->pharmacyId, '2026-12-05', '2026-12-10', null, 'semua', 'rekap'))->array();
+        $medRecap510 = (new MedicineExport($this->pharmacyId, '2026-12-05', '2026-12-10', null, 'semua', 'rekap'))->array();
+        $medDetail510 = (new MedicineExport($this->pharmacyId, '2026-12-05', '2026-12-10', null, 'semua', 'detail'))->array();
+
+        $this->assertSame('dr. Budi', $docRecap510[7][1]);
+        $this->assertSame(125000, $docRecap510[7][2]);
+        $this->assertSame('dr. Budi (RETUR)', $docRecap510[8][1]);
+        $this->assertSame(-25000, $docRecap510[8][2]);
+        $this->assertSame('dr. Citra (RETUR)', $docRecap510[9][1]);
+        $this->assertSame(-50000, $docRecap510[9][2]);
+        $this->assertSame(50000, end($docRecap510)[2]);
+
+        $this->assertSame('AMOXICILLIN', $medRecap510[7][1]);
+        $this->assertEquals(5, $medRecap510[7][3]);
+        $this->assertSame('AMOXICILLIN (RETUR)', $medRecap510[8][1]);
+        $this->assertEquals(-1, $medRecap510[8][5]);
+        $this->assertSame('PARACETAMOL (RETUR)', $medRecap510[9][1]);
+        $this->assertEquals(-2, $medRecap510[9][5]);
+        $this->assertSame(50000, end($medRecap510)[8]);
+
+        $this->assertSame('26120701', $medDetail510[7][1]);
+        $this->assertSame('RT/26120301', $medDetail510[8][1]);
+        $this->assertSame('RT', $medDetail510[8][2]);
+        $this->assertSame('RT/26120302', $medDetail510[9][1]);
+        $this->assertSame(50000, end($medDetail510)[7]);
     }
 
     public function test_recipe_monthly_summary_attributes_cross_month_full_return_to_return_month(): void
@@ -515,5 +698,69 @@ class SalesReportReturnParityTest extends TestCase
         $this->assertSame(1, $summary[7][12]);
         $this->assertSame(-1, $summary[7][13]);
         $this->assertSame(0, $summary[7][14]);
+    }
+
+    public function test_medicine_detail_distributes_in_period_returns_across_duplicate_cart_lines_and_monthly_uses_cutoff(): void
+    {
+        $tsLateNov = '2026-12-01 01:30:00'; // Operational date: 2026-11-30 (before 07:30 cutoff)
+        $tsDec5    = '2026-12-05 11:00:00';
+
+        // Two separate cart lines for the same medicine in one transaction
+        $tx = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'patient_id' => $this->patientId,
+            'transaction_type' => 'UPDS',
+            'transaction_code' => '26113099',
+            'subtotal' => 75000,
+            'status' => 1,
+        ]);
+        $tx->forceFill(['created_at' => $tsLateNov, 'updated_at' => $tsLateNov])->save();
+
+        foreach ([1, 2] as $lineQty) {
+            MedicineCart::create([
+                'user_id' => $this->userId,
+                'medicine_id' => $this->medUpdsId,
+                'transaction_id' => $tx->id,
+                'quantity' => $lineQty,
+                'item_price' => 25000,
+                'total_price' => $lineQty * 25000,
+                'final_price' => $lineQty * 25000,
+                'cart_type' => 'UP',
+                'status' => 1,
+            ]);
+        }
+
+        // Return 2 pcs in Dec 5
+        $r = Retur::create([
+            'code' => 'RT-DUP',
+            'transaction_id' => $tx->id,
+            'medicine_id' => $this->medUpdsId,
+            'qty_retur' => 2,
+            'total_retur' => 50000,
+            'status' => 1,
+        ]);
+        $r->forceFill(['created_at' => $tsDec5, 'updated_at' => $tsDec5])->save();
+        $rt = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'transaction_type' => 'RETUR JUAL',
+            'transaction_code' => 'RT',
+            'subtotal' => 50000,
+            'status' => 1,
+        ]);
+        $rt->forceFill(['created_at' => $tsDec5, 'updated_at' => $tsDec5])->save();
+
+        // Filter 2026-11-30..2026-12-05: line 1 (qty 1) is cancelled cleanly and line 2 drops 2 -> 1 (no negative row!)
+        $medDetail = (new MedicineExport($this->pharmacyId, '2026-11-30', '2026-12-05', null, 'semua', 'detail'))->array();
+        $this->assertCount(9, $medDetail);
+        $this->assertSame('26113099', $medDetail[7][1]);
+        $this->assertEquals(1, $medDetail[7][4]);
+        $this->assertSame(25000, $medDetail[7][7]);
+
+        // Monthly recap on Nov 1..Nov 30 attributes 2026-12-01 01:30 sale to Nov column (col 5), not Dec
+        $monthlyNov = (new MedicineExport($this->pharmacyId, '2026-11-01', '2026-11-30', null, 'semua', 'rekap_bulanan'))->array();
+        $this->assertEquals(3, $monthlyNov[7][5]);
+        $this->assertEquals(3, $monthlyNov[7][6]);
     }
 }

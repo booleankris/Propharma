@@ -119,10 +119,12 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                 if (!isset($grouped[$category])) {
                     $grouped[$category] = [
                         'name'        => $category,
+                        'sort_name'   => $category,
                         'qty'         => 0,
                         'total'       => 0,
                         'qty_retur'   => 0,
                         'total_retur' => 0,
+                        'is_retur'    => false,
                     ];
                 }
 
@@ -138,20 +140,40 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
 
         foreach ($returns as $ret) {
             $cat = $ret['category'];
-            if (!isset($grouped[$cat])) {
-                $grouped[$cat] = [
-                    'name'        => $cat,
+            if (!empty($ret['origin_in_period']) && isset($grouped[$cat])) {
+                $grouped[$cat]['qty']   -= (float) $ret['qty'];
+                $grouped[$cat]['total'] -= (int) ($ret['total'] ?? 0);
+                continue;
+            }
+
+            $retKey = $cat . '###RETUR';
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
+                    'name'        => $cat . ' (RETUR)',
+                    'sort_name'   => $cat,
                     'qty'         => 0,
                     'total'       => 0,
                     'qty_retur'   => 0,
                     'total_retur' => 0,
+                    'is_retur'    => true,
                 ];
             }
-            $grouped[$cat]['qty_retur']   += (float) $ret['qty'];
-            $grouped[$cat]['total_retur'] += (int) ($ret['total'] ?? 0);
+            $grouped[$retKey]['qty_retur']   += (float) $ret['qty'];
+            $grouped[$retKey]['total_retur'] += (int) ($ret['total'] ?? 0);
         }
 
-        ksort($grouped);
+        $grouped = array_filter($grouped, function (array $row) {
+            return (float) $row['qty'] != 0.0
+                || (int) $row['total'] !== 0
+                || (float) $row['qty_retur'] != 0.0
+                || (int) $row['total_retur'] !== 0;
+        });
+
+        uasort($grouped, function ($a, $b) {
+            $cmp = strcasecmp($a['sort_name'] ?? $a['name'], $b['sort_name'] ?? $b['name']);
+            if ($cmp !== 0) return $cmp;
+            return (!empty($a['is_retur']) ? 1 : 0) <=> (!empty($b['is_retur']) ? 1 : 0);
+        });
 
         $rows   = [];
         $rows[] = ['No', 'Golongan', 'Qty Jual', 'Nilai Jual', 'Qty Retur', 'Nilai Retur', 'Qty Netto', 'Nilai Netto'];
@@ -250,10 +272,12 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
                     $grouped[$key] = [
                         'category'    => $category,
                         'name'        => $medName,
+                        'sort_name'   => $medName,
                         'qty'         => 0,
                         'total'       => 0,
                         'qty_retur'   => 0,
                         'total_retur' => 0,
+                        'is_retur'    => false,
                     ];
                 }
 
@@ -269,25 +293,43 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
 
         foreach ($returns as $ret) {
             $cat = $ret['category'];
-            $key = $cat . '###' . $ret['detail_key'];
-            if (!isset($grouped[$key])) {
-                $grouped[$key] = [
+            $salesKey = $cat . '###' . $ret['detail_key'];
+            if (!empty($ret['origin_in_period']) && isset($grouped[$salesKey])) {
+                $grouped[$salesKey]['qty']   -= (float) $ret['qty'];
+                $grouped[$salesKey]['total'] -= (int) ($ret['total'] ?? 0);
+                continue;
+            }
+
+            $retKey = $salesKey . '###RETUR';
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
                     'category'    => $cat,
-                    'name'        => $ret['name'],
+                    'name'        => $ret['name'] . ' (RETUR)',
+                    'sort_name'   => $ret['name'],
                     'qty'         => 0,
                     'total'       => 0,
                     'qty_retur'   => 0,
                     'total_retur' => 0,
+                    'is_retur'    => true,
                 ];
             }
-            $grouped[$key]['qty_retur']   += (float) $ret['qty'];
-            $grouped[$key]['total_retur'] += (int) ($ret['total'] ?? 0);
+            $grouped[$retKey]['qty_retur']   += (float) $ret['qty'];
+            $grouped[$retKey]['total_retur'] += (int) ($ret['total'] ?? 0);
         }
+
+        $grouped = array_filter($grouped, function (array $row) {
+            return (float) $row['qty'] != 0.0
+                || (int) $row['total'] !== 0
+                || (float) $row['qty_retur'] != 0.0
+                || (int) $row['total_retur'] !== 0;
+        });
 
         uasort($grouped, function ($a, $b) {
             $catCmp = strcasecmp($a['category'], $b['category']);
             if ($catCmp !== 0) return $catCmp;
-            return strcasecmp($a['name'], $b['name']);
+            $nameCmp = strcasecmp($a['sort_name'] ?? $a['name'], $b['sort_name'] ?? $b['name']);
+            if ($nameCmp !== 0) return $nameCmp;
+            return (!empty($a['is_retur']) ? 1 : 0) <=> (!empty($b['is_retur']) ? 1 : 0);
         });
 
         $rows   = [];
@@ -413,11 +455,19 @@ class CategoryExport implements FromArray, WithStyles, WithColumnWidths, WithTit
             ->getNumberFormat()
             ->setFormatCode('#,##0');
 
-        // Retur columns in red
+        // Retur columns and cross-period (RETUR) rows in red
         $returCols = $this->selectedType === 'detail' ? 'F:G' : 'E:F';
         [$c1, $c2] = explode(':', $returCols);
         $sheet->getStyle("{$c1}" . ($dataStartRow + 1) . ":{$c2}{$lastRow}")
             ->getFont()->getColor()->setRGB('B91C1C');
+
+        $nameCol = $this->selectedType === 'detail' ? 'C' : 'B';
+        for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+            $label = trim((string) $sheet->getCell("{$nameCol}{$r}")->getValue());
+            if (str_ends_with($label, '(RETUR)')) {
+                $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+            }
+        }
     }
 
     public function columnWidths(): array

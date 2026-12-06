@@ -92,6 +92,13 @@ class SalesReturnResolver
             ->get()
             ->keyBy('id');
 
+        $inPeriodOriginIds = $collection
+            ->reject(fn (object $trx) => self::isReturnTransaction($trx))
+            ->pluck('id')
+            ->filter()
+            ->flip()
+            ->all();
+
         $used = [];
         $returns = [];
 
@@ -105,57 +112,60 @@ class SalesReturnResolver
                 $origin = $origins[$match->transaction_id] ?? null;
                 $originCode = $origin?->transaction_code ?? '-';
                 $rawMedId = $medicine?->id ?? ($match->medicine_id ?: null);
+                $originInPeriod = $origin !== null && isset($inPeriodOriginIds[$origin->id]);
 
                 $returns[] = [
-                    'matched'         => true,
-                    'header'          => $rt,
-                    'retur'           => $match,
-                    'origin'          => $origin,
-                    'medicine'        => $medicine,
-                    'key'             => $medicine ? $medicine->id : 'retur_' . $rt->id,
-                    'detail_key'      => $rawMedId ? ('med_' . $rawMedId) : ('retur_' . $rt->id),
-                    'medicine_id'     => $medicine?->id,
-                    'raw_medicine_id' => $rawMedId,
-                    'code'            => $medicine?->code ?? '-',
-                    'name'            => $medicine?->name ?? 'Obat Retur (Tanpa Master)',
-                    'unit'            => $medicine?->unit ?? '-',
-                    'category_id'     => $medicine?->medicine_category_id,
-                    'category'        => $medicine?->category?->name ?? 'LAINNYA',
-                    'factory_id'      => $medicine?->factory_id,
-                    'factory_name'    => $medicine?->factory?->name,
-                    'factory'         => $medicine?->factory?->name ?? '-',
-                    'factory_group'   => $medicine?->factory?->name ?? 'LAINNYA',
-                    'qty'             => (float) $match->qty_retur,
-                    'total'           => (int) round(self::parseAmount($rt->subtotal ?? ($match->total_retur ?? 0))),
-                    'origin_code'     => $originCode,
-                    'nomor'           => 'RT/' . $originCode,
-                    'date'            => $date,
+                    'matched'          => true,
+                    'origin_in_period' => $originInPeriod,
+                    'header'           => $rt,
+                    'retur'            => $match,
+                    'origin'           => $origin,
+                    'medicine'         => $medicine,
+                    'key'              => $medicine ? $medicine->id : 'retur_' . $rt->id,
+                    'detail_key'       => $rawMedId ? ('med_' . $rawMedId) : ('retur_' . $rt->id),
+                    'medicine_id'      => $medicine?->id,
+                    'raw_medicine_id'  => $rawMedId,
+                    'code'             => $medicine?->code ?? '-',
+                    'name'             => $medicine?->name ?? 'Obat Retur (Tanpa Master)',
+                    'unit'             => $medicine?->unit ?? '-',
+                    'category_id'      => $medicine?->medicine_category_id,
+                    'category'         => $medicine?->category?->name ?? 'LAINNYA',
+                    'factory_id'       => $medicine?->factory_id,
+                    'factory_name'     => $medicine?->factory?->name,
+                    'factory'          => $medicine?->factory?->name ?? '-',
+                    'factory_group'    => $medicine?->factory?->name ?? 'LAINNYA',
+                    'qty'              => (float) $match->qty_retur,
+                    'total'            => (int) round(self::parseAmount($rt->subtotal ?? ($match->total_retur ?? 0))),
+                    'origin_code'      => $originCode,
+                    'nomor'            => 'RT/' . $originCode,
+                    'date'             => $date,
                 ];
             } else {
                 $returns[] = [
-                    'matched'         => false,
-                    'header'          => $rt,
-                    'retur'           => null,
-                    'origin'          => null,
-                    'medicine'        => null,
-                    'key'             => 'retur_' . $rt->id,
-                    'detail_key'      => 'retur_' . $rt->id,
-                    'medicine_id'     => null,
-                    'raw_medicine_id' => null,
-                    'code'            => '-',
-                    'name'            => '[RETUR TANPA RINCIAN OBAT]',
-                    'unit'            => '-',
-                    'category_id'     => null,
-                    'category'        => '[RETUR TANPA RINCIAN OBAT]',
-                    'factory_id'      => null,
-                    'factory_name'    => null,
-                    'factory'         => '-',
-                    'factory_group'   => '[RETUR TANPA RINCIAN OBAT]',
-                    'qty'             => 0.0,
-                    'total'           => (int) round(self::parseAmount($rt->subtotal ?? 0)),
-                    'origin_code'     => '-',
-                    'nomor'           => 'RT#' . $rt->id,
-                    'date'            => $date,
+                    'matched'          => false,
+                    'origin_in_period' => false,
+                    'header'           => $rt,
+                    'retur'            => null,
+                    'origin'           => null,
+                    'medicine'         => null,
+                    'key'              => 'retur_' . $rt->id,
+                    'detail_key'       => 'retur_' . $rt->id,
+                    'medicine_id'      => null,
+                    'raw_medicine_id'  => null,
+                    'code'             => '-',
+                    'name'             => '[RETUR TANPA RINCIAN OBAT]',
+                    'unit'             => '-',
+                    'category_id'      => null,
+                    'category'         => '[RETUR TANPA RINCIAN OBAT]',
+                    'factory_id'       => null,
+                    'factory_name'     => null,
+                    'factory'          => '-',
+                    'factory_group'    => '[RETUR TANPA RINCIAN OBAT]',
+                    'qty'              => 0.0,
+                    'total'            => (int) round(self::parseAmount($rt->subtotal ?? 0)),
+                    'origin_code'      => '-',
+                    'nomor'            => 'RT#' . $rt->id,
+                    'date'             => $date,
                 ];
             }
         }

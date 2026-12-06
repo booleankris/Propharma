@@ -116,6 +116,7 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                                 'total'       => 0,
                                 'qty_retur'   => 0,
                                 'total_retur' => 0,
+                                'is_retur'    => false,
                             ];
                         }
                         $grouped[$factory]['total'] += $fallbackTotal;
@@ -139,6 +140,7 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                         'total'       => 0,
                         'qty_retur'   => 0,
                         'total_retur' => 0,
+                        'is_retur'    => false,
                     ];
                 }
 
@@ -158,18 +160,33 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             }
 
             $fac = $ret['factory_group'];
-            if (!isset($grouped[$fac])) {
-                $grouped[$fac] = [
-                    'name'        => $fac,
+            if (!empty($ret['origin_in_period']) && isset($grouped[$fac])) {
+                $grouped[$fac]['qty']   -= (float) $ret['qty'];
+                $grouped[$fac]['total'] -= (int) ($ret['total'] ?? 0);
+                continue;
+            }
+
+            $retKey = $fac . '###RETUR';
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
+                    'name'        => $fac . ' (RETUR)',
                     'qty'         => 0,
                     'total'       => 0,
                     'qty_retur'   => 0,
                     'total_retur' => 0,
+                    'is_retur'    => true,
                 ];
             }
-            $grouped[$fac]['qty_retur']   += (float) $ret['qty'];
-            $grouped[$fac]['total_retur'] += (int) ($ret['total'] ?? 0);
+            $grouped[$retKey]['qty_retur']   += (float) $ret['qty'];
+            $grouped[$retKey]['total_retur'] += (int) ($ret['total'] ?? 0);
         }
+
+        $grouped = array_filter($grouped, function (array $row) {
+            return (float) $row['qty'] != 0.0
+                || (int) $row['total'] !== 0
+                || (float) $row['qty_retur'] != 0.0
+                || (int) $row['total_retur'] !== 0;
+        });
 
         // Sort by highest sales
         uasort($grouped, fn ($a, $b) => ($b['total'] - $b['total_retur']) <=> ($a['total'] - $a['total_retur']));
@@ -280,10 +297,12 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                     $grouped[$key] = [
                         'factory'     => $factory,
                         'name'        => $medName,
+                        'sort_name'   => $medName,
                         'qty'         => 0,
                         'total'       => 0,
                         'qty_retur'   => 0,
                         'total_retur' => 0,
+                        'is_retur'    => false,
                     ];
                 }
 
@@ -303,25 +322,43 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             }
 
             $fac = $ret['factory_group'];
-            $key = $fac . '###' . $ret['detail_key'];
-            if (!isset($grouped[$key])) {
-                $grouped[$key] = [
+            $salesKey = $fac . '###' . $ret['detail_key'];
+            if (!empty($ret['origin_in_period']) && isset($grouped[$salesKey])) {
+                $grouped[$salesKey]['qty']   -= (float) $ret['qty'];
+                $grouped[$salesKey]['total'] -= (int) ($ret['total'] ?? 0);
+                continue;
+            }
+
+            $retKey = $salesKey . '###RETUR';
+            if (!isset($grouped[$retKey])) {
+                $grouped[$retKey] = [
                     'factory'     => $fac,
-                    'name'        => $ret['name'],
+                    'name'        => $ret['name'] . ' (RETUR)',
+                    'sort_name'   => $ret['name'],
                     'qty'         => 0,
                     'total'       => 0,
                     'qty_retur'   => 0,
                     'total_retur' => 0,
+                    'is_retur'    => true,
                 ];
             }
-            $grouped[$key]['qty_retur']   += (float) $ret['qty'];
-            $grouped[$key]['total_retur'] += (int) ($ret['total'] ?? 0);
+            $grouped[$retKey]['qty_retur']   += (float) $ret['qty'];
+            $grouped[$retKey]['total_retur'] += (int) ($ret['total'] ?? 0);
         }
+
+        $grouped = array_filter($grouped, function (array $row) {
+            return (float) $row['qty'] != 0.0
+                || (int) $row['total'] !== 0
+                || (float) $row['qty_retur'] != 0.0
+                || (int) $row['total_retur'] !== 0;
+        });
 
         uasort($grouped, function ($a, $b) {
             $facCmp = strcasecmp($a['factory'], $b['factory']);
             if ($facCmp !== 0) return $facCmp;
-            return strcasecmp($a['name'], $b['name']);
+            $nameCmp = strcasecmp($a['sort_name'] ?? $a['name'], $b['sort_name'] ?? $b['name']);
+            if ($nameCmp !== 0) return $nameCmp;
+            return (!empty($a['is_retur']) ? 1 : 0) <=> (!empty($b['is_retur']) ? 1 : 0);
         });
 
         $rows   = [];
@@ -449,11 +486,19 @@ class FactoryExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
             ->getNumberFormat()
             ->setFormatCode('#,##0');
 
-        // Retur columns in red
+        // Retur columns and cross-period (RETUR) rows in red
         $returCols = $this->selectedType === 'detail' ? 'F:G' : 'E:F';
         [$c1, $c2] = explode(':', $returCols);
         $sheet->getStyle("{$c1}" . ($dataStartRow + 1) . ":{$c2}{$lastRow}")
             ->getFont()->getColor()->setRGB('B91C1C');
+
+        $nameCol = $this->selectedType === 'detail' ? 'C' : 'B';
+        for ($r = $dataStartRow + 1; $r <= $lastRow; $r++) {
+            $label = trim((string) $sheet->getCell("{$nameCol}{$r}")->getValue());
+            if (str_ends_with($label, '(RETUR)')) {
+                $sheet->getStyle("A{$r}:{$lastCol}{$r}")->getFont()->getColor()->setRGB('B91C1C');
+            }
+        }
     }
 
     public function columnWidths(): array
