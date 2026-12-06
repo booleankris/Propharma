@@ -763,4 +763,76 @@ class SalesReportReturnParityTest extends TestCase
         $this->assertEquals(3, $monthlyNov[7][5]);
         $this->assertEquals(3, $monthlyNov[7][6]);
     }
+
+    public function test_two_pass_return_resolver_prevents_drifted_header_from_stealing_exact_match_and_jasa_kredit_deducts_inline(): void
+    {
+        $tsSaleInNov = '2026-11-10 10:00:00';
+        $tsRetNov12  = '2026-11-12 15:00:00';
+        $tsOrphanRt  = '2026-11-02 09:00:00';
+
+        // In-period JASA KREDIT sale with item for dr. Budi
+        $txJasaKredit = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'patient_id' => $this->patientId,
+            'doctor_id' => $this->doctorBudiId,
+            'transaction_type' => 'JASA',
+            'service_invoice_type' => 'KREDIT',
+            'transaction_code' => '26111099',
+            'subtotal' => 25000,
+            'status' => 1,
+        ]);
+        $txJasaKredit->forceFill(['created_at' => $tsSaleInNov, 'updated_at' => $tsSaleInNov])->save();
+        MedicineCart::create([
+            'user_id' => $this->userId,
+            'medicine_id' => $this->medResepId,
+            'transaction_id' => $txJasaKredit->id,
+            'quantity' => 1,
+            'item_price' => 25000,
+            'total_price' => 25000,
+            'final_price' => 25000,
+            'cart_type' => 'UK',
+            'status' => 1,
+        ]);
+
+        // Unmatched RT header earlier in Nov for identical amount 25.000
+        $rtOrphan = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'doctor_id' => $this->doctorBudiId,
+            'transaction_type' => 'RETUR KREDIT',
+            'transaction_code' => 'RT',
+            'subtotal' => 25000,
+            'status' => 1,
+        ]);
+        $rtOrphan->forceFill(['created_at' => $tsOrphanRt, 'updated_at' => $tsOrphanRt])->save();
+
+        // Real Retur + exact-timestamp RT header on Nov 12 for $txJasaKredit
+        $rValid = Retur::create([
+            'code' => 'RT-JK-1',
+            'transaction_id' => $txJasaKredit->id,
+            'medicine_id' => $this->medResepId,
+            'qty_retur' => 1,
+            'total_retur' => 25000,
+            'status' => 1,
+        ]);
+        $rValid->forceFill(['created_at' => $tsRetNov12, 'updated_at' => $tsRetNov12])->save();
+        $rtValid = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'doctor_id' => $this->doctorBudiId,
+            'transaction_type' => 'RETUR KREDIT',
+            'transaction_code' => 'RT',
+            'subtotal' => 25000,
+            'status' => 1,
+        ]);
+        $rtValid->forceFill(['created_at' => $tsRetNov12, 'updated_at' => $tsRetNov12])->save();
+
+        $docRecap = (new DoctorExport($this->pharmacyId, '2026-11-01', '2026-11-30', null, 'semua', 'rekap'))->array();
+        $dataDoctors = array_column(array_slice($docRecap, 7), 1);
+
+        // $txJasaKredit ($rtValid) was deducted inline cleanly -> sales row cancels to 0, leaving only $rtOrphan
+        $this->assertNotContains('dr. Budi', $dataDoctors);
+        $this->assertContains('dr. Budi (RETUR)', $dataDoctors);
+    }
 }

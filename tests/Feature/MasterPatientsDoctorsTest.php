@@ -278,4 +278,66 @@ class MasterPatientsDoctorsTest extends TestCase
         $this->assertSame('Jl. Pahlawan', $freshCanonical->address);
         $this->assertSame('0811223344', $freshCanonical->phone);
     }
+
+    public function test_transaction_doctor_search_only_returns_active_doctors_and_add_doctor_defaults_active(): void
+    {
+        $activeDoctor = Doctors::create([
+            'pharmacy_id' => 1,
+            'code'        => 'DR0227',
+            'name'        => 'DR. DIAH PURWANDINI ASMORO',
+            'specialist'  => 'Umum',
+            'address'     => 'SMD',
+            'city'        => 'Samarinda',
+            'phone'       => '0',
+            'status'      => 1,
+        ]);
+
+        Doctors::create([
+            'pharmacy_id' => 1,
+            'code'        => 'DR1354',
+            'name'        => 'Dr. Diah Budiarti',
+            'specialist'  => 'Umum',
+            'address'     => 'SMD',
+            'city'        => 'Samarinda',
+            'phone'       => '0',
+            'status'      => 0,
+        ]);
+
+        Doctors::create([
+            'pharmacy_id' => 1,
+            'code'        => 'DR1355',
+            'name'        => 'Dr. Diah Legacy',
+            'specialist'  => 'Umum',
+            'address'     => 'SMD',
+            'city'        => 'Samarinda',
+            'phone'       => '0',
+            'status'      => null,
+        ]);
+
+        $this->ajax()->getJson('/doctors/search?q=DIAH')
+            ->assertOk()
+            ->assertJsonCount(1)
+            ->assertJsonPath('0.id', $activeDoctor->id)
+            ->assertJsonPath('0.code', 'DR0227');
+
+        // Adding a doctor matching an inactive name shouldn't force-suggest the inactive record,
+        // and the newly created doctor must default to status = 1 so it shows up in search.
+        $addRes = $this->ajax()->postJson('/adddoctor', [
+            'name'       => 'Dr. Diah Budiarti',
+            'specialist' => 'Umum',
+            'address'    => 'SMD',
+            'city'       => 'Samarinda',
+            'phone'      => '0',
+        ]);
+
+        $addRes->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('doctor.status', 1);
+
+        $this->ajax()->getJson('/doctors/search?q=Budiarti')
+            ->assertOk()
+            ->assertJsonCount(1)
+            ->assertJsonPath('0.name', 'Dr. Diah Budiarti')
+            ->assertJsonPath('0.status', 1);
+    }
 }

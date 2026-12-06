@@ -100,14 +100,37 @@ class SalesReturnResolver
             ->all();
 
         $used = [];
+        $matchedByHeaderIdx = [];
+
+        // Pass 1: claim strict (+/-60s + amount) matches first so a drifted/unmatched header
+        // cannot steal another RT header's exact-timestamp Retur row of the same amount.
+        foreach ($headers as $idx => $rt) {
+            $match = self::matchCandidate($rt, $candidates, $origins, $used, false);
+            if ($match) {
+                $used[$match->id] = true;
+                $matchedByHeaderIdx[$idx] = $match;
+            }
+        }
+
+        // Pass 2: fallback without +/-60s window only for remaining unmatched headers.
+        foreach ($headers as $idx => $rt) {
+            if (isset($matchedByHeaderIdx[$idx])) {
+                continue;
+            }
+            $match = self::matchCandidate($rt, $candidates, $origins, $used, true);
+            if ($match) {
+                $used[$match->id] = true;
+                $matchedByHeaderIdx[$idx] = $match;
+            }
+        }
+
         $returns = [];
 
-        foreach ($headers as $rt) {
-            $match = self::matchCandidate($rt, $candidates, $origins, $used);
+        foreach ($headers as $idx => $rt) {
+            $match = $matchedByHeaderIdx[$idx] ?? null;
             $date = Carbon::parse($rt->created_at ?? $rt->updated_at ?? $rt->shift_logs?->clock_in);
 
             if ($match) {
-                $used[$match->id] = true;
                 $medicine = $medicines[$match->medicine_id] ?? null;
                 $origin = $origins[$match->transaction_id] ?? null;
                 $originCode = $origin?->transaction_code ?? '-';
@@ -209,7 +232,8 @@ class SalesReturnResolver
         object $rt,
         Collection $candidates,
         Collection $origins,
-        array $used
+        array $used,
+        bool $allowTimeDriftFallback = true
     ): ?Retur {
         $rtTime = Carbon::parse($rt->created_at ?? $rt->updated_at);
         $rtAmount = round(self::parseAmount($rt->subtotal ?? 0));
@@ -222,7 +246,7 @@ class SalesReturnResolver
         });
 
         // Fallback when timestamp drifted (e.g. legacy backdated RT header or manual timestamp edit)
-        if ($eligible->isEmpty()) {
+        if ($eligible->isEmpty() && $allowTimeDriftFallback) {
             $eligible = $candidates->filter(function (Retur $r) use ($rt, $rtAmount, $used, $origins) {
                 if (isset($used[$r->id]) || !isset($origins[$r->transaction_id])) {
                     return false;

@@ -85,7 +85,7 @@ class RecipeExport implements WithMultipleSheets, FromArray
                     ->orWhere('transaction_code', 'RT')
                     ->orWhere(function ($jasa) {
                         $jasa->where('transaction_type', 'JASA')
-                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM')");
+                            ->whereRaw("UPPER(TRIM(COALESCE(service_invoice_type, ''))) IN ('RESEP TUNAI', 'UM', 'KREDIT', 'UK', 'RESEP KREDIT')");
                     });
             });
 

@@ -729,6 +729,7 @@ class SalesController extends Controller
         $q = trim($request->get('q', ''));
 
         $items = Doctors::select(['id', 'code', 'name', 'address', 'city', 'phone', 'status'])
+            ->where('status', 1)
             ->where(function ($query) use ($q) {
                 $query->where('code', 'like', "%{$q}%")
                     ->orWhere('name', 'like', "%{$q}%");
@@ -1143,7 +1144,9 @@ class SalesController extends Controller
 
         $matches = \App\Support\DoctorNameMatcher::findMatches(
             $name,
-            Doctors::select(['id', 'code', 'name', 'specialist', 'address', 'city', 'phone'])->get()
+            Doctors::select(['id', 'code', 'name', 'specialist', 'address', 'city', 'phone', 'status'])
+                ->where('status', 1)
+                ->get()
         );
 
         // Nama sama persis → minta konfirmasi kasir kecuali jika dipaksa (force)
@@ -1178,6 +1181,7 @@ class SalesController extends Controller
             'address'     => trim((string) $request->address) ?: '-',
             'city'        => trim((string) $request->city) ?: '-',
             'phone'       => trim((string) $request->phone) ?: '-',
+            'status'      => 1,
         ]);
 
         return response()->json([

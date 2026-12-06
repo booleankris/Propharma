@@ -4581,7 +4581,10 @@
         // Abaikan respons basi jika kasir sudah mengetik hal lain
         if (inputdoctor.value.trim() !== term.trim()) return;
 
-        doctorItems = await res.json();
+        const rawDoctorItems = await res.json();
+        doctorItems = Array.isArray(rawDoctorItems)
+            ? rawDoctorItems.filter((it) => Number(it.status) === 1)
+            : [];
         items = doctorItems;
         renderdoctor(doctorItems);
         opendoctorBox();
