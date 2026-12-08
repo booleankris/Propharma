@@ -101,28 +101,38 @@ class ProcessBuyPriceHistoryExport implements ShouldQueue
                 $sDate = $this->filters['start_date'];
                 $query->where(function ($q) use ($sDate) {
                     $q->whereHas('receiving_details', function ($rd) use ($sDate) {
-                        $rd->whereDate('invoice_date', '>=', $sDate);
-                    })->orWhereDate('created_at', '>=', $sDate);
+                        $rd->whereNotNull('invoice_date')
+                            ->whereDate('invoice_date', '>=', $sDate);
+                    })->orWhere(function ($fallback) use ($sDate) {
+                        $fallback->whereDoesntHave('receiving_details', function ($rd) {
+                            $rd->whereNotNull('invoice_date');
+                        })->whereDate('receiving_items.created_at', '>=', $sDate);
+                    });
                 });
             }
             if (!empty($this->filters['end_date'])) {
                 $eDate = $this->filters['end_date'];
                 $query->where(function ($q) use ($eDate) {
                     $q->whereHas('receiving_details', function ($rd) use ($eDate) {
-                        $rd->whereDate('invoice_date', '<=', $eDate);
-                    })->orWhereDate('created_at', '<=', $eDate);
+                        $rd->whereNotNull('invoice_date')
+                            ->whereDate('invoice_date', '<=', $eDate);
+                    })->orWhere(function ($fallback) use ($eDate) {
+                        $fallback->whereDoesntHave('receiving_details', function ($rd) {
+                            $rd->whereNotNull('invoice_date');
+                        })->whereDate('receiving_items.created_at', '<=', $eDate);
+                    });
                 });
             }
 
-            if (!empty($this->filters['pharmacy_id']) && $this->filters['pharmacy_id'] !== 'all') {
+            if (!empty($this->filters['target_pharmacy_ids'])) {
+                $tIds = array_map('intval', (array) $this->filters['target_pharmacy_ids']);
+                $query->whereHas('receiving_details.receiving', function ($q) use ($tIds) {
+                    $q->whereIn('pharmacy_id', $tIds);
+                });
+            } elseif (!empty($this->filters['pharmacy_id']) && $this->filters['pharmacy_id'] !== 'all') {
                 $pId = (int) $this->filters['pharmacy_id'];
                 $query->whereHas('receiving_details.receiving', function ($q) use ($pId) {
                     $q->where('pharmacy_id', $pId);
-                });
-            } elseif (!empty($this->filters['target_pharmacy_ids'])) {
-                $tIds = (array) $this->filters['target_pharmacy_ids'];
-                $query->whereHas('receiving_details.receiving', function ($q) use ($tIds) {
-                    $q->whereIn('pharmacy_id', $tIds);
                 });
             }
 

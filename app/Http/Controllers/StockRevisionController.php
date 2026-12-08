@@ -525,6 +525,10 @@ class StockRevisionController extends Controller
                     $runningBefore = $runningAfter;
                 }
 
+                // Clear any stale unreversed deleted-receipt offsets (status = 9, total > 0) for this medicine & pharmacy
+                // now that physical stock and Kartu Stock are reconciled by Revisi Stok.
+                $this->ledgerService->clearUnreversedDeletedReceiptLogs($medicine->id, $targetPharmacyId);
+
                 $revision = null;
                 if (Schema::hasTable('stock_revisions')) {
                     $revision = StockRevision::create([

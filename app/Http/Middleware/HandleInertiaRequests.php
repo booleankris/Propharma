@@ -41,9 +41,9 @@ class HandleInertiaRequests extends Middleware
         if (!$activePharmacy && in_array((int) $activePharmacyId, [1, 9, 6])) {
             $activePharmacy = \App\Models\Pharmacies::find(1);
         }
-        $isHoOrAdmin = $user && ($user->hasRole('HO') || $user->hasRole('administrator') || $user->hasRole('General Manager'));
+        $isHoOrAdmin = $user && hasFeatureAccess('branch.switch_and_filter', ['HO', 'administrator', 'General Manager', 'Koordinator', 'koordinator'], $user);
         $branches = $isHoOrAdmin ? \App\Models\Pharmacies::whereIn('id', [1, 9, 2, 3, 4, 5])
-            ->orderByRaw('FIELD(id, 1, 9, 2, 3, 4, 5)')
+            ->orderByRaw('CASE id WHEN 1 THEN 1 WHEN 9 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 4 WHEN 4 THEN 5 WHEN 5 THEN 6 ELSE 7 END')
             ->get(['id', 'name']) : [];
 
         return [

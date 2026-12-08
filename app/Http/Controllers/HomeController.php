@@ -455,7 +455,7 @@ class HomeController extends Controller
     private function resolveStockAlertScope(Request $request): array
     {
         $user = auth()->user();
-        $isGlobalViewer = $user && ($user->hasRole('General Manager') || $user->hasRole('administrator') || $user->hasRole('HO'));
+        $isGlobalViewer = $user && hasFeatureAccess('branch.switch_and_filter', ['General Manager', 'administrator', 'HO', 'Koordinator', 'koordinator'], $user);
 
         $availableBranches = \App\Models\Pharmacies::whereIn('id', [1, 9, 2, 3, 4, 5])
             ->orderByRaw('CASE id WHEN 1 THEN 1 WHEN 9 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 4 WHEN 4 THEN 5 WHEN 5 THEN 6 ELSE 7 END')

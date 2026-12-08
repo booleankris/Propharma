@@ -558,4 +558,45 @@ class StockLedgerService
 
         return $settledTotal;
     }
+
+    /**
+     * Bersihkan sisa offset hapus-terima (status = 9, total > 0) untuk obat & apotek yang
+     * stok fisiknya dan Kartu Stoknya sudah direkonsiliasi (Stock Opname / Revisi Stok).
+     */
+    public function clearUnreversedDeletedReceiptLogs(
+        int|array $medicineIds,
+        int $pharmacyId,
+        ?string $throughDate = null
+    ): int {
+        $ids = array_values(array_filter(array_map('intval', (array) $medicineIds), fn (int $id) => $id > 0));
+        if (empty($ids) || $pharmacyId <= 0) {
+            return 0;
+        }
+
+        $updated = 0;
+        foreach (array_chunk($ids, 300) as $chunk) {
+            $idsToZero = ItemsLog::whereIn('medicine_id', $chunk)
+                ->where('status', 9)
+                ->whereNotNull('total')
+                ->whereNotIn('total', ['', '0', '0.0', '0.00', '0.000', '-'])
+                ->where(function ($scope) use ($pharmacyId) {
+                    $scope->whereHas('batches', fn ($b) => $b->where('pharmacy_id', $pharmacyId))
+                        ->orWhere(function ($noBatch) use ($pharmacyId) {
+                            $noBatch->whereNull('batches_id')
+                                ->whereHas('users', fn ($u) => $u->where('pharmacy_id', $pharmacyId));
+                        });
+                })
+                ->when($throughDate !== null && $throughDate !== '', fn ($q) => $q->where('date', '<=', $throughDate))
+                ->get(['id', 'total'])
+                ->filter(fn ($row) => is_numeric($row->total) && (float) $row->total > 0)
+                ->pluck('id')
+                ->all();
+
+            if (!empty($idsToZero)) {
+                $updated += ItemsLog::whereIn('id', $idsToZero)->update(['total' => '0']);
+            }
+        }
+
+        return $updated;
+    }
 }

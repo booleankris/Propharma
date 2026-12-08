@@ -360,11 +360,11 @@
             </div>
 
             {{-- ─── Filter bar ─── --}}
-            <div class="bg-white border border-slate-200/80 rounded-2xl shadow-sm p-5">
-                <div class="flex flex-wrap gap-3 items-end">
+            <div class="bg-white border border-slate-200/80 rounded-2xl shadow-sm p-5 space-y-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
 
                     {{-- Medicine search --}}
-                    <div class="flex-1 min-w-[240px] relative">
+                    <div class="lg:col-span-4 relative">
                         <div class="filter-label">Cari Obat</div>
                         <div class="medicine-filter-shell">
                             <svg class="medicine-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg>
@@ -375,18 +375,41 @@
                         <div id="medicineOptions" class="medicine-options-panel hidden absolute z-30 w-full max-h-72 overflow-y-auto" role="listbox" aria-label="Pilihan obat"></div>
                     </div>
 
-                    {{-- Date range --}}
-                    <div class="flex-1 min-w-[220px]">
-                        <div class="filter-label">Rentang Tanggal</div>
-                        <input type="text" id="dateRange" class="filter-input" placeholder="Pilih rentang tanggal..."
-                            autocomplete="off" readonly>
+                    {{-- Cabang Apotek --}}
+                    <div class="lg:col-span-2">
+                        <div class="filter-label">Cabang Apotek</div>
+                        <select id="filterPharmacy" class="filter-input" {{ $canSwitchBranch ? '' : 'disabled' }}>
+                            @if ($canSwitchBranch)
+                                <option value="all" {{ $defaultPharmacyFilter === 'all' ? 'selected' : '' }}>Semua Cabang</option>
+                            @endif
+                            @foreach ($pharmacies as $pharmacy)
+                                <option value="{{ $pharmacy->id }}" {{ (string) $defaultPharmacyFilter === (string) $pharmacy->id ? 'selected' : '' }}>
+                                    {{ $pharmacy->name }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    {{-- Tanggal Dari --}}
+                    <div class="lg:col-span-2">
+                        <div class="filter-label">Dari Tanggal</div>
+                        <input type="text" id="startDate" class="filter-input" placeholder="Dari tanggal..."
+                            autocomplete="off">
+                    </div>
+
+                    {{-- Tanggal Sampai --}}
+                    <div class="lg:col-span-2">
+                        <div class="filter-label">Sampai Tanggal</div>
+                        <input type="text" id="endDate" class="filter-input" placeholder="Sampai tanggal..."
+                            autocomplete="off">
                     </div>
 
                     {{-- Jenis perubahan --}}
-                    <div class="min-w-[190px]">
+                    <div class="lg:col-span-2">
                         <div class="filter-label">Jenis Perubahan</div>
                         <select id="changeType" class="filter-input">
                             <option value="">Semua Perubahan</option>
+                            <option value="naik">HNA / HET Naik</option>
                             <option value="hna">HNA Berubah</option>
                             <option value="het">HET Berubah</option>
                             <option value="het_only">Hanya HET Berubah</option>
@@ -394,25 +417,32 @@
                         </select>
                     </div>
 
-                    {{-- Reset --}}
-                    <div>
-                        <button id="btnReset"
-                            class="h-[46px] px-4 rounded-lg border border-gray-300 text-sm font-medium text-gray-600 hover:bg-gray-50 transition">
-                            Reset Filter
-                        </button>
-                    </div>
+                </div>
 
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">Filter Cepat Tanggal:</span>
+                        <button type="button" data-date-preset="all" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-indigo-200 bg-indigo-50 text-indigo-700 transition">Semua</button>
+                        <button type="button" data-date-preset="today" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition">Hari Ini</button>
+                        <button type="button" data-date-preset="7d" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition">7 Hari Terakhir</button>
+                        <button type="button" data-date-preset="month" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition">Bulan Ini</button>
+                    </div>
+                    <button id="btnReset" type="button"
+                        class="h-[36px] px-4 rounded-lg border border-gray-300 text-xs font-semibold text-gray-600 hover:bg-gray-50 transition">
+                        Reset Filter
+                    </button>
                 </div>
             </div>
 
             {{-- ─── DataTable ─── --}}
             <div class="bg-white rounded-2xl shadow-sm p-5 overflow-x-auto">
-                <table id="historyTable" class="w-full min-w-[1120px]">
+                <table id="historyTable" class="w-full min-w-[1260px]">
                     <thead>
                         <tr>
                             <th>#</th>
                             <th>Tanggal</th>
                             <th>Apotek Sumber Perubahan</th>
+                            <th>PBF Pembelian</th>
                             <th>Kode Obat</th>
                             <th>Nama Obat</th>
                             <th>Satuan</th>
@@ -536,26 +566,117 @@
             document.getElementById('statLast').textContent = lastDate;
         }
 
+        const defaultPharmacyFilter = @json((string) $defaultPharmacyFilter);
+        let startPicker = null;
+        let endPicker = null;
+
+        function setPresetHighlight(activePreset) {
+            document.querySelectorAll('.date-preset-btn').forEach(btn => {
+                const isActive = btn.dataset.datePreset === activePreset;
+                btn.classList.toggle('border-indigo-200', isActive);
+                btn.classList.toggle('bg-indigo-50', isActive);
+                btn.classList.toggle('text-indigo-700', isActive);
+                btn.classList.toggle('border-slate-200', !isActive);
+                btn.classList.toggle('bg-white', !isActive);
+                btn.classList.toggle('text-slate-600', !isActive);
+            });
+        }
+
+        function formatLocalIsoDate(d) {
+            const yr = d.getFullYear();
+            const mo = String(d.getMonth() + 1).padStart(2, '0');
+            const dy = String(d.getDate()).padStart(2, '0');
+            return `${yr}-${mo}-${dy}`;
+        }
+
+        function applyDateRangeValues(fromVal, toVal, reload = true) {
+            startDate = fromVal || '';
+            endDate = toVal || '';
+
+            if (startPicker) {
+                if (startDate) {
+                    startPicker.setDate(startDate, false, 'Y-m-d');
+                } else {
+                    startPicker.clear(false);
+                }
+                startPicker.set('maxDate', endDate || null);
+            } else {
+                const startEl = document.getElementById('startDate');
+                if (startEl) startEl.value = startDate;
+            }
+
+            if (endPicker) {
+                if (endDate) {
+                    endPicker.setDate(endDate, false, 'Y-m-d');
+                } else {
+                    endPicker.clear(false);
+                }
+                endPicker.set('minDate', startDate || null);
+            } else {
+                const endEl = document.getElementById('endDate');
+                if (endEl) endEl.value = endDate;
+            }
+
+            if (reload && historyTable) {
+                historyTable.ajax.reload(null, false);
+            }
+        }
+
         // ════════════════════════════════════════
         // DOM READY
         // ════════════════════════════════════════
         document.addEventListener('DOMContentLoaded', function() {
 
-            // ── Date range picker ──
-            flatpickr('#dateRange', {
-                mode: 'range',
-                dateFormat: 'Y-m-d',
-                allowInput: false,
-                onClose: function(selectedDates) {
-                    if (selectedDates.length === 2) {
-                        startDate = flatpickr.formatDate(selectedDates[0], 'Y-m-d');
-                        endDate = flatpickr.formatDate(selectedDates[1], 'Y-m-d');
-                    } else {
-                        startDate = '';
-                        endDate = '';
+            // ── Start / End date pickers ──
+            if (typeof flatpickr !== 'undefined') {
+                startPicker = flatpickr('#startDate', {
+                    dateFormat: 'Y-m-d',
+                    altInput: true,
+                    altFormat: 'd/m/Y',
+                    allowInput: true,
+                    onChange: function(selectedDates, dateStr) {
+                        startDate = dateStr || '';
+                        if (endPicker) endPicker.set('minDate', startDate || null);
+                        setPresetHighlight(startDate || endDate ? 'custom' : 'all');
+                        if (historyTable) historyTable.ajax.reload(null, false);
                     }
-                    historyTable.ajax.reload(null, false);
-                }
+                });
+
+                endPicker = flatpickr('#endDate', {
+                    dateFormat: 'Y-m-d',
+                    altInput: true,
+                    altFormat: 'd/m/Y',
+                    allowInput: true,
+                    onChange: function(selectedDates, dateStr) {
+                        endDate = dateStr || '';
+                        if (startPicker) startPicker.set('maxDate', endDate || null);
+                        setPresetHighlight(startDate || endDate ? 'custom' : 'all');
+                        if (historyTable) historyTable.ajax.reload(null, false);
+                    }
+                });
+            }
+
+            document.querySelectorAll('.date-preset-btn').forEach(btn => {
+                btn.addEventListener('click', function() {
+                    const preset = this.dataset.datePreset;
+                    const now = new Date();
+                    const today = formatLocalIsoDate(now);
+
+                    if (preset === 'today') {
+                        applyDateRangeValues(today, today);
+                    } else if (preset === '7d') {
+                        const from = new Date(now);
+                        from.setDate(from.getDate() - 6);
+                        applyDateRangeValues(formatLocalIsoDate(from), today);
+                    } else if (preset === 'month') {
+                        const first = new Date(now.getFullYear(), now.getMonth(), 1);
+                        applyDateRangeValues(formatLocalIsoDate(first), today);
+                    } else {
+                        applyDateRangeValues('', '');
+                    }
+
+                    setPresetHighlight(preset);
+                });
             });
 
             // ── DataTable ──
@@ -567,8 +688,9 @@
                     url: "{{ route('receiving.gethistory') }}",
                     data: function(d) {
                         d.medicine_id = document.getElementById('selectedMedicineId').value;
-                        d.start_date = startDate;
-                        d.end_date = endDate;
+                        d.pharmacy_id = document.getElementById('filterPharmacy')?.value || '';
+                        d.start_date = document.getElementById('startDate').value || startDate;
+                        d.end_date = document.getElementById('endDate').value || endDate;
                         d.change_type = document.getElementById('changeType').value;
                     }
                 },
@@ -585,7 +707,14 @@
                     {
                         data: 'source_pharmacy',
                         orderable: false,
+                        searchable: false,
                         defaultContent: 'Tidak tercatat'
+                    },
+                    {
+                        data: 'purchase_pbf',
+                        orderable: false,
+                        searchable: false,
+                        defaultContent: '<span class="text-slate-400">—</span>'
                     },
                     {
                         data: 'medicine_code',
@@ -703,6 +832,14 @@
                 }
             });
 
+            // ── Filter cabang apotek ──
+            const filterPharmacyEl = document.getElementById('filterPharmacy');
+            if (filterPharmacyEl) {
+                filterPharmacyEl.addEventListener('change', function() {
+                    historyTable.ajax.reload(null, false);
+                });
+            }
+
             // ── Jenis perubahan (HNA / HET) ──
             document.getElementById('changeType').addEventListener('change', function() {
                 historyTable.ajax.reload(null, false);
@@ -713,12 +850,12 @@
                 document.getElementById('searchMedicine').value = '';
                 document.getElementById('selectedMedicineId').value = '';
                 closeMedicineOptions();
-                document.getElementById('dateRange').value = '';
                 document.getElementById('changeType').value = '';
-                startDate = '';
-                endDate = '';
-                // Re-initialise flatpickr clear
-                document.getElementById('dateRange')._flatpickr?.clear();
+                if (filterPharmacyEl && !filterPharmacyEl.disabled) {
+                    filterPharmacyEl.value = defaultPharmacyFilter;
+                }
+                applyDateRangeValues('', '', false);
+                setPresetHighlight('all');
                 historyTable.ajax.reload(null, false);
             });
 

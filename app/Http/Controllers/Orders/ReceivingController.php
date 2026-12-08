@@ -299,16 +299,39 @@ class ReceivingController extends Controller
 
     public function history(Request $request)
     {
-        return view('orders.history');
+        $canSwitchBranch = hasFeatureAccess('branch.switch_and_filter', ['HO', 'administrator', 'General Manager', 'Koordinator', 'koordinator']);
+        $activePharmacyId = (int) (getActivePharmacyId() ?: (auth()->user()?->pharmacy_id ?: 1));
+        $pharmacies = $this->getSelectablePharmacies($activePharmacyId);
+        $defaultPharmacyFilter = ($canSwitchBranch && !session()->has('ho_pharmacy_id'))
+            ? 'all'
+            : (string) $activePharmacyId;
+
+        return view('orders.history', compact('pharmacies', 'canSwitchBranch', 'activePharmacyId', 'defaultPharmacyFilter'));
     }
 
     public function buyPriceHistory(Request $request)
     {
         $canUpdateMaster = auth()->user() && hasFeatureAccess('receiving.update_master_price', ['General Manager', 'operator', 'Operator', 'administrator', 'HO']);
+        $canSwitchBranch = hasFeatureAccess('branch.switch_and_filter', ['HO', 'administrator', 'General Manager', 'Koordinator', 'koordinator']);
+        $activePharmacyId = (int) (getActivePharmacyId() ?: (auth()->user()?->pharmacy_id ?: 1));
+        $pharmacies = $this->getSelectablePharmacies($activePharmacyId);
+        $defaultPharmacyFilter = ($canSwitchBranch && !session()->has('ho_pharmacy_id'))
+            ? 'all'
+            : (string) $activePharmacyId;
 
-        $pharmacies = \App\Models\Pharmacies::all(['id', 'name']);
+        return view('orders.buy_price_history', compact('canUpdateMaster', 'pharmacies', 'canSwitchBranch', 'activePharmacyId', 'defaultPharmacyFilter'));
+    }
 
-        return view('orders.buy_price_history', compact('canUpdateMaster', 'pharmacies'));
+    private function getSelectablePharmacies(int $activePharmacyId)
+    {
+        return \App\Models\Pharmacies::query()
+            ->where(function ($q) use ($activePharmacyId) {
+                $q->whereIn('id', [1, 9, 2, 3, 4, 5])
+                    ->orWhere('id', $activePharmacyId);
+            })
+            ->orderByRaw('CASE id WHEN 1 THEN 1 WHEN 9 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 4 WHEN 4 THEN 5 WHEN 5 THEN 6 ELSE 7 END')
+            ->orderBy('id')
+            ->get(['id', 'name']);
     }
 
     public function orderhistory(Request $request)
@@ -705,28 +728,54 @@ class ReceivingController extends Controller
     public function gethistory(Request $request)
     {
         $query = MedicinePriceHistory::with([
-            'medicines',
-            'user',
+            'medicines.creditor',
+            'user.pharmacy',
             'sourceReceivingItem.receiving_details.receiving.pharmacy',
+            'sourceReceivingItem.receiving_details.creditor',
+            'sourceReceivingItem.order_items.creditors',
         ])
             ->select('medicine_price_history.*');
 
         if ($request->filled('medicine_id')) {
-            $query->where('medicine_id', $request->integer('medicine_id'));
+            $query->where('medicine_price_history.medicine_id', $request->integer('medicine_id'));
+        }
+
+        if ($request->filled('search_medicine')) {
+            $kw = trim((string) $request->search_medicine);
+            $query->whereHas('medicines', function ($q) use ($kw) {
+                $q->where('name', 'like', "%{$kw}%")
+                    ->orWhere('code', 'like', "%{$kw}%");
+            });
         }
 
         if ($request->filled('start_date')) {
-            $query->whereDate('created_at', '>=', $request->start_date);
+            $query->whereDate('medicine_price_history.created_at', '>=', $request->start_date);
         }
         if ($request->filled('end_date')) {
-            $query->whereDate('created_at', '<=', $request->end_date);
+            $query->whereDate('medicine_price_history.created_at', '<=', $request->end_date);
+        }
+
+        $targetPharmacyIds = $this->resolvePriceHistoryPharmacyIds($request);
+        if (!empty($targetPharmacyIds)) {
+            $query->where(function ($outer) use ($targetPharmacyIds) {
+                $outer->whereHas('sourceReceivingItem.receiving_details.receiving', function ($rq) use ($targetPharmacyIds) {
+                    $rq->whereIn('pharmacy_id', $targetPharmacyIds);
+                })->orWhere(function ($fallback) use ($targetPharmacyIds) {
+                    $fallback->whereNull('medicine_price_history.source_receiving_item_id')
+                        ->whereHas('user', function ($uq) use ($targetPharmacyIds) {
+                            $uq->whereIn('pharmacy_id', $targetPharmacyIds);
+                        });
+                });
+            });
         }
 
         if ($request->filled('change_type')) {
             $this->applyPriceChangeTypeFilter($query, (string) $request->input('change_type'));
         }
 
-        $query->orderByDesc('created_at')->orderByDesc('id');
+        $query->orderByDesc('medicine_price_history.created_at')->orderByDesc('medicine_price_history.id');
+
+        $purchaseCache = [];
 
         return DataTables::of($query)
             ->addIndexColumn()
@@ -760,7 +809,13 @@ class ReceivingController extends Controller
             ->addColumn('changed_by', fn($row) => $row->user?->name ?? '-')
             ->addColumn('source_pharmacy', function ($row) {
                 $item = $row->sourceReceivingItem;
-                if (!$item) return 'Tidak tercatat';
+                if (!$item) {
+                    $userPharmacy = $row->user?->pharmacy?->name;
+                    if ($userPharmacy) {
+                        return '<div class="font-semibold">' . e($userPharmacy) . '</div><div class="text-xs text-slate-500">Update Master Obat</div>';
+                    }
+                    return 'Tidak tercatat';
+                }
 
                 $receiving = $item->receiving_details?->receiving;
                 $pharmacy = $receiving?->pharmacy?->name ?? '-';
@@ -768,12 +823,207 @@ class ReceivingController extends Controller
                 $invoice = $item->receiving_details?->invoice_number ?? '-';
                 return '<div class="font-semibold">' . e($pharmacy) . '</div><div class="text-xs text-slate-500">Terima ' . e($receipt) . ' · Faktur ' . e($invoice) . '</div>';
             })
+            ->addColumn('purchase_pbf', function ($row) use (&$purchaseCache) {
+                return $this->resolvePriceHistoryPurchasePbf($row, $purchaseCache);
+            })
             ->addColumn('changed_at', fn($row) => $row->created_at?->format('d/m/Y H:i') ?? '-')
             ->addColumn('direction', fn($row) => $this->priceDirectionBadge($row->old_price, $row->new_price))
             ->addColumn('het_direction', fn($row) => $this->priceDirectionBadge($row->old_het_price, $row->new_het_price))
             ->addColumn('het_changed', fn($row) => $this->pricesDiffer($row->old_het_price, $row->new_het_price))
-            ->rawColumns(['direction', 'het_direction', 'source_pharmacy'])
+            ->rawColumns(['direction', 'het_direction', 'source_pharmacy', 'purchase_pbf'])
             ->make(true);
+    }
+
+    private function isPriceIncrease($oldPrice, $newPrice): bool
+    {
+        if ($oldPrice === null || $oldPrice === '' || (float) $oldPrice <= 0) {
+            return false;
+        }
+
+        return (float) $newPrice > (float) $oldPrice;
+    }
+
+    private function resolvePriceHistoryPurchasePbf(MedicinePriceHistory $row, array &$purchaseCache): string
+    {
+        $isPriceUp = $this->isPriceIncrease($row->old_price, $row->new_price)
+            || $this->isPriceIncrease($row->old_het_price, $row->new_het_price);
+
+        $item = $row->sourceReceivingItem;
+        if ($item) {
+            $detail = $item->receiving_details;
+            $pbfName = $detail?->creditor?->name ?? $item->order_items?->creditors?->name;
+            $invoice = $detail?->invoice_number;
+            $invDateRaw = $detail?->invoice_date ?? $item->created_at;
+            $invDate = $invDateRaw ? \Carbon\Carbon::parse($invDateRaw)->format('d/m/Y') : null;
+
+            if ($pbfName) {
+                $nameClass = $isPriceUp
+                    ? 'inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800'
+                    : 'font-semibold text-slate-700';
+                $meta = array_values(array_filter([
+                    $invoice ? 'Faktur ' . e($invoice) : null,
+                    $invDate ? e($invDate) : null,
+                ]));
+                $metaHtml = !empty($meta)
+                    ? '<div class="text-xs text-slate-500 mt-0.5">' . implode(' · ', $meta) . '</div>'
+                    : '';
+
+                return '<div class="' . $nameClass . '">' . e($pbfName) . '</div>' . $metaHtml;
+            }
+
+            return $isPriceUp
+                ? '<span class="text-xs text-slate-400">PBF tidak tercatat</span>'
+                : '<span class="text-slate-400">—</span>';
+        }
+
+        if (!$isPriceUp) {
+            return '<span class="text-slate-400">—</span>';
+        }
+
+        $medId = (int) $row->medicine_id;
+        if (!array_key_exists($medId, $purchaseCache)) {
+            $purchaseCache[$medId] = DB::table('receiving_items as ri')
+                ->join('order_items as oi', 'oi.id', '=', 'ri.order_items_id')
+                ->join('receiving_details as rd', 'rd.id', '=', 'ri.receiving_details_id')
+                ->join('receiving as r', 'r.id', '=', 'rd.receiving_id')
+                ->leftJoin('pharmacies as ph', 'ph.id', '=', 'r.pharmacy_id')
+                ->leftJoin('creditors as c_rd', 'c_rd.code', '=', 'rd.creditor_code')
+                ->leftJoin('creditors as c_oi', 'c_oi.code', '=', 'oi.creditor_code')
+                ->where('oi.medicine_id', $medId)
+                ->whereNotNull('ri.batches_id')
+                ->selectRaw('
+                    COALESCE(c_rd.name, c_oi.name) as pbf_name,
+                    rd.invoice_number,
+                    rd.invoice_date,
+                    ri.created_at as ri_created_at,
+                    r.pharmacy_id,
+                    ph.name as pharmacy_name,
+                    ri.id as ri_id
+                ')
+                ->orderByRaw('COALESCE(DATE(rd.invoice_date), DATE(ri.created_at)) DESC')
+                ->orderByDesc('ri.id')
+                ->get();
+        }
+
+        $cutoffTs = $row->created_at ? $row->created_at->format('Y-m-d H:i:s') : null;
+        $eligible = $purchaseCache[$medId]->filter(function ($cand) use ($cutoffTs) {
+            if ($cutoffTs === null || empty($cand->ri_created_at)) {
+                return true;
+            }
+
+            return (string) $cand->ri_created_at <= $cutoffTs;
+        })->values();
+
+        if ($eligible->isNotEmpty()) {
+            $first = $eligible->first();
+            $topDate = substr((string) ($first->invoice_date ?: $first->ri_created_at), 0, 10);
+            $userPharmacyId = (int) ($row->user?->pharmacy_id ?? 0);
+            $preferredIds = $userPharmacyId > 0
+                ? (in_array($userPharmacyId, [1, 6, 9], true) ? [1, 9] : [$userPharmacyId])
+                : [];
+
+            $matched = $eligible->first(function ($cand) use ($topDate, $preferredIds) {
+                $candDate = substr((string) ($cand->invoice_date ?: $cand->ri_created_at), 0, 10);
+
+                return $candDate === $topDate
+                    && !empty($cand->pbf_name)
+                    && in_array((int) $cand->pharmacy_id, $preferredIds, true);
+            }) ?: $eligible->first(fn ($cand) => !empty($cand->pbf_name));
+
+            if ($matched && !empty($matched->pbf_name)) {
+                $dateRaw = $matched->invoice_date ?? $matched->ri_created_at;
+                $dateFmt = $dateRaw ? \Carbon\Carbon::parse($dateRaw)->format('d/m/Y') : null;
+                $meta = array_values(array_filter([
+                    'Pembelian terakhir',
+                    $matched->invoice_number ? 'Faktur ' . e($matched->invoice_number) : null,
+                    $dateFmt ? e($dateFmt) : null,
+                ]));
+                $pharmacySuffix = !empty($matched->pharmacy_name) ? ' (' . e($matched->pharmacy_name) . ')' : '';
+
+                return '<div class="inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800">'
+                    . e($matched->pbf_name)
+                    . '</div><div class="text-xs text-slate-500 mt-0.5">'
+                    . implode(' · ', $meta)
+                    . $pharmacySuffix
+                    . '</div>';
+            }
+        }
+
+        // Fallback 2: order terakhir sebelum perubahan harga bila faktur penerimaan belum tercatat
+        $orderKey = 'orders_' . $medId;
+        if (!array_key_exists($orderKey, $purchaseCache)) {
+            $purchaseCache[$orderKey] = DB::table('order_items as oi')
+                ->join('orders as o', 'o.id', '=', 'oi.order_id')
+                ->leftJoin('pharmacies as ph', 'ph.id', '=', 'o.pharmacy_id')
+                ->leftJoin('creditors as c', 'c.code', '=', 'oi.creditor_code')
+                ->where('oi.medicine_id', $medId)
+                ->whereNotNull('oi.creditor_code')
+                ->selectRaw('
+                    c.name as pbf_name,
+                    o.code as order_code,
+                    o.date as order_date,
+                    oi.created_at as oi_created_at,
+                    ph.name as pharmacy_name
+                ')
+                ->orderByDesc('oi.id')
+                ->get();
+        }
+
+        $orderEligible = $purchaseCache[$orderKey]->first(function ($cand) use ($cutoffTs) {
+            if (empty($cand->pbf_name)) {
+                return false;
+            }
+            if ($cutoffTs === null || empty($cand->oi_created_at)) {
+                return true;
+            }
+
+            return (string) $cand->oi_created_at <= $cutoffTs;
+        });
+
+        if ($orderEligible) {
+            $dateRaw = $orderEligible->order_date ?? $orderEligible->oi_created_at;
+            $dateFmt = $dateRaw ? \Carbon\Carbon::parse($dateRaw)->format('d/m/Y') : null;
+            $meta = array_values(array_filter([
+                'Order terakhir',
+                $orderEligible->order_code ? e($orderEligible->order_code) : null,
+                $dateFmt ? e($dateFmt) : null,
+            ]));
+            $pharmacySuffix = !empty($orderEligible->pharmacy_name) ? ' (' . e($orderEligible->pharmacy_name) . ')' : '';
+
+            return '<div class="inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800">'
+                . e($orderEligible->pbf_name)
+                . '</div><div class="text-xs text-slate-500 mt-0.5">'
+                . implode(' · ', $meta)
+                . $pharmacySuffix
+                . '</div>';
+        }
+
+        // Fallback 3: relasi PBF di Master Obat (medicines.creditors_id / medicine_creditors)
+        $masterCreditor = $row->medicines?->creditor?->name;
+        if (!$masterCreditor && \Illuminate\Support\Facades\Schema::hasTable('medicine_creditors')) {
+            $mcKey = 'mc_' . $medId;
+            if (!array_key_exists($mcKey, $purchaseCache)) {
+                $purchaseCache[$mcKey] = DB::table('medicine_creditors as mc')
+                    ->join('creditors as c', 'c.code', '=', 'mc.creditor_code')
+                    ->where('mc.medicine_id', $medId)
+                    ->orderBy('mc.id')
+                    ->pluck('c.name')
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->all();
+            }
+            if (!empty($purchaseCache[$mcKey])) {
+                $masterCreditor = implode(', ', $purchaseCache[$mcKey]);
+            }
+        }
+
+        if ($masterCreditor) {
+            return '<div class="font-semibold text-slate-700">' . e($masterCreditor) . '</div>'
+                . '<div class="text-xs text-slate-400">PBF Master Obat</div>';
+        }
+
+        return '<span class="text-xs text-slate-400">Belum ada riwayat pembelian</span>';
     }
 
     /**
@@ -811,19 +1061,22 @@ class ReceivingController extends Controller
     }
 
     /**
-     * Filter riwayat berdasarkan jenis harga yang berubah: hna, het, het_only, atau both.
+     * Filter riwayat berdasarkan jenis harga yang berubah: hna, het, het_only, both, atau naik.
      */
     private function applyPriceChangeTypeFilter($query, string $type): void
     {
         // Harga disimpan sebagai string, jadi dibandingkan sebagai angka.
         $hnaChanged = "(COALESCE(medicine_price_history.old_price, '0') + 0) <> (COALESCE(medicine_price_history.new_price, '0') + 0)";
         $hetChanged = "(COALESCE(medicine_price_history.old_het_price, '0') + 0) <> (COALESCE(medicine_price_history.new_het_price, '0') + 0)";
+        $hnaUp = "(COALESCE(medicine_price_history.old_price, '0') + 0) > 0 AND (COALESCE(medicine_price_history.new_price, '0') + 0) > (COALESCE(medicine_price_history.old_price, '0') + 0)";
+        $hetUp = "(COALESCE(medicine_price_history.old_het_price, '0') + 0) > 0 AND (COALESCE(medicine_price_history.new_het_price, '0') + 0) > (COALESCE(medicine_price_history.old_het_price, '0') + 0)";
 
         match ($type) {
             'hna'      => $query->whereRaw($hnaChanged),
             'het'      => $query->whereRaw($hetChanged),
             'het_only' => $query->whereRaw($hetChanged)->whereRaw("NOT ({$hnaChanged})"),
             'both'     => $query->whereRaw($hnaChanged)->whereRaw($hetChanged),
+            'naik'     => $query->whereRaw("(({$hnaUp}) OR ({$hetUp}))"),
             default    => null,
         };
     }
@@ -877,36 +1130,40 @@ class ReceivingController extends Controller
             });
         }
 
-        // Filter by date
+        // Filter by effective date (invoice_date if present, otherwise receiving_items.created_at)
         if ($request->filled('start_date')) {
-            $query->where(function ($q) use ($request) {
-                $q->whereHas('receiving_details', function ($rd) use ($request) {
-                    $rd->whereDate('invoice_date', '>=', $request->start_date);
-                })->orWhereDate('receiving_items.created_at', '>=', $request->start_date);
+            $sDate = $request->start_date;
+            $query->where(function ($q) use ($sDate) {
+                $q->whereHas('receiving_details', function ($rd) use ($sDate) {
+                    $rd->whereNotNull('invoice_date')
+                        ->whereDate('invoice_date', '>=', $sDate);
+                })->orWhere(function ($fallback) use ($sDate) {
+                    $fallback->whereDoesntHave('receiving_details', function ($rd) {
+                        $rd->whereNotNull('invoice_date');
+                    })->whereDate('receiving_items.created_at', '>=', $sDate);
+                });
             });
         }
         if ($request->filled('end_date')) {
-            $query->where(function ($q) use ($request) {
-                $q->whereHas('receiving_details', function ($rd) use ($request) {
-                    $rd->whereDate('invoice_date', '<=', $request->end_date);
-                })->orWhereDate('receiving_items.created_at', '<=', $request->end_date);
+            $eDate = $request->end_date;
+            $query->where(function ($q) use ($eDate) {
+                $q->whereHas('receiving_details', function ($rd) use ($eDate) {
+                    $rd->whereNotNull('invoice_date')
+                        ->whereDate('invoice_date', '<=', $eDate);
+                })->orWhere(function ($fallback) use ($eDate) {
+                    $fallback->whereDoesntHave('receiving_details', function ($rd) {
+                        $rd->whereNotNull('invoice_date');
+                    })->whereDate('receiving_items.created_at', '<=', $eDate);
+                });
             });
         }
 
         // Filter by pharmacy
-        if ($request->filled('pharmacy_id') && $request->pharmacy_id !== 'all') {
-            $pId = (int) $request->pharmacy_id;
-            $query->whereHas('receiving_details.receiving', function ($q) use ($pId) {
-                $q->where('pharmacy_id', $pId);
+        $targetPharmacyIds = $this->resolvePriceHistoryPharmacyIds($request);
+        if (!empty($targetPharmacyIds)) {
+            $query->whereHas('receiving_details.receiving', function ($q) use ($targetPharmacyIds) {
+                $q->whereIn('pharmacy_id', $targetPharmacyIds);
             });
-        } elseif (auth()->check() && !auth()->user()->hasAnyRole(['General Manager', 'administrator', 'HO'])) {
-            $pId = getPurchasingPharmacyId() ?: getActivePharmacyId();
-            if ($pId) {
-                $targetPharmacyIds = in_array((int) $pId, [1, 6, 9]) ? [9, 1] : [(int) $pId];
-                $query->whereHas('receiving_details.receiving', function ($q) use ($targetPharmacyIds) {
-                    $q->whereIn('pharmacy_id', $targetPharmacyIds);
-                });
-            }
         }
 
         // Filter by price difference: 'naik', 'turun', 'beda', 'sama'
@@ -932,15 +1189,53 @@ class ReceivingController extends Controller
         return $query;
     }
 
+    /**
+     * Resolve pharmacy IDs to filter price history views by, respecting switcher permissions
+     * and the user's active switched branch in session.
+     */
+    private function resolvePriceHistoryPharmacyIds(Request $request): ?array
+    {
+        $canSwitchBranch = hasFeatureAccess(
+            'branch.switch_and_filter',
+            ['HO', 'administrator', 'General Manager', 'Koordinator', 'koordinator']
+        );
+
+        if ($canSwitchBranch) {
+            if ($request->has('pharmacy_id')) {
+                $requested = trim((string) $request->input('pharmacy_id'));
+                if ($requested === '' || $requested === 'all') {
+                    return null;
+                }
+                return [(int) $requested];
+            }
+
+            if (session()->has('ho_pharmacy_id')) {
+                return [(int) session('ho_pharmacy_id')];
+            }
+
+            return null;
+        }
+
+        $pId = getPurchasingPharmacyId() ?: getActivePharmacyId();
+        if ($pId) {
+            return in_array((int) $pId, [1, 6, 9], true) ? [9, 1] : [(int) $pId];
+        }
+
+        return null;
+    }
+
     public function exportBuyPriceHistory(Request $request)
     {
-        $targetPharmacyIds = null;
-        if (auth()->check() && !auth()->user()->hasAnyRole(['General Manager', 'administrator', 'HO'])) {
-            $pId = getPurchasingPharmacyId() ?: getActivePharmacyId();
-            if ($pId) {
-                $targetPharmacyIds = in_array((int) $pId, [1, 6, 9]) ? [9, 1] : [(int) $pId];
-            }
-        }
+        $canSwitchBranch = hasFeatureAccess(
+            'branch.switch_and_filter',
+            ['HO', 'administrator', 'General Manager', 'Koordinator', 'koordinator']
+        );
+        $targetPharmacyIds = $this->resolvePriceHistoryPharmacyIds($request);
+        $requestedPharmacyId = ($canSwitchBranch && $request->filled('pharmacy_id') && $request->pharmacy_id !== 'all')
+            ? (int) $request->pharmacy_id
+            : (($canSwitchBranch && !$request->has('pharmacy_id') && session()->has('ho_pharmacy_id'))
+                ? (int) session('ho_pharmacy_id')
+                : null);
 
         $filters = [
             'search_medicine'     => $request->search_medicine,
@@ -949,7 +1244,7 @@ class ReceivingController extends Controller
             'price_diff'          => $request->price_diff,
             'start_date'          => $request->start_date,
             'end_date'            => $request->end_date,
-            'pharmacy_id'         => $request->pharmacy_id,
+            'pharmacy_id'         => $requestedPharmacyId,
             'target_pharmacy_ids' => $targetPharmacyIds,
         ];
 
@@ -1917,7 +2212,10 @@ class ReceivingController extends Controller
                             (int) $pharmacyId,
                             (int) $targetBatch->id,
                             (float) $delta,
-                            (bool) $isWarehouse
+                            (bool) $isWarehouse,
+                            (int) $order->id,
+                            $targetDetail->creditor_code,
+                            $targetDetail->invoice_number
                         );
                         $stockAdded = max(0, $delta - $absorbed);
                         if ($stockAdded > 0) {
@@ -2022,7 +2320,10 @@ class ReceivingController extends Controller
                             (int) $pharmacyId,
                             (int) $targetBatch->id,
                             (float) $extraIncrease,
-                            (bool) $isWarehouse
+                            (bool) $isWarehouse,
+                            (int) $order->id,
+                            $targetDetail->creditor_code,
+                            $targetDetail->invoice_number
                         )
                         : 0.0;
 
@@ -2221,8 +2522,19 @@ class ReceivingController extends Controller
                     $availableFromReceipt = (float) $batch->stock;
                 }
 
-                $qtyToReverse = min($actualQty, max(0, $availableFromReceipt));
-                $unreversedQty = max(0, $actualQty - $qtyToReverse);
+                $postedInfo = $this->resolveReceiptPostedLedgerQty(
+                    $item,
+                    (int) $orderItem->medicine_id,
+                    (int) $pharmacyId,
+                    (float) $actualQty,
+                    !$isWarehouse ? $branchTransferItems : null
+                );
+                $effectiveReceiptQty = $postedInfo['effective_qty'];
+
+                $qtyToReverse = min($effectiveReceiptQty, max(0, $availableFromReceipt));
+                $unreversedQty = $postedInfo['allow_unreversed']
+                    ? max(0, $effectiveReceiptQty - $qtyToReverse)
+                    : 0.0;
 
                 if ($qtyToReverse > 0) {
                     $medicine->decrement('stock', $qtyToReverse);
@@ -2643,7 +2955,10 @@ class ReceivingController extends Controller
                 (int) $pharmacyId,
                 (int) $batch->id,
                 (float) $actualQty,
-                (bool) $isWarehouse
+                (bool) $isWarehouse,
+                (int) $order->id,
+                $detail->creditor_code,
+                $detail->invoice_number
             );
             $effectiveQtyToAdd = max(0, $actualQty - $absorbedQty);
 
@@ -2778,6 +3093,223 @@ class ReceivingController extends Controller
     }
 
     /**
+     * Batasi qty penghapusan dan hitung ulang sisa unit unreversed berdasarkan jejak kartu stok (items_log) item terkait.
+     * Mencegah unit legacy/corrupt (mis. salah faktor satuan) memunculkan utang unreversed fiktif.
+     *
+     * @return array{effective_qty: float, allow_unreversed: bool}
+     */
+    private function resolveReceiptPostedLedgerQty(
+        ReceivingItems $item,
+        int $medicineId,
+        int $pharmacyId,
+        float $fallbackActualQty,
+        ?\Illuminate\Support\Collection $branchTransferItems = null
+    ): array {
+        $latestOpeningAnchorDate = ItemsLog::where('medicine_id', $medicineId)
+            ->where('type', 'SO-SALDO-AWAL')
+            ->whereHas('batches', fn($q) => $q->where('pharmacy_id', $pharmacyId))
+            ->orderByDesc('date')
+            ->orderByDesc('id')
+            ->value('date');
+
+        $revSpecificCodes = [
+            'REV-ADD-' . $item->id,
+            'REV-' . $item->id,
+            'REV-' . $item->id . '-IN',
+            'REV-' . $item->id . '-OUT',
+        ];
+
+        $revLogs = ItemsLog::where('medicine_id', $medicineId)
+            ->whereIn('transaction_code', $revSpecificCodes)
+            ->get();
+
+        $isRevisionAddedItem = $revLogs->contains(fn($l) => $l->transaction_code === 'REV-ADD-' . $item->id)
+            || ($item->order_items?->note === 'Item susulan/pengganti saat revisi faktur');
+
+        if ($isRevisionAddedItem) {
+            if ($revLogs->isEmpty()) {
+                return ['effective_qty' => 0.0, 'allow_unreversed' => false];
+            }
+
+            $posted = max(0.0, (float) $revLogs->sum('qty'));
+            $allPreAnchor = $latestOpeningAnchorDate
+                && $revLogs->every(fn($l) => (string) $l->date <= (string) $latestOpeningAnchorDate);
+
+            return [
+                'effective_qty' => min($fallbackActualQty, $posted),
+                'allow_unreversed' => !$allPreAnchor,
+            ];
+        }
+
+        $recCode = $item->receiving_details?->receiving?->code;
+        $status2Logs = collect();
+
+        if (!empty($recCode)) {
+            $hasBatchTransferRev = $revLogs->contains(fn($l) => str_ends_with((string) $l->transaction_code, '-OUT'));
+            $status2Query = ItemsLog::where('medicine_id', $medicineId)
+                ->where('status', 2)
+                ->where('transaction_code', $recCode)
+                ->whereHas('batches', fn($q) => $q->where('pharmacy_id', $pharmacyId));
+
+            if (!$hasBatchTransferRev && $item->batches_id) {
+                $status2Query->where('batches_id', $item->batches_id);
+            }
+
+            $status2Logs = $status2Query->get();
+        }
+
+        $ledgerLogs = $status2Logs->concat($revLogs);
+
+        if ($ledgerLogs->isEmpty()) {
+            $directMti = $branchTransferItems?->firstWhere('receiving_items_id', $item->id);
+            if ($directMti && (float) ($directMti->original_qty ?? 0) > 0 && (float) $directMti->qty <= 0) {
+                return ['effective_qty' => 0.0, 'allow_unreversed' => false];
+            }
+
+            return ['effective_qty' => $fallbackActualQty, 'allow_unreversed' => false];
+        }
+
+        $posted = max(0.0, (float) $ledgerLogs->sum('qty'));
+        $allPreAnchor = $latestOpeningAnchorDate
+            && $ledgerLogs->every(fn($l) => (string) $l->date <= (string) $latestOpeningAnchorDate);
+
+        return [
+            'effective_qty' => min($fallbackActualQty, $posted),
+            'allow_unreversed' => !$allPreAnchor,
+        ];
+    }
+
+    /**
+     * Ambil batas rekonsiliasi terakhir (SO-SALDO-AWAL / Stock Opname / Revisi Stok) untuk obat & apotek terkait.
+     *
+     * @return array{latest_opening_date: ?string, latest_reconcile_id: ?int}
+     */
+    private function getLatestReconciliationMarkers(int $medicineId, int $pharmacyId): array
+    {
+        $pharmacyScope = function ($q) use ($pharmacyId) {
+            $q->whereHas('batches', fn($b) => $b->where('pharmacy_id', $pharmacyId))
+                ->orWhere(function ($noBatch) use ($pharmacyId) {
+                    $noBatch->whereNull('batches_id')
+                        ->whereHas('users', fn($u) => $u->where('pharmacy_id', $pharmacyId));
+                });
+        };
+
+        $latestOpeningDate = ItemsLog::where('medicine_id', $medicineId)
+            ->where('type', 'SO-SALDO-AWAL')
+            ->where($pharmacyScope)
+            ->orderByDesc('date')
+            ->orderByDesc('id')
+            ->value('date');
+
+        $latestReconcileId = ItemsLog::where('medicine_id', $medicineId)
+            ->where(function ($q) {
+                $q->where(function ($q6) {
+                    $q6->where('status', 6)
+                        ->where(fn($t) => $t->whereNull('type')->orWhere('type', '!=', 'SO-REBASE'));
+                })->orWhere(function ($q5) {
+                    $q5->where('status', 5)
+                        ->where(fn($t) => $t->whereNull('type')->orWhere('type', '!=', 'SO-SALDO-AWAL'));
+                });
+            })
+            ->where($pharmacyScope)
+            ->max('id');
+
+        return [
+            'latest_opening_date' => $latestOpeningDate ? (string) $latestOpeningDate : null,
+            'latest_reconcile_id' => $latestReconcileId ? (int) $latestReconcileId : null,
+        ];
+    }
+
+    /**
+     * Pastikan kompensasi hapus-terima hanya berlaku ke order/faktur pengganti yang relevan,
+     * bukan ke BPBA/faktur pembelian baru yang terpisah.
+     */
+    private function deletedLogMatchesIncomingSource(
+        ItemsLog $delLog,
+        int $medicineId,
+        int $pharmacyId,
+        ?int $orderId,
+        ?string $creditorCode,
+        ?string $invoiceNumber,
+        bool $requireSourceMatch
+    ): bool {
+        if (!$delLog->batches_id) {
+            return !$requireSourceMatch;
+        }
+
+        $batchIdsToSearch = [(int) $delLog->batches_id];
+        if (preg_match('/^REV-DEL-(\d+)$/', (string) $delLog->transaction_code, $m)) {
+            $hasRevAddLog = ItemsLog::where('medicine_id', $medicineId)
+                ->where('transaction_code', 'REV-ADD-' . $m[1])
+                ->where('id', '<', $delLog->id)
+                ->exists();
+            if ($hasRevAddLog) {
+                return !$requireSourceMatch;
+            }
+
+            $outBatchId = ItemsLog::where('medicine_id', $medicineId)
+                ->where('transaction_code', 'REV-' . $m[1] . '-OUT')
+                ->where('id', '<', $delLog->id)
+                ->orderByDesc('id')
+                ->value('batches_id');
+            if ($outBatchId) {
+                $batchIdsToSearch[] = (int) $outBatchId;
+            }
+        }
+
+        $priorLog = ItemsLog::where('medicine_id', $medicineId)
+            ->whereIn('batches_id', array_values(array_unique($batchIdsToSearch)))
+            ->where('id', '<', $delLog->id)
+            ->where('status', 2)
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$priorLog) {
+            return !$requireSourceMatch;
+        }
+
+        $priorReceiving = Receiving::with(['receiving_details.receiving_items.order_items'])
+            ->where('code', $priorLog->transaction_code)
+            ->where('pharmacy_id', $pharmacyId)
+            ->first()
+            ?? Receiving::with(['receiving_details.receiving_items.order_items'])
+                ->where('code', $priorLog->transaction_code)
+                ->first();
+
+        if (!$priorReceiving) {
+            return !$requireSourceMatch;
+        }
+
+        $spCodes = $priorReceiving->receiving_details->pluck('sp_code')->filter()->unique()->values()->all();
+        $priorOrderIds = array_values(array_unique(array_merge(
+            Order::where('receiving_id', $priorReceiving->id)->pluck('id')->all(),
+            $priorReceiving->receiving_details
+                ->flatMap(fn($d) => $d->receiving_items->pluck('order_items.order_id'))
+                ->filter()
+                ->all(),
+            !empty($spCodes) ? OrderItems::whereIn('order_items_code', $spCodes)->pluck('order_id')->all() : []
+        )));
+
+        if ($orderId !== null && in_array((int) $orderId, array_map('intval', $priorOrderIds), true)) {
+            return true;
+        }
+
+        $normalizedCreditor = $creditorCode !== null ? trim($creditorCode) : '';
+        $normalizedInvoice = $invoiceNumber !== null ? trim($invoiceNumber) : '';
+        if ($normalizedCreditor !== '' && $normalizedInvoice !== '') {
+            $matchesInvoice = $priorReceiving->receiving_details->contains(function ($detail) use ($normalizedCreditor, $normalizedInvoice) {
+                return trim((string) $detail->creditor_code) === $normalizedCreditor
+                    && trim((string) $detail->invoice_number) === $normalizedInvoice;
+            });
+            if ($matchesInvoice) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Kompensasi unit yang sudah terpakai (terjual / sedang dimutasi) dari penerimaan yang dihapus sebelumnya,
      * serta alihkan referensi batch mutasi dan sisa stok kembalian mutasi ke batch pengganti yang baru.
      */
@@ -2786,7 +3318,11 @@ class ReceivingController extends Controller
         int $pharmacyId,
         int $targetBatchId,
         float $desiredStockToAdd,
-        bool $isWarehouse
+        bool $isWarehouse,
+        ?int $orderId = null,
+        ?string $creditorCode = null,
+        ?string $invoiceNumber = null,
+        bool $requireSourceMatch = false
     ): float {
         if ($desiredStockToAdd <= 0) {
             return 0.0;
@@ -2795,20 +3331,46 @@ class ReceivingController extends Controller
         $deletedLogs = ItemsLog::where('medicine_id', $medicineId)
             ->where('status', 9)
             ->whereHas('batches', fn($q) => $q->where('pharmacy_id', $pharmacyId))
-            ->whereRaw('CAST(total AS DECIMAL(15,3)) > 0')
+            ->whereNotNull('total')
+            ->whereNotIn('total', ['', '0', '0.0', '0.00', '0.000', '-'])
             ->orderBy('id', 'asc')
             ->lockForUpdate()
-            ->get();
+            ->get()
+            ->filter(fn($row) => is_numeric($row->total) && (float) $row->total > 0)
+            ->values();
 
         if ($deletedLogs->isEmpty()) {
             return 0.0;
         }
+
+        $markers = $this->getLatestReconciliationMarkers($medicineId, $pharmacyId);
+        $latestOpeningDate = $markers['latest_opening_date'];
+        $latestReconcileId = $markers['latest_reconcile_id'];
 
         $remainingDesired = $desiredStockToAdd;
 
         foreach ($deletedLogs as $delLog) {
             if ($remainingDesired <= 0) {
                 break;
+            }
+
+            if (($latestReconcileId !== null && (int) $delLog->id < $latestReconcileId)
+                || ($latestOpeningDate !== null && (string) $delLog->date <= $latestOpeningDate)) {
+                $delLog->update(['total' => '0']);
+                continue;
+            }
+
+            if (($orderId !== null || $requireSourceMatch)
+                && !$this->deletedLogMatchesIncomingSource(
+                    $delLog,
+                    $medicineId,
+                    $pharmacyId,
+                    $orderId,
+                    $creditorCode,
+                    $invoiceNumber,
+                    $requireSourceMatch
+                )) {
+                continue;
             }
 
             $unreversed = max(0.0, (float) $delLog->total);
@@ -4298,7 +4860,11 @@ class ReceivingController extends Controller
                     (int) $pharmacyId,
                     (int) $batch->id,
                     (float) $desiredStockQty,
-                    (bool) isWarehousePharmacy($pharmacyId)
+                    (bool) isWarehousePharmacy($pharmacyId),
+                    (int) $order->id,
+                    $item->receiving_details?->creditor_code ?? $item->order_items?->creditor_code,
+                    $item->receiving_details?->invoice_number,
+                    true
                 );
                 $actualStockQty = max(0, $desiredStockQty - $absorbedQty);
 

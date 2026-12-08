@@ -1360,7 +1360,7 @@
                             class="text-xs sm:text-sm w-[110px] sm:w-auto border-gray-200 rounded-lg focus:ring-violet-500 focus:border-violet-500 font-medium text-gray-700 py-1.5 pl-2 pr-6 sm:pl-3 sm:pr-8 text-ellipsis overflow-hidden">
                             @php
                                 $branches = \App\Models\Pharmacies::whereIn('id', [1, 9, 2, 3, 4, 5])
-                                    ->orderByRaw('FIELD(id, 1, 9, 2, 3, 4, 5)')
+                                    ->orderByRaw('CASE id WHEN 1 THEN 1 WHEN 9 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 4 WHEN 4 THEN 5 WHEN 5 THEN 6 ELSE 7 END')
                                     ->get();
                                 $activeId = getActivePharmacyId();
                             @endphp

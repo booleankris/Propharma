@@ -74,7 +74,7 @@ class FinanceController extends Controller
      */
     public function index(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -195,7 +195,7 @@ class FinanceController extends Controller
      */
     public function hutang(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -437,7 +437,7 @@ class FinanceController extends Controller
      */
     public function cash(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -460,7 +460,7 @@ class FinanceController extends Controller
      */
     public function cashflow(Request $request, NeracaReportService $neracaReport)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -783,7 +783,7 @@ class FinanceController extends Controller
      */
     public function konsinyasi(Request $request, ConsignmentService $consignmentService)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -817,7 +817,7 @@ class FinanceController extends Controller
      */
     public function piutang(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -938,7 +938,7 @@ class FinanceController extends Controller
      */
     public function kasBank(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -1040,7 +1040,7 @@ class FinanceController extends Controller
      */
     public function jasa(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -1081,7 +1081,7 @@ class FinanceController extends Controller
      */
     public function pendapatanLainLain(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -2451,7 +2451,7 @@ class FinanceController extends Controller
      */
     public function accounts(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -2473,7 +2473,7 @@ class FinanceController extends Controller
 
     public function biaya(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -2511,7 +2511,7 @@ class FinanceController extends Controller
      */
     public function diskon(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -2548,7 +2548,7 @@ class FinanceController extends Controller
      */
     public function cashbond(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -3119,6 +3119,20 @@ class FinanceController extends Controller
     }
 
     /**
+     * Apakah user saat ini boleh mengganti/memfilter cabang apotek.
+     */
+    protected function canSwitchBranch(): bool
+    {
+        $user = auth()->user();
+
+        return (bool) ($user && hasFeatureAccess(
+            'branch.switch_and_filter',
+            ['HO', 'administrator', 'General Manager', 'Koordinator', 'koordinator'],
+            $user
+        ));
+    }
+
+    /**
      * Helper: Ambil konteks cabang aktif untuk frontend.
      */
     protected function getBranchContext(): array
@@ -3129,13 +3143,12 @@ class FinanceController extends Controller
             $activePharmacy = Pharmacies::find(1);
         }
 
-        $user = auth()->user();
-        $isHoOrAdmin = $user && ($user->hasRole('HO') || $user->hasRole('administrator') || $user->hasRole('General Manager'));
+        $isHoOrAdmin = $this->canSwitchBranch();
 
         $branches = [];
         if ($isHoOrAdmin) {
             $branches = Pharmacies::whereIn('id', [1, 9, 2, 3, 4, 5])
-                ->orderByRaw('FIELD(id, 1, 9, 2, 3, 4, 5)')
+                ->orderByRaw('CASE id WHEN 1 THEN 1 WHEN 9 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 4 WHEN 4 THEN 5 WHEN 5 THEN 6 ELSE 7 END')
                 ->get(['id', 'name']);
         }
 
@@ -6942,7 +6955,7 @@ class FinanceController extends Controller
      */
     public function exportBiaya(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -6969,7 +6982,7 @@ class FinanceController extends Controller
      */
     public function exportKasBank(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 
@@ -7020,7 +7033,7 @@ class FinanceController extends Controller
      */
     public function exportJasa(Request $request)
     {
-        if ($request->filled('pharmacy_id') && auth()->check() && (auth()->user()->hasRole('HO') || auth()->user()->hasRole('administrator') || auth()->user()->hasRole('General Manager'))) {
+        if ($request->filled('pharmacy_id') && $this->canSwitchBranch()) {
             session(['ho_pharmacy_id' => (int) $request->pharmacy_id]);
         }
 

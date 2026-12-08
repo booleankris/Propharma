@@ -151,8 +151,11 @@ Route::middleware(['auth', 'role:administrator'])->group(function () {
     Route::post('searchreport/', [TransactionReportController::class, 'searchreport'])->name('searchreport');
 });
 
-Route::middleware(['auth', 'role:HO|administrator|General Manager'])->group(function () {
+Route::middleware(['auth', 'role:HO|administrator|General Manager|Koordinator|koordinator'])->group(function () {
     Route::post('/pharmacy/switch', [\App\Http\Controllers\PharmacySelectorController::class, 'switch'])->name('pharmacy.switch');
+});
+
+Route::middleware(['auth', 'role:HO|administrator|General Manager'])->group(function () {
     Route::get('/ho/analytics', [\App\Http\Controllers\HO\HODashboardController::class, 'index'])->name('ho.analytics');
     Route::get('/ho/analytics/data', [\App\Http\Controllers\HO\HODashboardController::class, 'getData'])->name('ho.analytics.data');
     Route::get('/ho/analytics/export-stock', [\App\Http\Controllers\HO\HODashboardController::class, 'exportStock'])->name('ho.analytics.export-stock');

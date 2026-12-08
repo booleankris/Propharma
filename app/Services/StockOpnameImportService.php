@@ -806,9 +806,15 @@ class StockOpnameImportService
                 ItemsLog::insert($chunk);
             }
 
-            // Sync master medicines stock in fast bulk
             $medIds = array_keys($touchedMedicineIds);
             if (!empty($medIds)) {
+                $reconcilePharmacyId = $targetMode === 'gudang' ? $batchTargetPharmacyId : $counterPharmacyId;
+                app(StockLedgerService::class)->clearUnreversedDeletedReceiptLogs(
+                    $medIds,
+                    $reconcilePharmacyId
+                );
+
+                // Sync master medicines stock in fast bulk
                 if ($exportJob) {
                     $exportJob->setProgress(92);
                 }
@@ -1193,6 +1199,11 @@ class StockOpnameImportService
 
             $medIds = array_keys($touched);
             if (!empty($medIds)) {
+                app(StockLedgerService::class)->clearUnreversedDeletedReceiptLogs(
+                    $medIds,
+                    $batchPharmacyId,
+                    $effectiveDate->toDateTimeString()
+                );
                 $counterStocks = MedicineTransferItems::where('medicine_transfer_items.status', 1)
                     ->where(function ($q) { $q->whereNull('medicine_transfer_items.source_type')->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang'); })
                     ->join('batches', 'medicine_transfer_items.batches_id', '=', 'batches.id')

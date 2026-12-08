@@ -198,8 +198,8 @@
             </div>
 
             {{-- ─── Filter Panel ─── --}}
-            <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4">
-                <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 space-y-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
 
                     {{-- Cari Obat --}}
                     <div>
@@ -219,6 +219,21 @@
                         <input type="text" id="filterCreditor" class="filter-control" placeholder="Nama PBF / supplier..." autocomplete="off">
                     </div>
 
+                    {{-- Cabang Apotek --}}
+                    <div>
+                        <label class="filter-label" for="filterPharmacy">Cabang Apotek</label>
+                        <select id="filterPharmacy" class="filter-control" {{ $canSwitchBranch ? '' : 'disabled' }}>
+                            @if ($canSwitchBranch)
+                                <option value="all" {{ $defaultPharmacyFilter === 'all' ? 'selected' : '' }}>Semua Cabang</option>
+                            @endif
+                            @foreach ($pharmacies as $pharmacy)
+                                <option value="{{ $pharmacy->id }}" {{ (string) $defaultPharmacyFilter === (string) $pharmacy->id ? 'selected' : '' }}>
+                                    {{ $pharmacy->name }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+
                     {{-- Status Selisih Harga --}}
                     <div>
                         <label class="filter-label" for="filterPriceDiff">Status Harga</label>
@@ -231,10 +246,16 @@
                         </select>
                     </div>
 
-                    {{-- Rentang Tanggal --}}
+                    {{-- Dari Tanggal --}}
                     <div>
-                        <label class="filter-label" for="dateRange">Rentang Tanggal</label>
-                        <input type="text" id="dateRange" class="filter-control" placeholder="Pilih tanggal..." autocomplete="off" readonly>
+                        <label class="filter-label" for="startDate">Dari Tanggal</label>
+                        <input type="text" id="startDate" class="filter-control" placeholder="Dari tanggal..." autocomplete="off">
+                    </div>
+
+                    {{-- Sampai Tanggal --}}
+                    <div>
+                        <label class="filter-label" for="endDate">Sampai Tanggal</label>
+                        <input type="text" id="endDate" class="filter-control" placeholder="Sampai tanggal..." autocomplete="off">
                     </div>
 
                     {{-- Action Reset --}}
@@ -247,6 +268,14 @@
                         </button>
                     </div>
 
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">Filter Cepat Tanggal:</span>
+                    <button type="button" data-date-preset="all" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-700 transition">Semua</button>
+                    <button type="button" data-date-preset="today" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition">Hari Ini</button>
+                    <button type="button" data-date-preset="7d" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition">7 Hari Terakhir</button>
+                    <button type="button" data-date-preset="month" class="date-preset-btn px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition">Bulan Ini</button>
                 </div>
             </div>
 
@@ -353,22 +382,111 @@
             document.getElementById('chipSama').textContent = countSama.toLocaleString('id-ID');
         }
 
-        document.addEventListener('DOMContentLoaded', function() {
-            // ── Date Range Flatpickr ──
-            flatpickr('#dateRange', {
-                mode: 'range',
-                dateFormat: 'Y-m-d',
-                allowInput: false,
-                onClose: function(selectedDates) {
-                    if (selectedDates.length === 2) {
-                        startDate = flatpickr.formatDate(selectedDates[0], 'Y-m-d');
-                        endDate = flatpickr.formatDate(selectedDates[1], 'Y-m-d');
-                    } else {
-                        startDate = '';
-                        endDate = '';
-                    }
-                    buyPriceTable.ajax.reload(null, false);
+        const defaultPharmacyFilter = @json((string) $defaultPharmacyFilter);
+        let startPicker = null;
+        let endPicker = null;
+
+        function setPresetHighlight(activePreset) {
+            document.querySelectorAll('.date-preset-btn').forEach(btn => {
+                const isActive = btn.dataset.datePreset === activePreset;
+                btn.classList.toggle('border-emerald-200', isActive);
+                btn.classList.toggle('bg-emerald-50', isActive);
+                btn.classList.toggle('text-emerald-700', isActive);
+                btn.classList.toggle('border-slate-200', !isActive);
+                btn.classList.toggle('bg-white', !isActive);
+                btn.classList.toggle('text-slate-600', !isActive);
+            });
+        }
+
+        function formatLocalIsoDate(d) {
+            const yr = d.getFullYear();
+            const mo = String(d.getMonth() + 1).padStart(2, '0');
+            const dy = String(d.getDate()).padStart(2, '0');
+            return `${yr}-${mo}-${dy}`;
+        }
+
+        function applyBuyDateRangeValues(fromVal, toVal, reload = true) {
+            startDate = fromVal || '';
+            endDate = toVal || '';
+
+            if (startPicker) {
+                if (startDate) {
+                    startPicker.setDate(startDate, false, 'Y-m-d');
+                } else {
+                    startPicker.clear(false);
                 }
+                startPicker.set('maxDate', endDate || null);
+            } else {
+                $('#startDate').val(startDate);
+            }
+
+            if (endPicker) {
+                if (endDate) {
+                    endPicker.setDate(endDate, false, 'Y-m-d');
+                } else {
+                    endPicker.clear(false);
+                }
+                endPicker.set('minDate', startDate || null);
+            } else {
+                $('#endDate').val(endDate);
+            }
+
+            if (reload && buyPriceTable) {
+                buyPriceTable.ajax.reload(null, false);
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            // ── Start / End Date Flatpickr ──
+            if (typeof flatpickr !== 'undefined') {
+                startPicker = flatpickr('#startDate', {
+                    dateFormat: 'Y-m-d',
+                    altInput: true,
+                    altFormat: 'd/m/Y',
+                    allowInput: true,
+                    onChange: function(selectedDates, dateStr) {
+                        startDate = dateStr || '';
+                        if (endPicker) endPicker.set('minDate', startDate || null);
+                        setPresetHighlight(startDate || endDate ? 'custom' : 'all');
+                        if (buyPriceTable) buyPriceTable.ajax.reload(null, false);
+                    }
+                });
+
+                endPicker = flatpickr('#endDate', {
+                    dateFormat: 'Y-m-d',
+                    altInput: true,
+                    altFormat: 'd/m/Y',
+                    allowInput: true,
+                    onChange: function(selectedDates, dateStr) {
+                        endDate = dateStr || '';
+                        if (startPicker) startPicker.set('maxDate', endDate || null);
+                        setPresetHighlight(startDate || endDate ? 'custom' : 'all');
+                        if (buyPriceTable) buyPriceTable.ajax.reload(null, false);
+                    }
+                });
+            }
+
+            document.querySelectorAll('.date-preset-btn').forEach(btn => {
+                btn.addEventListener('click', function() {
+                    const preset = this.dataset.datePreset;
+                    const now = new Date();
+                    const today = formatLocalIsoDate(now);
+
+                    if (preset === 'today') {
+                        applyBuyDateRangeValues(today, today);
+                    } else if (preset === '7d') {
+                        const from = new Date(now);
+                        from.setDate(from.getDate() - 6);
+                        applyBuyDateRangeValues(formatLocalIsoDate(from), today);
+                    } else if (preset === 'month') {
+                        const first = new Date(now.getFullYear(), now.getMonth(), 1);
+                        applyBuyDateRangeValues(formatLocalIsoDate(first), today);
+                    } else {
+                        applyBuyDateRangeValues('', '');
+                    }
+
+                    setPresetHighlight(preset);
+                });
             });
 
             // ── Initialize Server-side DataTable ──
@@ -381,9 +499,10 @@
                         d.search_medicine = $('#searchMedicine').val().trim();
                         d.search_invoice = $('#searchInvoice').val().trim();
                         d.creditor = $('#filterCreditor').val().trim();
+                        d.pharmacy_id = $('#filterPharmacy').val() || '';
                         d.price_diff = $('#filterPriceDiff').val();
-                        d.start_date = startDate;
-                        d.end_date = endDate;
+                        d.start_date = $('#startDate').val() || startDate;
+                        d.end_date = $('#endDate').val() || endDate;
                     }
                 },
                 columns: [
@@ -483,7 +602,7 @@
             };
 
             $('#searchMedicine, #searchInvoice, #filterCreditor').on('input', reloadTableDebounced);
-            $('#filterPriceDiff').on('change', () => buyPriceTable.ajax.reload(null, false));
+            $('#filterPriceDiff, #filterPharmacy').on('change', () => buyPriceTable.ajax.reload(null, false));
 
             // ── Reset filter button ──
             $('#btnReset').on('click', function() {
@@ -491,10 +610,12 @@
                 $('#searchInvoice').val('');
                 $('#filterCreditor').val('');
                 $('#filterPriceDiff').val('');
-                $('#dateRange').val('');
-                startDate = '';
-                endDate = '';
-                document.getElementById('dateRange')._flatpickr?.clear();
+                const pharmacyEl = document.getElementById('filterPharmacy');
+                if (pharmacyEl && !pharmacyEl.disabled) {
+                    pharmacyEl.value = defaultPharmacyFilter;
+                }
+                applyBuyDateRangeValues('', '', false);
+                setPresetHighlight('all');
                 buyPriceTable.ajax.reload(null, false);
             });
 
@@ -612,14 +733,18 @@
                 const searchMedicine = $('#searchMedicine').val().trim();
                 const searchInvoice = $('#searchInvoice').val().trim();
                 const creditor = $('#filterCreditor').val().trim();
+                const pharmacyId = $('#filterPharmacy').val() || '';
                 const priceDiff = $('#filterPriceDiff').val();
+                const effectiveStart = $('#startDate').val() || startDate;
+                const effectiveEnd = $('#endDate').val() || endDate;
 
                 if (searchMedicine) params.append('search_medicine', searchMedicine);
                 if (searchInvoice) params.append('search_invoice', searchInvoice);
                 if (creditor) params.append('creditor', creditor);
+                if (pharmacyId) params.append('pharmacy_id', pharmacyId);
                 if (priceDiff) params.append('price_diff', priceDiff);
-                if (startDate) params.append('start_date', startDate);
-                if (endDate) params.append('end_date', endDate);
+                if (effectiveStart) params.append('start_date', effectiveStart);
+                if (effectiveEnd) params.append('end_date', effectiveEnd);
                 params.append('async', '1');
 
                 try {

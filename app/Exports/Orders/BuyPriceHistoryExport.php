@@ -60,6 +60,19 @@ class BuyPriceHistoryExport implements FromArray, ShouldAutoSize, WithStyles, Wi
             $filterParts[] = 'Obat: ' . $this->filters['search_medicine'];
         }
 
+        if (!empty($this->filters['pharmacy_id']) && $this->filters['pharmacy_id'] !== 'all') {
+            $pharmacyName = \App\Models\Pharmacies::whereKey((int) $this->filters['pharmacy_id'])->value('name');
+            $filterParts[] = 'Cabang: ' . ($pharmacyName ?: $this->filters['pharmacy_id']);
+        } elseif (!empty($this->filters['target_pharmacy_ids'])) {
+            $names = \App\Models\Pharmacies::whereIn('id', array_map('intval', (array) $this->filters['target_pharmacy_ids']))
+                ->orderBy('id')
+                ->pluck('name')
+                ->all();
+            if (!empty($names)) {
+                $filterParts[] = 'Cabang: ' . implode(', ', $names);
+            }
+        }
+
         $filterText = count($filterParts) > 0 ? implode(' | ', $filterParts) : 'Semua Data';
 
         $data = [
