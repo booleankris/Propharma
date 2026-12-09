@@ -48,6 +48,19 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
 
         config()->set('logging.default', 'stderr');
         config()->set('cache.default', 'array');
+
+        $compiledViewsDir = sys_get_temp_dir() . '/propharma-test-views';
+        if (!is_dir($compiledViewsDir)) {
+            @mkdir($compiledViewsDir, 0777, true);
+        }
+        config()->set('view.compiled', $compiledViewsDir);
+        if ($this->app->resolved('blade.compiler')) {
+            $blade = $this->app->make('blade.compiler');
+            $ref = new \ReflectionProperty(\Illuminate\View\Compilers\Compiler::class, 'cachePath');
+            $ref->setAccessible(true);
+            $ref->setValue($blade, $compiledViewsDir);
+        }
+
         config()->set('database.default', 'sqlite');
         config()->set('database.connections.sqlite.database', ':memory:');
         DB::purge('sqlite');
@@ -373,7 +386,7 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         $pageResponse = $this->actingAs($this->koordinatorUser)
             ->withSession(['ho_pharmacy_id' => $this->mulawarman->id])
             ->get('/receiving/history');
-        $pageResponse->assertOk();
+        $this->assertHtmlOk($pageResponse);
         $pageResponse->assertSee('id="startDate"', false);
         $pageResponse->assertSee('id="endDate"', false);
         $pageResponse->assertSee('id="filterPharmacy"', false);
@@ -561,7 +574,7 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         $pageResponse = $this->actingAs($this->koordinatorUser)
             ->withSession(['ho_pharmacy_id' => $this->mulawarman->id])
             ->get('/receiving/buy-price-history');
-        $pageResponse->assertOk();
+        $this->assertHtmlOk($pageResponse);
         $pageResponse->assertSee('id="filterPharmacy"', false);
         $pageResponse->assertSee('id="startDate"', false);
         $pageResponse->assertSee('id="endDate"', false);
@@ -872,5 +885,14 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         $item->refresh();
 
         return [$item];
+    }
+
+    private function assertHtmlOk($response): void
+    {
+        $ex = $response->exception;
+        $detail = $ex
+            ? get_class($ex) . ': ' . $ex->getMessage() . ' at ' . $ex->getFile() . ':' . $ex->getLine()
+            : 'Expected HTTP 200';
+        $this->assertSame(200, $response->getStatusCode(), $detail);
     }
 }
