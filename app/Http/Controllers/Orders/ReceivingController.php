@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\Schema;
 use DataTables;
 use Form;
 use App\Exports\Orders\BuyPriceHistoryExport;
+use App\Exports\Orders\PriceHistoryExport;
 use App\Jobs\ProcessBuyPriceHistoryExport;
 use App\Models\ExportJob;
 use App\Services\StockLedgerService;
@@ -727,100 +728,18 @@ class ReceivingController extends Controller
 
     public function gethistory(Request $request)
     {
-        $query = MedicinePriceHistory::with([
-            'medicines.creditor',
-            'user.pharmacy',
-            'sourceReceivingItem.receiving_details.receiving.pharmacy',
-            'sourceReceivingItem.receiving_details.creditor',
-            'sourceReceivingItem.order_items.creditors',
-        ])
-            ->select('medicine_price_history.*');
-
-        if ($request->filled('medicine_id')) {
-            $query->where('medicine_price_history.medicine_id', $request->integer('medicine_id'));
-        }
-
-        if ($request->filled('search_medicine')) {
-            $kw = trim((string) $request->search_medicine);
-            $query->whereHas('medicines', function ($q) use ($kw) {
-                $q->where('name', 'like', "%{$kw}%")
-                    ->orWhere('code', 'like', "%{$kw}%");
-            });
-        }
-
-        if ($request->filled('start_date')) {
-            $query->whereDate('medicine_price_history.created_at', '>=', $request->start_date);
-        }
-        if ($request->filled('end_date')) {
-            $query->whereDate('medicine_price_history.created_at', '<=', $request->end_date);
-        }
-
-        $targetPharmacyIds = $this->resolvePriceHistoryPharmacyIds($request);
-        if (!empty($targetPharmacyIds)) {
-            $query->where(function ($outer) use ($targetPharmacyIds) {
-                $outer->whereHas('sourceReceivingItem.receiving_details.receiving', function ($rq) use ($targetPharmacyIds) {
-                    $rq->whereIn('pharmacy_id', $targetPharmacyIds);
-                })->orWhere(function ($fallback) use ($targetPharmacyIds) {
-                    $fallback->whereNull('medicine_price_history.source_receiving_item_id')
-                        ->whereHas('user', function ($uq) use ($targetPharmacyIds) {
-                            $uq->whereIn('pharmacy_id', $targetPharmacyIds);
-                        });
-                });
-            });
-        }
-
-        if ($request->filled('change_type')) {
-            $this->applyPriceChangeTypeFilter($query, (string) $request->input('change_type'));
-        }
+        $query = $this->buildPriceHistoryQuery($request);
 
         $purchaseCache = [];
-        $hasMedicineCreditorsTable = \Illuminate\Support\Facades\Schema::hasTable('medicine_creditors');
+        $hasMedicineCreditorsTable = Schema::hasTable('medicine_creditors');
 
         return DataTables::of($query)
             ->order(function ($q) use ($request) {
-                if ($request->has('order')) {
-                    $orderColIdx = (int) $request->input('order.0.column');
-                    $orderDir = strtolower((string) $request->input('order.0.dir', 'desc')) === 'asc' ? 'asc' : 'desc';
-                    if ($orderColIdx === 1) {
-                        $q->orderBy('medicine_price_history.created_at', $orderDir)
-                            ->orderBy('medicine_price_history.id', $orderDir);
-                        return;
-                    }
-                }
-
-                $q->orderByDesc('medicine_price_history.created_at')
-                    ->orderByDesc('medicine_price_history.id');
+                $this->applyPriceHistoryOrder($q, $request);
             })
             ->filter(function ($q) use ($request, $hasMedicineCreditorsTable) {
                 $search = trim((string) $request->input('search.value', ''));
-                if ($search === '') {
-                    return;
-                }
-
-                $q->where(function ($searchQ) use ($search, $hasMedicineCreditorsTable) {
-                    $searchQ->whereHas('medicines', function ($mq) use ($search, $hasMedicineCreditorsTable) {
-                        $mq->where('name', 'like', "%{$search}%")
-                            ->orWhere('code', 'like', "%{$search}%")
-                            ->orWhereHas('creditor', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
-                            ->orWhereHas('order_items.creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
-
-                        if ($hasMedicineCreditorsTable) {
-                            $mq->orWhereHas('creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
-                        }
-                    })->orWhereHas('user', function ($uq) use ($search) {
-                        $uq->where('name', 'like', "%{$search}%")
-                            ->orWhereHas('pharmacy', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
-                    })->orWhereHas('sourceReceivingItem', function ($riq) use ($search) {
-                        $riq->whereHas('receiving_details', function ($rdq) use ($search) {
-                            $rdq->where('invoice_number', 'like', "%{$search}%")
-                                ->orWhereHas('creditor', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
-                                ->orWhereHas('receiving', function ($rq) use ($search) {
-                                    $rq->where('code', 'like', "%{$search}%")
-                                        ->orWhereHas('pharmacy', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
-                                });
-                        })->orWhereHas('order_items.creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
-                    });
-                });
+                $this->applyPriceHistorySearchFilter($q, $search, $hasMedicineCreditorsTable);
             })
             ->addIndexColumn()
             ->addColumn('medicine_code', fn($row) => $row->medicines?->code ?? '-')
@@ -878,6 +797,140 @@ class ReceivingController extends Controller
             ->make(true);
     }
 
+    public function exportHistory(Request $request)
+    {
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(300);
+
+        $query = $this->buildPriceHistoryQuery($request);
+        $search = trim((string) ($request->input('search.value') ?? $request->input('search') ?? ''));
+        $this->applyPriceHistorySearchFilter($query, $search, Schema::hasTable('medicine_creditors'));
+        $this->applyPriceHistoryOrder($query, $request);
+
+        $items = $query->get();
+        $targetPharmacyIds = $this->resolvePriceHistoryPharmacyIds($request);
+        $filters = [
+            'medicine_id'         => $request->input('medicine_id'),
+            'search_medicine'     => $request->input('search_medicine'),
+            'start_date'          => $request->input('start_date'),
+            'end_date'            => $request->input('end_date'),
+            'change_type'         => $request->input('change_type'),
+            'search'              => $search,
+            'pharmacy_id'         => $request->input('pharmacy_id'),
+            'target_pharmacy_ids' => $targetPharmacyIds,
+        ];
+
+        $filename = 'history_perubahan_harga_' . now()->format('Ymd_His') . '.xlsx';
+
+        return Excel::download(new PriceHistoryExport($items, $filters), $filename);
+    }
+
+    private function buildPriceHistoryQuery(Request $request)
+    {
+        $query = MedicinePriceHistory::with([
+            'medicines.creditor',
+            'user.pharmacy',
+            'sourceReceivingItem.receiving_details.receiving.pharmacy',
+            'sourceReceivingItem.receiving_details.creditor',
+            'sourceReceivingItem.order_items.creditors',
+        ])
+            ->select('medicine_price_history.*');
+
+        if ($request->filled('medicine_id')) {
+            $query->where('medicine_price_history.medicine_id', $request->integer('medicine_id'));
+        }
+
+        if ($request->filled('search_medicine')) {
+            $kw = trim((string) $request->search_medicine);
+            $query->whereHas('medicines', function ($q) use ($kw) {
+                $q->where('name', 'like', "%{$kw}%")
+                    ->orWhere('code', 'like', "%{$kw}%");
+            });
+        }
+
+        if ($request->filled('start_date')) {
+            $query->whereDate('medicine_price_history.created_at', '>=', $request->start_date);
+        }
+        if ($request->filled('end_date')) {
+            $query->whereDate('medicine_price_history.created_at', '<=', $request->end_date);
+        }
+
+        $targetPharmacyIds = $this->resolvePriceHistoryPharmacyIds($request);
+        if (!empty($targetPharmacyIds)) {
+            $query->where(function ($outer) use ($targetPharmacyIds) {
+                $outer->whereHas('sourceReceivingItem.receiving_details.receiving', function ($rq) use ($targetPharmacyIds) {
+                    $rq->whereIn('pharmacy_id', $targetPharmacyIds);
+                })->orWhere(function ($fallback) use ($targetPharmacyIds) {
+                    $fallback->whereNull('medicine_price_history.source_receiving_item_id')
+                        ->whereHas('user', function ($uq) use ($targetPharmacyIds) {
+                            $uq->whereIn('pharmacy_id', $targetPharmacyIds);
+                        });
+                });
+            });
+        }
+
+        if ($request->filled('change_type')) {
+            $this->applyPriceChangeTypeFilter($query, (string) $request->input('change_type'));
+        }
+
+        return $query;
+    }
+
+    private function applyPriceHistorySearchFilter($query, string $search, bool $hasMedicineCreditorsTable): void
+    {
+        if ($search === '') {
+            return;
+        }
+
+        $query->where(function ($searchQ) use ($search, $hasMedicineCreditorsTable) {
+            $searchQ->whereHas('medicines', function ($mq) use ($search, $hasMedicineCreditorsTable) {
+                $mq->where('name', 'like', "%{$search}%")
+                    ->orWhere('code', 'like', "%{$search}%")
+                    ->orWhereHas('creditor', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
+                    ->orWhereHas('order_items.creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+
+                if ($hasMedicineCreditorsTable) {
+                    $mq->orWhereHas('creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+                }
+            })->orWhereHas('user', function ($uq) use ($search) {
+                $uq->where('name', 'like', "%{$search}%")
+                    ->orWhereHas('pharmacy', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
+            })->orWhereHas('sourceReceivingItem', function ($riq) use ($search) {
+                $riq->whereHas('receiving_details', function ($rdq) use ($search) {
+                    $rdq->where('invoice_number', 'like', "%{$search}%")
+                        ->orWhereHas('creditor', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
+                        ->orWhereHas('receiving', function ($rq) use ($search) {
+                            $rq->where('code', 'like', "%{$search}%")
+                                ->orWhereHas('pharmacy', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
+                        });
+                })->orWhereHas('order_items.creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+            });
+        });
+    }
+
+    private function applyPriceHistoryOrder($query, Request $request): void
+    {
+        if ($request->filled('order_dir')) {
+            $orderDir = strtolower((string) $request->input('order_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+            $query->orderBy('medicine_price_history.created_at', $orderDir)
+                ->orderBy('medicine_price_history.id', $orderDir);
+            return;
+        }
+
+        if ($request->has('order')) {
+            $orderColIdx = (int) $request->input('order.0.column');
+            $orderDir = strtolower((string) $request->input('order.0.dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+            if ($orderColIdx === 1) {
+                $query->orderBy('medicine_price_history.created_at', $orderDir)
+                    ->orderBy('medicine_price_history.id', $orderDir);
+                return;
+            }
+        }
+
+        $query->orderByDesc('medicine_price_history.created_at')
+            ->orderByDesc('medicine_price_history.id');
+    }
+
     /**
      * Parse tanggal dari berbagai format DB/input (Y-m-d, d/m/Y, d-m-Y, dll.) tanpa melempar exception.
      */
@@ -928,7 +981,7 @@ class ReceivingController extends Controller
         return $fallbackRaw ? $raw : null;
     }
 
-    private function isPriceIncrease($oldPrice, $newPrice): bool
+    private static function isPriceIncrease($oldPrice, $newPrice): bool
     {
         if ($oldPrice === null || $oldPrice === '' || (float) $oldPrice <= 0) {
             return false;
@@ -939,8 +992,38 @@ class ReceivingController extends Controller
 
     private function resolvePriceHistoryPurchasePbf(MedicinePriceHistory $row, array &$purchaseCache): string
     {
-        $isPriceUp = $this->isPriceIncrease($row->old_price, $row->new_price)
-            || $this->isPriceIncrease($row->old_het_price, $row->new_het_price);
+        $data = self::resolvePriceHistoryPurchasePbfData($row, $purchaseCache);
+        if (empty($data['pbf_name'])) {
+            $empty = $data['empty_label'] ?? '—';
+            if ($empty === '—') {
+                return '<span class="text-slate-400">—</span>';
+            }
+
+            return '<span class="text-xs text-slate-400">' . e($empty) . '</span>';
+        }
+
+        $nameClass = !empty($data['is_highlight'])
+            ? 'inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800'
+            : 'font-semibold text-slate-700';
+        $metaClass = !empty($data['is_master_fallback'])
+            ? 'text-xs text-slate-400'
+            : 'text-xs text-slate-500 mt-0.5';
+        $metaHtml = !empty($data['source_label'])
+            ? '<div class="' . $metaClass . '">' . e($data['source_label']) . '</div>'
+            : '';
+
+        return '<div class="' . $nameClass . '">' . e($data['pbf_name']) . '</div>' . $metaHtml;
+    }
+
+    /**
+     * Resolve metadata PBF pembelian terstruktur untuk tampilan tabel maupun export Excel.
+     *
+     * @return array{pbf_name: ?string, source_label: string, empty_label: string, is_highlight: bool, is_master_fallback: bool}
+     */
+    public static function resolvePriceHistoryPurchasePbfData(MedicinePriceHistory $row, array &$purchaseCache): array
+    {
+        $isPriceUp = self::isPriceIncrease($row->old_price, $row->new_price)
+            || self::isPriceIncrease($row->old_het_price, $row->new_het_price);
 
         $item = $row->sourceReceivingItem;
         if ($item) {
@@ -951,27 +1034,37 @@ class ReceivingController extends Controller
             $invDate = self::formatFlexibleDate($invDateRaw, 'd/m/Y', true);
 
             if ($pbfName) {
-                $nameClass = $isPriceUp
-                    ? 'inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800'
-                    : 'font-semibold text-slate-700';
                 $meta = array_values(array_filter([
-                    $invoice ? 'Faktur ' . e($invoice) : null,
-                    $invDate ? e($invDate) : null,
+                    $invoice ? 'Faktur ' . $invoice : null,
+                    $invDate ?: null,
                 ]));
-                $metaHtml = !empty($meta)
-                    ? '<div class="text-xs text-slate-500 mt-0.5">' . implode(' · ', $meta) . '</div>'
-                    : '';
 
-                return '<div class="' . $nameClass . '">' . e($pbfName) . '</div>' . $metaHtml;
+                return [
+                    'pbf_name' => $pbfName,
+                    'source_label' => implode(' · ', $meta),
+                    'empty_label' => '',
+                    'is_highlight' => $isPriceUp,
+                    'is_master_fallback' => false,
+                ];
             }
 
-            return $isPriceUp
-                ? '<span class="text-xs text-slate-400">PBF tidak tercatat</span>'
-                : '<span class="text-slate-400">—</span>';
+            return [
+                'pbf_name' => null,
+                'source_label' => '',
+                'empty_label' => $isPriceUp ? 'PBF tidak tercatat' : '—',
+                'is_highlight' => false,
+                'is_master_fallback' => false,
+            ];
         }
 
         if (!$isPriceUp) {
-            return '<span class="text-slate-400">—</span>';
+            return [
+                'pbf_name' => null,
+                'source_label' => '',
+                'empty_label' => '—',
+                'is_highlight' => false,
+                'is_master_fallback' => false,
+            ];
         }
 
         $medId = (int) $row->medicine_id;
@@ -1039,17 +1132,18 @@ class ReceivingController extends Controller
                 $dateFmt = self::formatFlexibleDate($dateRaw, 'd/m/Y', true);
                 $meta = array_values(array_filter([
                     'Pembelian terakhir',
-                    $matched->invoice_number ? 'Faktur ' . e($matched->invoice_number) : null,
-                    $dateFmt ? e($dateFmt) : null,
+                    $matched->invoice_number ? 'Faktur ' . $matched->invoice_number : null,
+                    $dateFmt ?: null,
                 ]));
-                $pharmacySuffix = !empty($matched->pharmacy_name) ? ' (' . e($matched->pharmacy_name) . ')' : '';
+                $pharmacySuffix = !empty($matched->pharmacy_name) ? ' (' . $matched->pharmacy_name . ')' : '';
 
-                return '<div class="inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800">'
-                    . e($matched->pbf_name)
-                    . '</div><div class="text-xs text-slate-500 mt-0.5">'
-                    . implode(' · ', $meta)
-                    . $pharmacySuffix
-                    . '</div>';
+                return [
+                    'pbf_name' => $matched->pbf_name,
+                    'source_label' => implode(' · ', $meta) . $pharmacySuffix,
+                    'empty_label' => '',
+                    'is_highlight' => true,
+                    'is_master_fallback' => false,
+                ];
             }
         }
 
@@ -1089,22 +1183,23 @@ class ReceivingController extends Controller
             $dateFmt = self::formatFlexibleDate($dateRaw, 'd/m/Y', true);
             $meta = array_values(array_filter([
                 'Order terakhir',
-                $orderEligible->order_code ? e($orderEligible->order_code) : null,
-                $dateFmt ? e($dateFmt) : null,
+                $orderEligible->order_code ?: null,
+                $dateFmt ?: null,
             ]));
-            $pharmacySuffix = !empty($orderEligible->pharmacy_name) ? ' (' . e($orderEligible->pharmacy_name) . ')' : '';
+            $pharmacySuffix = !empty($orderEligible->pharmacy_name) ? ' (' . $orderEligible->pharmacy_name . ')' : '';
 
-            return '<div class="inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 font-semibold text-amber-800">'
-                . e($orderEligible->pbf_name)
-                . '</div><div class="text-xs text-slate-500 mt-0.5">'
-                . implode(' · ', $meta)
-                . $pharmacySuffix
-                . '</div>';
+            return [
+                'pbf_name' => $orderEligible->pbf_name,
+                'source_label' => implode(' · ', $meta) . $pharmacySuffix,
+                'empty_label' => '',
+                'is_highlight' => true,
+                'is_master_fallback' => false,
+            ];
         }
 
         // Fallback 3: relasi PBF di Master Obat (medicines.creditors_id / medicine_creditors)
         $masterCreditor = $row->medicines?->creditor?->name;
-        if (!$masterCreditor && \Illuminate\Support\Facades\Schema::hasTable('medicine_creditors')) {
+        if (!$masterCreditor && Schema::hasTable('medicine_creditors')) {
             $mcKey = 'mc_' . $medId;
             if (!array_key_exists($mcKey, $purchaseCache)) {
                 $purchaseCache[$mcKey] = DB::table('medicine_creditors as mc')
@@ -1123,11 +1218,22 @@ class ReceivingController extends Controller
         }
 
         if ($masterCreditor) {
-            return '<div class="font-semibold text-slate-700">' . e($masterCreditor) . '</div>'
-                . '<div class="text-xs text-slate-400">PBF Master Obat</div>';
+            return [
+                'pbf_name' => $masterCreditor,
+                'source_label' => 'PBF Master Obat',
+                'empty_label' => '',
+                'is_highlight' => false,
+                'is_master_fallback' => true,
+            ];
         }
 
-        return '<span class="text-xs text-slate-400">Belum ada riwayat pembelian</span>';
+        return [
+            'pbf_name' => null,
+            'source_label' => '',
+            'empty_label' => 'Belum ada riwayat pembelian',
+            'is_highlight' => false,
+            'is_master_fallback' => false,
+        ];
     }
 
     /**
@@ -1139,29 +1245,46 @@ class ReceivingController extends Controller
     }
 
     /**
-     * Badge arah perubahan harga (HNA maupun HET).
+     * Ringkasan arah & persentase perubahan harga untuk badge HTML maupun export Excel.
+     *
+     * @return array{direction: string, label: string}
      */
-    private function priceDirectionBadge($oldPrice, $newPrice): string
+    public static function describePriceChange($oldPrice, $newPrice): array
     {
         if ($oldPrice === null || $oldPrice === '' || (float) $oldPrice <= 0) {
-            return '<span class="badge-same">—</span>';
+            return ['direction' => 'empty', 'label' => '—'];
         }
 
         $old = (float) $oldPrice;
         $new = (float) $newPrice;
 
         if ($new === $old) {
-            return '<span class="badge-same">— Tetap</span>';
+            return ['direction' => 'same', 'label' => 'Tetap'];
         }
 
         $pct = round(abs($new - $old) / $old * 100, 1);
         $pctFormatted = ($pct == (int) $pct) ? (int) $pct . '%' : number_format($pct, 1, ',', '.') . '%';
 
         if ($new > $old) {
-            return '<span class="badge-up">▲ Naik ' . $pctFormatted . '</span>';
+            return ['direction' => 'up', 'label' => 'Naik ' . $pctFormatted];
         }
 
-        return '<span class="badge-down">▼ Turun ' . $pctFormatted . '</span>';
+        return ['direction' => 'down', 'label' => 'Turun ' . $pctFormatted];
+    }
+
+    /**
+     * Badge arah perubahan harga (HNA maupun HET).
+     */
+    private function priceDirectionBadge($oldPrice, $newPrice): string
+    {
+        $info = self::describePriceChange($oldPrice, $newPrice);
+
+        return match ($info['direction']) {
+            'up'    => '<span class="badge-up">▲ ' . $info['label'] . '</span>',
+            'down'  => '<span class="badge-down">▼ ' . $info['label'] . '</span>',
+            'same'  => '<span class="badge-same">— ' . $info['label'] . '</span>',
+            default => '<span class="badge-same">—</span>',
+        };
     }
 
     /**

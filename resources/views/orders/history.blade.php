@@ -335,6 +335,28 @@
                     </div>
                 </div>
 
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="btnExportExcel"
+                        class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition duration-150 shadow-sm shadow-emerald-200 cursor-pointer">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-white" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                            <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                            <path d="M14 3v4a1 1 0 0 0 1 1h4" />
+                            <path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z" />
+                            <path d="M8 11h8v7h-8z" />
+                            <path d="M8 15h8" />
+                            <path d="M11 11v7" />
+                        </svg>
+                        Export Excel
+                    </button>
+                    <a href="{{ route('receiving.buyPriceHistory') }}"
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition">
+                        <svg class="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A2 2 0 013 12V7a4 4 0 014-4z" />
+                        </svg>
+                        Riwayat Harga Beli
+                    </a>
+                </div>
+
             </div>
 
             {{-- ─── Summary cards ─── --}}
@@ -887,6 +909,31 @@
             // ── Jenis perubahan (HNA / HET) ──
             document.getElementById('changeType').addEventListener('change', function() {
                 historyTable.ajax.reload(null, false);
+            });
+
+            // ── Export Excel button ──
+            document.getElementById('btnExportExcel').addEventListener('click', function() {
+                const params = new URLSearchParams();
+                const medicineId = document.getElementById('selectedMedicineId').value;
+                const pharmacyId = document.getElementById('filterPharmacy')?.value || '';
+                const effectiveStart = document.getElementById('startDate').value || startDate;
+                const effectiveEnd = document.getElementById('endDate').value || endDate;
+                const changeType = document.getElementById('changeType').value;
+                const globalSearch = (historyTable.search() || '').trim();
+                const currentOrder = historyTable.order();
+                const orderDir = Array.isArray(currentOrder) && currentOrder[0] && currentOrder[0][1]
+                    ? currentOrder[0][1]
+                    : 'desc';
+
+                if (medicineId) params.append('medicine_id', medicineId);
+                if (pharmacyId) params.append('pharmacy_id', pharmacyId);
+                if (effectiveStart) params.append('start_date', effectiveStart);
+                if (effectiveEnd) params.append('end_date', effectiveEnd);
+                if (changeType) params.append('change_type', changeType);
+                if (globalSearch) params.append('search', globalSearch);
+                params.append('order_dir', orderDir);
+
+                window.location.href = `{{ route('receiving.history.export') }}?${params.toString()}`;
             });
 
             // ── Reset button ──

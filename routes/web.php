@@ -590,6 +590,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
 
     Route::get('/receiving/history', [ReceivingController::class, 'history'])->name('receiving.history');
     Route::get('/receiving/gethistory', [ReceivingController::class, 'gethistory'])->name('receiving.gethistory');
+    Route::get('/receiving/history/export', [ReceivingController::class, 'exportHistory'])->name('receiving.history.export');
     Route::get('/receiving/buy-price-history', [ReceivingController::class, 'buyPriceHistory'])->name('receiving.buyPriceHistory');
     Route::get('/receiving/get-buy-price-history', [ReceivingController::class, 'getBuyPriceHistory'])->name('receiving.getBuyPriceHistory');
     Route::get('/receiving/export-buy-price-history', [ReceivingController::class, 'exportBuyPriceHistory'])->name('receiving.exportBuyPriceHistory');

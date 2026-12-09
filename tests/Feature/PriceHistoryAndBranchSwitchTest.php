@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Exports\Orders\BuyPriceHistoryExport;
+use App\Exports\Orders\PriceHistoryExport;
 use App\Http\Controllers\Orders\ReceivingController;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Jobs\ProcessBuyPriceHistoryExport;
@@ -391,6 +392,7 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         $pageResponse->assertSee('id="endDate"', false);
         $pageResponse->assertSee('id="filterPharmacy"', false);
         $pageResponse->assertSee('data-date-preset="today"', false);
+        $pageResponse->assertSee('id="btnExportExcel"', false);
 
         // Switch ke cabang Mulawarman: hanya row Mulawarman (meski diinput oleh user PMI)
         $resBranch = $this->actingAs($this->koordinatorUser)
@@ -812,6 +814,34 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         ]);
         $dmyExportRows = (new BuyPriceHistoryExport(collect([$riDirectDmy]), []))->array();
         $this->assertTrue(collect($dmyExportRows)->contains(fn ($cols) => in_array('23/10/2026', $cols, true)));
+
+        // Export Excel langsung pada halaman History Perubahan Harga (/receiving/history/export)
+        $priceHistoryExportRows = (new PriceHistoryExport(
+            collect([$directHistory->load([
+                'medicines.creditor',
+                'user.pharmacy',
+                'sourceReceivingItem.receiving_details.receiving.pharmacy',
+                'sourceReceivingItem.receiving_details.creditor',
+                'sourceReceivingItem.order_items.creditors',
+            ])]),
+            [
+                'start_date' => '23/10/2026',
+                'end_date' => '2026-11-30',
+                'change_type' => 'naik',
+                'pharmacy_id' => (string) $this->pmi->id,
+            ]
+        ))->array();
+        $this->assertStringContainsString('Periode: 23/10/2026 s/d 30/11/2026', (string) ($priceHistoryExportRows[1][0] ?? ''));
+        $this->assertSame('PT PBF UTAMA', $priceHistoryExportRows[4][4] ?? null);
+        $this->assertStringContainsString('23/10/2026', (string) ($priceHistoryExportRows[4][5] ?? ''));
+
+        $exportResponse = $this->actingAs($this->koordinatorUser)
+            ->get('/receiving/history/export?pharmacy_id=all&change_type=naik&search=' . urlencode('PBF UTAMA') . '&order_dir=asc');
+        $exportResponse->assertOk();
+        $this->assertStringContainsString(
+            'history_perubahan_harga_',
+            (string) $exportResponse->headers->get('content-disposition')
+        );
     }
 
     /**
