@@ -146,6 +146,16 @@
             box-shadow: 0 0 0 3px rgba(59, 130, 246, .15);
         }
 
+        .filter-input.date-input-clearable {
+            padding-right: 32px;
+        }
+
+        .filter-input:disabled {
+            background: #f8fafc;
+            color: #475569;
+            cursor: not-allowed;
+        }
+
         .filter-label {
             font-size: 12px;
             font-weight: 700;
@@ -393,15 +403,21 @@
                     {{-- Tanggal Dari --}}
                     <div class="lg:col-span-2">
                         <div class="filter-label">Dari Tanggal</div>
-                        <input type="text" id="startDate" class="filter-input" placeholder="Dari tanggal..."
-                            autocomplete="off">
+                        <div class="relative">
+                            <input type="text" id="startDate" class="filter-input date-input-clearable cursor-pointer" placeholder="Dari tanggal..."
+                                autocomplete="off">
+                            <button type="button" id="btnClearStartDate" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center text-xs font-bold" title="Hapus tanggal awal" aria-label="Hapus tanggal awal">×</button>
+                        </div>
                     </div>
 
                     {{-- Tanggal Sampai --}}
                     <div class="lg:col-span-2">
                         <div class="filter-label">Sampai Tanggal</div>
-                        <input type="text" id="endDate" class="filter-input" placeholder="Sampai tanggal..."
-                            autocomplete="off">
+                        <div class="relative">
+                            <input type="text" id="endDate" class="filter-input date-input-clearable cursor-pointer" placeholder="Sampai tanggal..."
+                                autocomplete="off">
+                            <button type="button" id="btnClearEndDate" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center text-xs font-bold" title="Hapus tanggal akhir" aria-label="Hapus tanggal akhir">×</button>
+                        </div>
                     </div>
 
                     {{-- Jenis perubahan --}}
@@ -541,11 +557,10 @@
         // page data after every draw
         // ════════════════════════════════════════
         function updateSummaryCards() {
-            // Use the full recordsTotal from the last Ajax response
             const info = historyTable.page.info();
-            document.getElementById('statTotal').textContent = info.recordsTotal.toLocaleString('id-ID');
+            document.getElementById('statTotal').textContent = info.recordsDisplay.toLocaleString('id-ID');
 
-            // Count up/down from visible rows (good enough for overview)
+            // Count up/down from visible rows (HNA atau HET)
             let up = 0,
                 down = 0,
                 lastDate = '–';
@@ -553,14 +568,19 @@
             historyTable.rows({
                 page: 'current'
             }).data().each(function(row) {
-                if (row.direction && row.direction.includes('Naik')) up++;
-                if (row.direction && row.direction.includes('Turun')) down++;
+                const isUp = (row.direction && row.direction.includes('Naik')) || (row.het_direction && row.het_direction.includes('Naik'));
+                const isDown = (row.direction && row.direction.includes('Turun')) || (row.het_direction && row.het_direction.includes('Turun'));
+                if (isUp) {
+                    up++;
+                } else if (isDown) {
+                    down++;
+                }
             });
 
             document.getElementById('statUp').textContent = up;
             document.getElementById('statDown').textContent = down;
 
-            // Last changed_at from first visible row (already sorted DESC)
+            // Last changed_at from first visible row
             const first = historyTable.row(0).data();
             if (first) lastDate = first.changed_at ?? '–';
             document.getElementById('statLast').textContent = lastDate;
@@ -569,6 +589,13 @@
         const defaultPharmacyFilter = @json((string) $defaultPharmacyFilter);
         let startPicker = null;
         let endPicker = null;
+
+        function toggleDateClearButtons() {
+            const clearStartBtn = document.getElementById('btnClearStartDate');
+            const clearEndBtn = document.getElementById('btnClearEndDate');
+            if (clearStartBtn) clearStartBtn.classList.toggle('hidden', !startDate);
+            if (clearEndBtn) clearEndBtn.classList.toggle('hidden', !endDate);
+        }
 
         function setPresetHighlight(activePreset) {
             document.querySelectorAll('.date-preset-btn').forEach(btn => {
@@ -617,6 +644,8 @@
                 if (endEl) endEl.value = endDate;
             }
 
+            toggleDateClearButtons();
+
             if (reload && historyTable) {
                 historyTable.ajax.reload(null, false);
             }
@@ -633,10 +662,11 @@
                     dateFormat: 'Y-m-d',
                     altInput: true,
                     altFormat: 'd/m/Y',
-                    allowInput: true,
+                    allowInput: false,
                     onChange: function(selectedDates, dateStr) {
                         startDate = dateStr || '';
                         if (endPicker) endPicker.set('minDate', startDate || null);
+                        toggleDateClearButtons();
                         setPresetHighlight(startDate || endDate ? 'custom' : 'all');
                         if (historyTable) historyTable.ajax.reload(null, false);
                     }
@@ -646,15 +676,26 @@
                     dateFormat: 'Y-m-d',
                     altInput: true,
                     altFormat: 'd/m/Y',
-                    allowInput: true,
+                    allowInput: false,
                     onChange: function(selectedDates, dateStr) {
                         endDate = dateStr || '';
                         if (startPicker) startPicker.set('maxDate', endDate || null);
+                        toggleDateClearButtons();
                         setPresetHighlight(startDate || endDate ? 'custom' : 'all');
                         if (historyTable) historyTable.ajax.reload(null, false);
                     }
                 });
             }
+
+            document.getElementById('btnClearStartDate')?.addEventListener('click', function() {
+                applyDateRangeValues('', endDate);
+                setPresetHighlight(endDate ? 'custom' : 'all');
+            });
+
+            document.getElementById('btnClearEndDate')?.addEventListener('click', function() {
+                applyDateRangeValues(startDate, '');
+                setPresetHighlight(startDate ? 'custom' : 'all');
+            });
 
             document.querySelectorAll('.date-preset-btn').forEach(btn => {
                 btn.addEventListener('click', function() {
@@ -718,13 +759,16 @@
                     },
                     {
                         data: 'medicine_code',
+                        orderable: false,
                         width: '110px'
                     },
                     {
-                        data: 'medicine_name'
+                        data: 'medicine_name',
+                        orderable: false
                     },
                     {
                         data: 'medicine_unit',
+                        orderable: false,
                         width: '80px'
                     },
                     {

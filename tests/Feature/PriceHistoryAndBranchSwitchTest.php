@@ -44,6 +44,10 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
     {
         parent::setUp();
 
+        $this->withoutVite();
+
+        config()->set('logging.default', 'stderr');
+        config()->set('cache.default', 'array');
         config()->set('database.default', 'sqlite');
         config()->set('database.connections.sqlite.database', ':memory:');
         DB::purge('sqlite');
@@ -55,6 +59,41 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         );
 
         Schema::dropAllTables();
+
+        Schema::create('shift', function (Blueprint $table) {
+            $table->id();
+            $table->string('code')->nullable();
+            $table->string('name');
+            $table->integer('status')->default(1);
+            $table->timestamps();
+        });
+
+        Schema::create('shift_logs', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id')->nullable();
+            $table->unsignedBigInteger('shift_id')->nullable();
+            $table->timestamp('clock_in')->nullable();
+            $table->timestamp('clock_out')->nullable();
+            $table->string('status')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('factories', function (Blueprint $table) {
+            $table->id();
+            $table->string('code')->nullable();
+            $table->string('name');
+            $table->integer('status')->default(1);
+            $table->timestamps();
+        });
+
+        Schema::create('doctors', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('pharmacy_id')->nullable();
+            $table->string('code')->nullable();
+            $table->string('name');
+            $table->integer('status')->default(1);
+            $table->timestamps();
+        });
 
         Schema::create('pharmacies', function (Blueprint $table) {
             $table->id();
@@ -172,7 +211,7 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
             $table->string('receiving_details_code')->nullable();
             $table->string('creditor_code')->nullable();
             $table->string('invoice_number')->nullable();
-            $table->date('invoice_date')->nullable();
+            $table->string('invoice_date')->nullable();
             $table->timestamps();
         });
 
@@ -469,6 +508,25 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
             ->getJson('/receiving/gethistory?pharmacy_id=all&start_date=2026-12-03&end_date=2026-12-03');
         $resDown->assertOk();
         $this->assertStringContainsString('—', collect($resDown->json('data'))->first()['purchase_pbf']);
+
+        // Global DataTables Cari: harus dapat mencari nama PBF maupun nama obat
+        $resSearchPbf = $this->actingAs($this->koordinatorUser)
+            ->getJson('/receiving/gethistory?pharmacy_id=all&' . http_build_query([
+                'search' => ['value' => 'MASTER FALLBACK'],
+            ]));
+        $resSearchPbf->assertOk();
+        $rowsSearch = collect($resSearchPbf->json('data'));
+        $this->assertCount(1, $rowsSearch);
+        $this->assertSame('OBT-C', $rowsSearch->first()['medicine_code']);
+
+        // Urutan Tanggal ASC pada DataTables harus membalik urutan dari yang paling lama ke terbaru
+        $resAsc = $this->actingAs($this->koordinatorUser)
+            ->getJson('/receiving/gethistory?pharmacy_id=all&' . http_build_query([
+                'order' => [['column' => 1, 'dir' => 'asc']],
+            ]));
+        $resAsc->assertOk();
+        $codesAsc = collect($resAsc->json('data'))->pluck('medicine_code')->all();
+        $this->assertSame(['OBT-A', 'OBT-A', 'OBT-C'], $codesAsc);
     }
 
     public function test_buy_price_history_and_export_filter_by_effective_date_and_pharmacy(): void
@@ -567,6 +625,180 @@ class PriceHistoryAndBranchSwitchTest extends TestCase
         ]);
         $sheetRows = $export->array();
         $this->assertStringContainsString('Cabang: SAHABAT MULAWARMAN', (string) ($sheetRows[1][0] ?? ''));
+    }
+
+    public function test_price_history_and_buy_price_history_handle_dmy_slash_dates_without_crashing(): void
+    {
+        $this->assertSame('2026-10-23', ReceivingController::formatFlexibleDate('23/10/2026', 'Y-m-d'));
+        $this->assertSame('23/10/2026', ReceivingController::formatFlexibleDate('23/10/2026', 'd/m/Y'));
+        $this->assertNull(ReceivingController::formatFlexibleDate('0000-00-00', 'd/m/Y'));
+        $this->assertNull(ReceivingController::formatFlexibleDate('invalid-date', 'Y-m-d'));
+        $this->assertSame('invalid-date', ReceivingController::formatFlexibleDate('invalid-date', 'd/m/Y', true));
+
+        $legacyCreditor = Creditor::create([
+            'code' => 'PBF-DMY',
+            'name' => 'PT LEGACY TANGGAL DMY',
+        ]);
+        $newerCreditor = Creditor::create([
+            'code' => 'PBF-NEWER',
+            'name' => 'PT PEMBELIAN NOV',
+        ]);
+
+        // 1. Source item langsung memiliki invoice_date berformat d/m/Y ('23/10/2026')
+        [$riDirectDmy] = $this->createReceivingItem(
+            pharmacyId: $this->pmi->id,
+            medicine: $this->medicineA,
+            invoiceDate: '23/10/2026',
+            createdAt: '2026-10-23 10:00:00',
+            rawPrice: 12500,
+            creditorCode: $this->creditor->code
+        );
+        $directHistory = MedicinePriceHistory::create([
+            'user_id' => $this->koordinatorUser->id,
+            'medicine_id' => $this->medicineA->id,
+            'source_receiving_item_id' => $riDirectDmy->id,
+            'old_price' => '10000',
+            'new_price' => '12500',
+            'old_het_price' => '15000',
+            'new_het_price' => '16000',
+        ]);
+        DB::table('medicine_price_history')
+            ->where('id', $directHistory->id)
+            ->update(['created_at' => '2026-10-23 10:05:00']);
+
+        // 2. Fallback 1 pada Obat B: ada invoice_date '23/10/2026' (diinput belakangan) dan '2026-11-15' -> 15/11/2026 tetap harus menang
+        $this->createReceivingItem(
+            pharmacyId: $this->pmi->id,
+            medicine: $this->medicineB,
+            invoiceDate: '23/10/2026',
+            createdAt: '2026-11-20 09:00:00',
+            rawPrice: 11000,
+            creditorCode: $legacyCreditor->code
+        );
+        $this->createReceivingItem(
+            pharmacyId: $this->pmi->id,
+            medicine: $this->medicineB,
+            invoiceDate: '2026-11-15',
+            createdAt: '2026-11-15 09:00:00',
+            rawPrice: 13000,
+            creditorCode: $newerCreditor->code
+        );
+        $masterB = MedicinePriceHistory::create([
+            'user_id' => $this->koordinatorUser->id,
+            'medicine_id' => $this->medicineB->id,
+            'source_receiving_item_id' => null,
+            'old_price' => '10000',
+            'new_price' => '13000',
+            'old_het_price' => '14000',
+            'new_het_price' => '14000',
+        ]);
+        DB::table('medicine_price_history')
+            ->where('id', $masterB->id)
+            ->update(['created_at' => '2026-11-25 10:00:00']);
+
+        // 3. Fallback 1 hanya memiliki invoice_date '23/10/2026' (kasus persis crash production line 985)
+        $medicineDmyOnly = Medicines::create([
+            'code' => 'OBT-DMY',
+            'name' => 'Obat Legacy DMY',
+            'unit' => 'BOX',
+            'content' => 1,
+            'raw_price' => 7000,
+            'het_price' => 9000,
+        ]);
+        $this->createReceivingItem(
+            pharmacyId: $this->pmi->id,
+            medicine: $medicineDmyOnly,
+            invoiceDate: '23/10/2026',
+            createdAt: '2026-10-23 11:00:00',
+            rawPrice: 7000,
+            creditorCode: $legacyCreditor->code
+        );
+        $masterDmyOnly = MedicinePriceHistory::create([
+            'user_id' => $this->koordinatorUser->id,
+            'medicine_id' => $medicineDmyOnly->id,
+            'source_receiving_item_id' => null,
+            'old_price' => '6000',
+            'new_price' => '7000',
+            'old_het_price' => '9000',
+            'new_het_price' => '9000',
+        ]);
+        DB::table('medicine_price_history')
+            ->where('id', $masterDmyOnly->id)
+            ->update(['created_at' => '2026-11-25 11:00:00']);
+
+        // 4. Fallback 2 order terakhir dengan order.date berformat '23/10/2026'
+        $medicineOrderDmy = Medicines::create([
+            'code' => 'OBT-ORD-DMY',
+            'name' => 'Obat Order DMY',
+            'unit' => 'BOX',
+            'content' => 1,
+            'raw_price' => 8000,
+            'het_price' => 10000,
+        ]);
+        $orderDmy = Order::create([
+            'pharmacy_id' => $this->pmi->id,
+            'code' => 'ORD-DMY-1',
+            'date' => '23/10/2026',
+            'status' => 0,
+        ]);
+        $oiDmy = OrderItems::create([
+            'order_id' => $orderDmy->id,
+            'medicine_id' => $medicineOrderDmy->id,
+            'creditor_code' => $legacyCreditor->code,
+            'pack' => false,
+            'price' => 8000,
+            'quantity' => 1,
+            'total' => 8000,
+        ]);
+        DB::table('order_items')
+            ->where('id', $oiDmy->id)
+            ->update(['created_at' => '2026-10-23 12:00:00', 'updated_at' => '2026-10-23 12:00:00']);
+        $masterOrderDmy = MedicinePriceHistory::create([
+            'user_id' => $this->koordinatorUser->id,
+            'medicine_id' => $medicineOrderDmy->id,
+            'source_receiving_item_id' => null,
+            'old_price' => '7500',
+            'new_price' => '8000',
+            'old_het_price' => '10000',
+            'new_het_price' => '10000',
+        ]);
+        DB::table('medicine_price_history')
+            ->where('id', $masterOrderDmy->id)
+            ->update(['created_at' => '2026-11-25 12:00:00']);
+
+        $historyRes = $this->actingAs($this->koordinatorUser)
+            ->getJson('/receiving/gethistory?pharmacy_id=all');
+        $historyRes->assertOk();
+
+        $historyRows = collect($historyRes->json('data'));
+        $this->assertStringContainsString('23/10/2026', (string) ($historyRows->firstWhere('medicine_code', 'OBT-A')['purchase_pbf'] ?? ''));
+
+        $rowB = $historyRows->firstWhere('medicine_code', 'OBT-B');
+        $this->assertStringContainsString($newerCreditor->name, (string) ($rowB['purchase_pbf'] ?? ''));
+        $this->assertStringContainsString('15/11/2026', (string) ($rowB['purchase_pbf'] ?? ''));
+
+        $rowDmyOnly = $historyRows->firstWhere('medicine_code', 'OBT-DMY');
+        $this->assertStringContainsString($legacyCreditor->name, (string) ($rowDmyOnly['purchase_pbf'] ?? ''));
+        $this->assertStringContainsString('23/10/2026', (string) ($rowDmyOnly['purchase_pbf'] ?? ''));
+
+        $rowOrderDmy = $historyRows->firstWhere('medicine_code', 'OBT-ORD-DMY');
+        $this->assertStringContainsString($legacyCreditor->name, (string) ($rowOrderDmy['purchase_pbf'] ?? ''));
+        $this->assertStringContainsString('23/10/2026', (string) ($rowOrderDmy['purchase_pbf'] ?? ''));
+
+        $buyRes = $this->actingAs($this->koordinatorUser)
+            ->getJson('/receiving/get-buy-price-history?pharmacy_id=all');
+        $buyRes->assertOk();
+        $buyRows = collect($buyRes->json('data'));
+        $this->assertTrue($buyRows->contains(fn ($r) => ($r['medicine_code'] ?? '') === 'OBT-A' && ($r['date'] ?? '') === '23/10/2026'));
+
+        $riDirectDmy->load([
+            'receiving_details.receiving.pharmacy',
+            'receiving_details.creditor',
+            'order_items.medicines',
+            'order_items.creditors',
+        ]);
+        $dmyExportRows = (new BuyPriceHistoryExport(collect([$riDirectDmy]), []))->array();
+        $this->assertTrue(collect($dmyExportRows)->contains(fn ($cols) => in_array('23/10/2026', $cols, true)));
     }
 
     /**

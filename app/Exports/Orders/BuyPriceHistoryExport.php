@@ -2,6 +2,7 @@
 
 namespace App\Exports\Orders;
 
+use App\Http\Controllers\Orders\ReceivingController;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
@@ -134,7 +135,9 @@ class BuyPriceHistoryExport implements FromArray, ShouldAutoSize, WithStyles, Wi
 
             // Date
             $invDate = $row->receiving_details?->invoice_date;
-            $tglTerima = $invDate ? Carbon::parse($invDate)->format('d/m/Y') : ($row->created_at ? $row->created_at->format('d/m/Y') : '-');
+            $tglTerima = $invDate
+                ? (ReceivingController::formatFlexibleDate($invDate, 'd/m/Y', true) ?? '-')
+                : ($row->created_at ? $row->created_at->format('d/m/Y') : '-');
 
             // No terima & Faktur
             $noTerima = $row->receiving_details?->receiving_details_code 

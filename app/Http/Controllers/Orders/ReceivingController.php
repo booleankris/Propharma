@@ -773,11 +773,55 @@ class ReceivingController extends Controller
             $this->applyPriceChangeTypeFilter($query, (string) $request->input('change_type'));
         }
 
-        $query->orderByDesc('medicine_price_history.created_at')->orderByDesc('medicine_price_history.id');
-
         $purchaseCache = [];
+        $hasMedicineCreditorsTable = \Illuminate\Support\Facades\Schema::hasTable('medicine_creditors');
 
         return DataTables::of($query)
+            ->order(function ($q) use ($request) {
+                if ($request->has('order')) {
+                    $orderColIdx = (int) $request->input('order.0.column');
+                    $orderDir = strtolower((string) $request->input('order.0.dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+                    if ($orderColIdx === 1) {
+                        $q->orderBy('medicine_price_history.created_at', $orderDir)
+                            ->orderBy('medicine_price_history.id', $orderDir);
+                        return;
+                    }
+                }
+
+                $q->orderByDesc('medicine_price_history.created_at')
+                    ->orderByDesc('medicine_price_history.id');
+            })
+            ->filter(function ($q) use ($request, $hasMedicineCreditorsTable) {
+                $search = trim((string) $request->input('search.value', ''));
+                if ($search === '') {
+                    return;
+                }
+
+                $q->where(function ($searchQ) use ($search, $hasMedicineCreditorsTable) {
+                    $searchQ->whereHas('medicines', function ($mq) use ($search, $hasMedicineCreditorsTable) {
+                        $mq->where('name', 'like', "%{$search}%")
+                            ->orWhere('code', 'like', "%{$search}%")
+                            ->orWhereHas('creditor', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
+                            ->orWhereHas('order_items.creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+
+                        if ($hasMedicineCreditorsTable) {
+                            $mq->orWhereHas('creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+                        }
+                    })->orWhereHas('user', function ($uq) use ($search) {
+                        $uq->where('name', 'like', "%{$search}%")
+                            ->orWhereHas('pharmacy', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
+                    })->orWhereHas('sourceReceivingItem', function ($riq) use ($search) {
+                        $riq->whereHas('receiving_details', function ($rdq) use ($search) {
+                            $rdq->where('invoice_number', 'like', "%{$search}%")
+                                ->orWhereHas('creditor', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
+                                ->orWhereHas('receiving', function ($rq) use ($search) {
+                                    $rq->where('code', 'like', "%{$search}%")
+                                        ->orWhereHas('pharmacy', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
+                                });
+                        })->orWhereHas('order_items.creditors', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+                    });
+                });
+            })
             ->addIndexColumn()
             ->addColumn('medicine_code', fn($row) => $row->medicines?->code ?? '-')
             ->addColumn('medicine_name', fn($row) => $row->medicines?->name ?? '-')
@@ -834,6 +878,56 @@ class ReceivingController extends Controller
             ->make(true);
     }
 
+    /**
+     * Parse tanggal dari berbagai format DB/input (Y-m-d, d/m/Y, d-m-Y, dll.) tanpa melempar exception.
+     */
+    public static function parseFlexibleDate($value): ?Carbon
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return Carbon::instance($value);
+        }
+
+        $raw = trim((string) ($value ?? ''));
+        if ($raw === '' || $raw === '-' || str_starts_with($raw, '0000-00-00')) {
+            return null;
+        }
+
+        foreach (['Y-m-d', 'Y-m-d H:i:s', 'Y-m-d H:i', 'd/m/Y', 'd/m/Y H:i:s', 'd/m/Y H:i', 'j/n/Y', 'd-m-Y', 'd-m-Y H:i:s', 'j-n-Y', 'Y/m/d', 'd/m/y', 'd-m-y'] as $format) {
+            try {
+                $parsed = Carbon::createFromFormat('!' . $format, $raw);
+                if ($parsed !== false && $parsed->format($format) === $raw) {
+                    return $parsed;
+                }
+            } catch (\Throwable $e) {
+                continue;
+            }
+        }
+
+        try {
+            return Carbon::parse($raw);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Format tanggal fleksibel; mengembalikan string mentah jika tidak ter-parse dan $fallbackRaw = true.
+     */
+    public static function formatFlexibleDate($value, string $outputFormat = 'd/m/Y', bool $fallbackRaw = false): ?string
+    {
+        $raw = $value instanceof \DateTimeInterface ? $value->format($outputFormat) : trim((string) ($value ?? ''));
+        if ($raw === '' || $raw === '-' || str_starts_with($raw, '0000-00-00')) {
+            return null;
+        }
+
+        $parsed = self::parseFlexibleDate($value);
+        if ($parsed !== null) {
+            return $parsed->format($outputFormat);
+        }
+
+        return $fallbackRaw ? $raw : null;
+    }
+
     private function isPriceIncrease($oldPrice, $newPrice): bool
     {
         if ($oldPrice === null || $oldPrice === '' || (float) $oldPrice <= 0) {
@@ -853,8 +947,8 @@ class ReceivingController extends Controller
             $detail = $item->receiving_details;
             $pbfName = $detail?->creditor?->name ?? $item->order_items?->creditors?->name;
             $invoice = $detail?->invoice_number;
-            $invDateRaw = $detail?->invoice_date ?? $item->created_at;
-            $invDate = $invDateRaw ? \Carbon\Carbon::parse($invDateRaw)->format('d/m/Y') : null;
+            $invDateRaw = $detail?->invoice_date ?: $item->created_at;
+            $invDate = self::formatFlexibleDate($invDateRaw, 'd/m/Y', true);
 
             if ($pbfName) {
                 $nameClass = $isPriceUp
@@ -900,9 +994,18 @@ class ReceivingController extends Controller
                     ph.name as pharmacy_name,
                     ri.id as ri_id
                 ')
-                ->orderByRaw('COALESCE(DATE(rd.invoice_date), DATE(ri.created_at)) DESC')
                 ->orderByDesc('ri.id')
-                ->get();
+                ->get()
+                ->sort(function ($a, $b) {
+                    $dateA = self::formatFlexibleDate($a->invoice_date ?: $a->ri_created_at, 'Y-m-d') ?? '';
+                    $dateB = self::formatFlexibleDate($b->invoice_date ?: $b->ri_created_at, 'Y-m-d') ?? '';
+                    if ($dateA !== $dateB) {
+                        return strcmp($dateB, $dateA);
+                    }
+
+                    return (int) $b->ri_id <=> (int) $a->ri_id;
+                })
+                ->values();
         }
 
         $cutoffTs = $row->created_at ? $row->created_at->format('Y-m-d H:i:s') : null;
@@ -916,23 +1019,24 @@ class ReceivingController extends Controller
 
         if ($eligible->isNotEmpty()) {
             $first = $eligible->first();
-            $topDate = substr((string) ($first->invoice_date ?: $first->ri_created_at), 0, 10);
+            $topDate = self::formatFlexibleDate($first->invoice_date ?: $first->ri_created_at, 'Y-m-d');
             $userPharmacyId = (int) ($row->user?->pharmacy_id ?? 0);
             $preferredIds = $userPharmacyId > 0
                 ? (in_array($userPharmacyId, [1, 6, 9], true) ? [1, 9] : [$userPharmacyId])
                 : [];
 
             $matched = $eligible->first(function ($cand) use ($topDate, $preferredIds) {
-                $candDate = substr((string) ($cand->invoice_date ?: $cand->ri_created_at), 0, 10);
+                $candDate = self::formatFlexibleDate($cand->invoice_date ?: $cand->ri_created_at, 'Y-m-d');
 
-                return $candDate === $topDate
+                return $topDate !== null
+                    && $candDate === $topDate
                     && !empty($cand->pbf_name)
                     && in_array((int) $cand->pharmacy_id, $preferredIds, true);
             }) ?: $eligible->first(fn ($cand) => !empty($cand->pbf_name));
 
             if ($matched && !empty($matched->pbf_name)) {
-                $dateRaw = $matched->invoice_date ?? $matched->ri_created_at;
-                $dateFmt = $dateRaw ? \Carbon\Carbon::parse($dateRaw)->format('d/m/Y') : null;
+                $dateRaw = $matched->invoice_date ?: $matched->ri_created_at;
+                $dateFmt = self::formatFlexibleDate($dateRaw, 'd/m/Y', true);
                 $meta = array_values(array_filter([
                     'Pembelian terakhir',
                     $matched->invoice_number ? 'Faktur ' . e($matched->invoice_number) : null,
@@ -981,8 +1085,8 @@ class ReceivingController extends Controller
         });
 
         if ($orderEligible) {
-            $dateRaw = $orderEligible->order_date ?? $orderEligible->oi_created_at;
-            $dateFmt = $dateRaw ? \Carbon\Carbon::parse($dateRaw)->format('d/m/Y') : null;
+            $dateRaw = $orderEligible->order_date ?: $orderEligible->oi_created_at;
+            $dateFmt = self::formatFlexibleDate($dateRaw, 'd/m/Y', true);
             $meta = array_values(array_filter([
                 'Order terakhir',
                 $orderEligible->order_code ? e($orderEligible->order_code) : null,
@@ -1352,7 +1456,7 @@ class ReceivingController extends Controller
             ->addColumn('date', function ($row) {
                 $invDate = $row->receiving_details?->invoice_date;
                 if ($invDate) {
-                    return Carbon::parse($invDate)->format('d/m/Y');
+                    return self::formatFlexibleDate($invDate, 'd/m/Y', true) ?? '-';
                 }
                 return $row->created_at ? $row->created_at->format('d/m/Y') : '-';
             })
@@ -1713,12 +1817,7 @@ class ReceivingController extends Controller
                 return $row->receiving_details_code ?: ($row->receiving?->code ?? '-');
             })
             ->addColumn('invoice_date', function ($row) {
-                if (empty($row->invoice_date)) return '-';
-                try {
-                    return Carbon::parse($row->invoice_date)->format('d/m/Y');
-                } catch (\Throwable $e) {
-                    return $row->invoice_date;
-                }
+                return self::formatFlexibleDate($row->invoice_date, 'd/m/Y', true) ?? '-';
             })
             ->addColumn('invoice_number', function ($row) {
                 return $row->invoice_number ?? '-';

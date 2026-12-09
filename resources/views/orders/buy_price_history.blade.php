@@ -75,6 +75,16 @@
             box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
         }
 
+        .filter-control.date-input-clearable {
+            padding-right: 32px;
+        }
+
+        .filter-control:disabled {
+            background: #f8fafc;
+            color: #475569;
+            cursor: not-allowed;
+        }
+
         .filter-label {
             font-size: 11px;
             font-weight: 700;
@@ -249,13 +259,19 @@
                     {{-- Dari Tanggal --}}
                     <div>
                         <label class="filter-label" for="startDate">Dari Tanggal</label>
-                        <input type="text" id="startDate" class="filter-control" placeholder="Dari tanggal..." autocomplete="off">
+                        <div class="relative">
+                            <input type="text" id="startDate" class="filter-control date-input-clearable cursor-pointer" placeholder="Dari tanggal..." autocomplete="off">
+                            <button type="button" id="btnClearStartDate" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center text-xs font-bold" title="Hapus tanggal awal" aria-label="Hapus tanggal awal">×</button>
+                        </div>
                     </div>
 
                     {{-- Sampai Tanggal --}}
                     <div>
                         <label class="filter-label" for="endDate">Sampai Tanggal</label>
-                        <input type="text" id="endDate" class="filter-control" placeholder="Sampai tanggal..." autocomplete="off">
+                        <div class="relative">
+                            <input type="text" id="endDate" class="filter-control date-input-clearable cursor-pointer" placeholder="Sampai tanggal..." autocomplete="off">
+                            <button type="button" id="btnClearEndDate" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center text-xs font-bold" title="Hapus tanggal akhir" aria-label="Hapus tanggal akhir">×</button>
+                        </div>
                     </div>
 
                     {{-- Action Reset --}}
@@ -358,7 +374,7 @@
         function updateSummaryChips() {
             if (!buyPriceTable) return;
             const info = buyPriceTable.page.info();
-            document.getElementById('chipTotal').textContent = info.recordsTotal.toLocaleString('id-ID');
+            document.getElementById('chipTotal').textContent = info.recordsDisplay.toLocaleString('id-ID');
 
             let countNaik = 0;
             let countTurun = 0;
@@ -385,6 +401,13 @@
         const defaultPharmacyFilter = @json((string) $defaultPharmacyFilter);
         let startPicker = null;
         let endPicker = null;
+
+        function toggleBuyDateClearButtons() {
+            const clearStartBtn = document.getElementById('btnClearStartDate');
+            const clearEndBtn = document.getElementById('btnClearEndDate');
+            if (clearStartBtn) clearStartBtn.classList.toggle('hidden', !startDate);
+            if (clearEndBtn) clearEndBtn.classList.toggle('hidden', !endDate);
+        }
 
         function setPresetHighlight(activePreset) {
             document.querySelectorAll('.date-preset-btn').forEach(btn => {
@@ -431,6 +454,8 @@
                 $('#endDate').val(endDate);
             }
 
+            toggleBuyDateClearButtons();
+
             if (reload && buyPriceTable) {
                 buyPriceTable.ajax.reload(null, false);
             }
@@ -443,10 +468,11 @@
                     dateFormat: 'Y-m-d',
                     altInput: true,
                     altFormat: 'd/m/Y',
-                    allowInput: true,
+                    allowInput: false,
                     onChange: function(selectedDates, dateStr) {
                         startDate = dateStr || '';
                         if (endPicker) endPicker.set('minDate', startDate || null);
+                        toggleBuyDateClearButtons();
                         setPresetHighlight(startDate || endDate ? 'custom' : 'all');
                         if (buyPriceTable) buyPriceTable.ajax.reload(null, false);
                     }
@@ -456,15 +482,26 @@
                     dateFormat: 'Y-m-d',
                     altInput: true,
                     altFormat: 'd/m/Y',
-                    allowInput: true,
+                    allowInput: false,
                     onChange: function(selectedDates, dateStr) {
                         endDate = dateStr || '';
                         if (startPicker) startPicker.set('maxDate', endDate || null);
+                        toggleBuyDateClearButtons();
                         setPresetHighlight(startDate || endDate ? 'custom' : 'all');
                         if (buyPriceTable) buyPriceTable.ajax.reload(null, false);
                     }
                 });
             }
+
+            document.getElementById('btnClearStartDate')?.addEventListener('click', function() {
+                applyBuyDateRangeValues('', endDate);
+                setPresetHighlight(endDate ? 'custom' : 'all');
+            });
+
+            document.getElementById('btnClearEndDate')?.addEventListener('click', function() {
+                applyBuyDateRangeValues(startDate, '');
+                setPresetHighlight(startDate ? 'custom' : 'all');
+            });
 
             document.querySelectorAll('.date-preset-btn').forEach(btn => {
                 btn.addEventListener('click', function() {
