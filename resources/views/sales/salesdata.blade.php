@@ -1203,12 +1203,13 @@
                 });
         });
 
-        // ── Print Struk with optional full receipt for Resep Tunai & Resep Kredit ─
+        // ── Print Struk with optional full receipt for Resep Tunai, Resep Kredit, & Jasa ─
         function printStruk(trxId, trxType) {
             window.open(`/print/receipt/${trxId}`, '_blank');
 
-            // If RESEP TUNAI (UM) or RESEP KREDIT (UK), ask to also print detail/full receipt
-            if (trxType === 'UM' || trxType === 'UK' || trxType === 'RESEP TUNAI' || trxType === 'KREDIT') {
+            // If RESEP TUNAI (UM), RESEP KREDIT (UK), or JASA, ask to also print detail/full receipt
+            const normalizedType = String(trxType || '').toUpperCase().trim();
+            if (['UM', 'UK', 'RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'JASA'].includes(normalizedType)) {
                 Swal.fire({
                     title: 'Cetak Struk Detail?',
                     text: 'Apakah Anda ingin mencetak struk detail (semua obat racikan)?',

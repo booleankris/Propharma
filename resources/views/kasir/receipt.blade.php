@@ -199,9 +199,9 @@
                     <td class="text-right">
                         @php
                             // 1. Sum the 'total_price' of all medicines inside this specific Racikan
-                            $racikanPrice = $groupItems->sum('total_price');
+                            $racikanPrice = $groupItems->sum(fn ($item) => is_numeric($item->total_price) ? (float) $item->total_price : 0);
 
-                            $embalase = $groupItems->sum('embalase') ?? 0;
+                            $embalase = $groupItems->sum(fn ($item) => is_numeric($item->embalase) ? (float) $item->embalase : 0);
                         @endphp
 
                         {{ number_format($racikanPrice + $embalase) }}
@@ -214,14 +214,14 @@
                 @foreach ($groupItems as $item)
                     <tr>
                         <td class="col-name">
-                            {{ $item->medicine->name }}
+                            {{ $item->medicine?->name ?? '-' }}
                         </td>
                         <td class="col-qty">
                             {{ $item->quantity }}
                         </td>
                         <td class="col-total">
                             {{-- Add the item's specific embalase to its total_price --}}
-                            {{ number_format($item->total_price + ($item->embalase ?? 0)) }}
+                            {{ number_format((float) (is_numeric($item->total_price) ? $item->total_price : 0) + (float) (is_numeric($item->embalase) ? $item->embalase : 0)) }}
                         </td>
                     </tr>
                 @endforeach
@@ -274,11 +274,11 @@
         @endif
         <tr>
             <td class="summary-label">Bayar</td>
-            <td class="summary-value">{{ number_format($transaction->paid) }}</td>
+            <td class="summary-value">{{ number_format((float) (is_numeric($transaction->paid) ? $transaction->paid : 0)) }}</td>
         </tr>
         <tr>
             <td class="summary-label">Kembalian</td>
-            <td class="summary-value">{{ number_format($transaction->changes) }}</td>
+            <td class="summary-value">{{ number_format((float) (is_numeric($transaction->changes) ? $transaction->changes : 0)) }}</td>
         </tr>
         <tr>
             <td class="summary-label nowrap">Metode</td>

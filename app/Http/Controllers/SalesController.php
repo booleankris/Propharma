@@ -1311,9 +1311,7 @@ class SalesController extends Controller
                     'success' => true,
                     'transaction_id' => $transaction->id,
                     'transaction_type' => $transaction->transaction_type,
-                    'is_recipe' => in_array($transaction->transaction_type, ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'], true)
-                        || (strtoupper((string) $transaction->transaction_type) === 'JASA'
-                            && $this->normalizeServiceInvoiceType($transaction->service_invoice_type) === 'RESEP TUNAI'),
+                    'is_recipe' => $this->shouldPromptFullReceipt($transaction),
                     'print_url' => route('sales.print', $transaction->id),
                     'print_resep_url' => route('salesrecipe.print', $transaction->id),
                     'commands' => $this->buildEscPos($transaction),
@@ -1729,9 +1727,7 @@ class SalesController extends Controller
                 'success' => true,
                 'transaction_id' => $transaction->id,
                 'transaction_type' => $transaction->transaction_type,
-                'is_recipe' => in_array($transaction->transaction_type, ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'], true)
-                    || (strtoupper((string) $transaction->transaction_type) === 'JASA'
-                        && $this->normalizeServiceInvoiceType($transaction->service_invoice_type) === 'RESEP TUNAI'),
+                'is_recipe' => $this->shouldPromptFullReceipt($transaction),
                 'print_url' => route('sales.print', $transaction->id),
                 'print_resep_url' => route('salesrecipe.print', $transaction->id),
                 'commands' => $this->buildEscPos($txWithItems),
@@ -2317,6 +2313,19 @@ class SalesController extends Controller
         $type = strtoupper(trim((string) $type));
 
         return in_array($type, self::SERVICE_INVOICE_TYPES, true) ? $type : 'UPDS';
+    }
+
+    /**
+     * Tentukan apakah transaksi perlu konfirmasi cetak ulang Full Receipt
+     * (aktif untuk seluruh tipe Resep, Kredit, dan Jasa).
+     */
+    private function shouldPromptFullReceipt(MedicineTransactions $transaction): bool
+    {
+        return in_array(
+            strtoupper(trim((string) $transaction->transaction_type)),
+            ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'JASA'],
+            true
+        );
     }
 
 

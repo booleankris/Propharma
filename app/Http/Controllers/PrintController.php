@@ -38,15 +38,15 @@ class PrintController extends Controller
         $service = \App\Models\TransactionService::where('medicine_transaction_id', $transaction->id)->first();
         $serviceAmount = (float) ($service->price ?? 0);
 
-        $totalEmbalase = $items->sum('embalase');
-        $totalFinalPrice = $items->sum('final_price') - ($transaction->discount ?? 0) + $serviceAmount;
-        $totalPrice = $items->sum('total_price');
-        $discount = $items->sum('discount');
+        $totalEmbalase = (float) $items->sum(fn ($item) => is_numeric($item->embalase) ? (float) $item->embalase : 0);
+        $subtotaldiscount = is_numeric($transaction->discount) ? (float) $transaction->discount : 0.0;
+        $totalFinalPrice = (float) $items->sum(fn ($item) => is_numeric($item->final_price) ? (float) $item->final_price : 0) - $subtotaldiscount + $serviceAmount;
+        $totalPrice = (float) $items->sum(fn ($item) => is_numeric($item->total_price) ? (float) $item->total_price : 0);
+        $discount = (float) $items->sum(fn ($item) => is_numeric($item->discount) ? (float) $item->discount : 0);
         $operator = $transaction->user?->name ?? '-';
         $pharmacy_name = $transaction->pharmacy?->name ?? '-';
         $pharmacy_phone = $transaction->pharmacy?->phone ?? '-';
         $pharmacy_address = $transaction->pharmacy?->address ?? '-';
-        $subtotaldiscount = $transaction->discount ?? 0;
         // Tampilan struk: gunakan nilai diskon apa adanya (item + transaksi)
         // agar "Jumlah - Diskon = Total Beli" selalu pas.
         $totaldiscount = $discount + $subtotaldiscount;

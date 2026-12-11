@@ -220,4 +220,63 @@ class SalesReceiptPaymentMethodTest extends TestCase
 
         $this->assertStringContainsString("Metode                  QRIS BCA\n", $joined);
     }
+
+    public function test_full_receipt_handles_jasa_and_legacy_string_amounts_without_error(): void
+    {
+        $controller = new PrintController();
+
+        // 1. Transaksi JASA dengan obat & embalase string kosong serta dokter null
+        $jasaWithMed = $this->createTransactionWithCart('CASH', null, 'JASA');
+        DB::table('medicine_transactions')->where('id', $jasaWithMed->id)->update([
+            'service_invoice_type' => 'UPDS',
+            'paid' => '-',
+            'changes' => '-',
+        ]);
+        DB::table('medicine_cart')->where('transaction_id', $jasaWithMed->id)->update([
+            'embalase' => '',
+        ]);
+        DB::table('transaction_services')->insert([
+            'medicine_transaction_id' => $jasaWithMed->id,
+            'service_name' => 'Cek Tensi',
+            'price' => 15000,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $jasaReceiptHtml = $controller->receipt($jasaWithMed->id)->render();
+        $jasaHtml = $controller->fullReceipt($jasaWithMed->id)->render();
+        $this->assertStringContainsString('PARACETAMOL 500MG', $jasaReceiptHtml);
+        $this->assertStringContainsString('Cek Tensi', $jasaReceiptHtml);
+        $this->assertStringContainsString('PARACETAMOL 500MG', $jasaHtml);
+        $this->assertStringContainsString('Cek Tensi', $jasaHtml);
+        $this->assertStringContainsString('40,000', $jasaHtml);
+
+        // 2. Transaksi JASA murni (tanpa obat sama sekali)
+        $jasaOnly = MedicineTransactions::create([
+            'pharmacy_id' => $this->pharmacyId,
+            'user_id' => $this->userId,
+            'patient_id' => $this->patientId,
+            'transaction_type' => 'JASA',
+            'service_invoice_type' => 'UPDS',
+            'transaction_code' => '2611500099',
+            'subtotal' => 20000,
+            'discount' => 0,
+            'paid' => 20000,
+            'changes' => 0,
+            'payment_method' => 'CASH',
+            'status' => 1,
+        ]);
+        DB::table('transaction_services')->insert([
+            'medicine_transaction_id' => $jasaOnly->id,
+            'service_name' => 'Konsultasi Apoteker',
+            'price' => 20000,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $jasaOnlyReceipt = $controller->receipt($jasaOnly->id)->render();
+        $jasaOnlyFull = $controller->fullReceipt($jasaOnly->id)->render();
+        $this->assertStringContainsString('Konsultasi Apoteker', $jasaOnlyReceipt);
+        $this->assertStringContainsString('Konsultasi Apoteker', $jasaOnlyFull);
+    }
 }

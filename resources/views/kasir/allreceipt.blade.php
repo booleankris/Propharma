@@ -191,14 +191,14 @@
             @foreach ($items as $item)
                 <tr>
                     <td class="col-name">
-                        {{ $item->medicine->name }}
+                        {{ $item->medicine?->name ?? '-' }}
                         <hr>
                     </td>
                     <td class="col-qty">
                         {{ $item->quantity }}
                     </td>
                     <td class="col-total">
-                        {{ number_format($item->total_price + $item->embalase) }}
+                        {{ number_format((float) (is_numeric($item->total_price) ? $item->total_price : 0) + (float) (is_numeric($item->embalase) ? $item->embalase : 0)) }}
                     </td>
                 </tr>
             @endforeach
@@ -250,11 +250,11 @@
         @endif
         <tr>
             <td class="summary-label">Bayar</td>
-            <td class="summary-value">{{ number_format($transaction->paid) }}</td>
+            <td class="summary-value">{{ number_format((float) (is_numeric($transaction->paid) ? $transaction->paid : 0)) }}</td>
         </tr>
         <tr>
             <td class="summary-label">Kembalian</td>
-            <td class="summary-value">{{ number_format($transaction->changes) }}</td>
+            <td class="summary-value">{{ number_format((float) (is_numeric($transaction->changes) ? $transaction->changes : 0)) }}</td>
         </tr>
         <tr>
             <td class="summary-label nowrap">Metode</td>

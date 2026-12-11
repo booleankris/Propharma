@@ -3276,7 +3276,8 @@
             modal.classList.add('flex');
 
             const isResep = (transactionType === 'RESEP TUNAI' || transactionType === 'KREDIT' ||
-                transactionType === 'RESEP KREDIT');
+                transactionType === 'RESEP KREDIT' || transactionType === 'JASA' ||
+                Boolean(typeof isServiceTransaction !== 'undefined' && isServiceTransaction));
             if (isResep) {
                 btnGroupResep.classList.remove('hidden');
                 btnGroupResep.classList.add('flex');
@@ -6930,14 +6931,16 @@
                         position: 'topRight'
                     });
 
-                    // 2. ASK TO PRINT FULL RECEIPT (Dokumen 2: Salinan Resep / Full Receipt)
+                    // 2. ASK TO PRINT FULL RECEIPT (Dokumen 2: Salinan Resep / Full Receipt — juga aktif untuk JASA)
                     const isRecipe = Boolean(
-                        res.data.is_recipe || ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT'].includes(String(res.data
+                        res.data.is_recipe || ['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'JASA'].includes(String(res.data
                             .transaction_type || '').toUpperCase().trim()) || ['RESEP TUNAI', 'KREDIT',
-                            'RESEP KREDIT'
+                            'RESEP KREDIT', 'JASA'
                         ].includes(String(currenttransaction || '').toUpperCase().trim()) || ['RESEP TUNAI',
-                            'KREDIT', 'RESEP KREDIT'
-                        ].includes(String(transaction_type || '').toUpperCase().trim())
+                            'KREDIT', 'RESEP KREDIT', 'JASA'
+                        ].includes(String(transaction_type || '').toUpperCase().trim()) || Boolean(
+                            typeof isServiceTransaction !== 'undefined' && isServiceTransaction
+                        )
                     );
                     const trxId = res.data.transaction_id || checkoutPayload.transaction_id;
                     const fullReceiptUrl = res.data.print_resep_url || `/print/fullreceipt/${trxId}`;

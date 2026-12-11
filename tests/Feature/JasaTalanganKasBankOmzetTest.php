@@ -481,6 +481,118 @@ class JasaTalanganKasBankOmzetTest extends TestCase
         $this->assertSame(2, (int) ($staffSummary['total_transactions'] ?? 0));
     }
 
+    public function test_jasa_checkout_always_prompts_full_receipt_for_all_invoice_types(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-11-26 13:00:00'));
+
+        foreach (['UPDS', 'HV/OTC', 'RESEP TUNAI'] as $invoiceType) {
+            $tx = $this->createDraftJasaTransaction(10000, 25000, $invoiceType);
+
+            $payload = [
+                'transaction_id' => $tx->id,
+                'paid' => 35000,
+                'discounsubtotalvalue' => 0,
+                'totaltransaction' => 35000,
+                'changes' => 0,
+                'paymentType' => 'CASH',
+            ];
+
+            $res = $this->postJson('/transaction/checkout', $payload);
+            $res->assertOk();
+            $res->assertJson([
+                    'success' => true,
+                    'transaction_id' => $tx->id,
+                    'transaction_type' => 'JASA',
+                    'is_recipe' => true,
+                    'print_url' => route('sales.print', $tx->id),
+                    'print_resep_url' => route('salesrecipe.print', $tx->id),
+                ]);
+
+            // Respons idempoten (checkout ulang pada transaksi status = 1) juga harus konsisten
+            $idempotentRes = $this->postJson('/transaction/checkout', $payload);
+            $idempotentRes->assertOk()
+                ->assertJson([
+                    'success' => true,
+                    'transaction_id' => $tx->id,
+                    'transaction_type' => 'JASA',
+                    'is_recipe' => true,
+                    'print_url' => route('sales.print', $tx->id),
+                    'print_resep_url' => route('salesrecipe.print', $tx->id),
+                ]);
+        }
+
+        $kasirView = file_get_contents(resource_path('views/kasir/transaction.blade.php'));
+        $this->assertNotFalse($kasirView);
+        $this->assertStringContainsString("['RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'JASA']", $kasirView);
+
+        $salesDataView = file_get_contents(resource_path('views/sales/salesdata.blade.php'));
+        $this->assertNotFalse($salesDataView);
+        $this->assertStringContainsString("['UM', 'UK', 'RESEP TUNAI', 'KREDIT', 'RESEP KREDIT', 'JASA']", $salesDataView);
+    }
+
+    public function test_non_jasa_upds_and_hv_checkout_still_return_is_recipe_false(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-11-26 14:00:00'));
+
+        DB::table('medicine_transaction_sequences')->insert([
+            ['sequence_key' => '2611201', 'last_number' => 100, 'created_at' => now(), 'updated_at' => now()],
+            ['sequence_key' => '2611301', 'last_number' => 100, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        foreach ([
+            ['type' => 'UPDS', 'cart_type' => 'UP'],
+            ['type' => 'HV/OTC', 'cart_type' => 'HV'],
+        ] as $case) {
+            $tx = MedicineTransactions::create([
+                'pharmacy_id' => 1,
+                'user_id' => $this->user->id,
+                'patient_id' => $this->patientId,
+                'transaction_type' => $case['type'],
+                'subtotal' => 10000,
+                'status' => 0,
+            ]);
+
+            MedicineCart::create([
+                'user_id' => $this->user->id,
+                'medicine_id' => $this->medId,
+                'transaction_id' => $tx->id,
+                'quantity' => 1,
+                'item_price' => 10000,
+                'total_price' => 10000,
+                'final_price' => 10000,
+                'cart_type' => $case['cart_type'],
+                'status' => 0,
+            ]);
+
+            $payload = [
+                'transaction_id' => $tx->id,
+                'paid' => 10000,
+                'discounsubtotalvalue' => 0,
+                'totaltransaction' => 10000,
+                'changes' => 0,
+                'paymentType' => 'CASH',
+            ];
+
+            $this->postJson('/transaction/checkout', $payload)
+                ->assertOk()
+                ->assertJson([
+                    'success' => true,
+                    'transaction_id' => $tx->id,
+                    'transaction_type' => $case['type'],
+                    'is_recipe' => false,
+                ]);
+
+            $this->postJson('/transaction/checkout', $payload)
+                ->assertOk()
+                ->assertJson([
+                    'success' => true,
+                    'transaction_id' => $tx->id,
+                    'transaction_type' => $case['type'],
+                    'is_recipe' => false,
+                ]);
+        }
+    }
+
     private function createSchema(): void
     {
         Schema::create('pharmacies', function (Blueprint $table) {
