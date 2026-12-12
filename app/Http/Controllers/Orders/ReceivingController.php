@@ -3734,8 +3734,16 @@ class ReceivingController extends Controller
             'receiving_item_id' => 'nullable|exists:receiving_items,id',
             'receiving_item_ids' => 'nullable|array',
             'receiving_item_ids.*' => 'exists:receiving_items,id',
-            'target_details_id' => 'required|exists:receiving_details,id',
+            'target_details_id' => 'nullable|exists:receiving_details,id',
+            'new_invoice_number' => 'nullable|string|max:150',
+            'received_at' => 'nullable|date',
         ]);
+
+        $newInvoiceNumber = trim((string) $request->input('new_invoice_number', ''));
+        $splitToNew = $newInvoiceNumber !== '';
+        if (!$splitToNew && !$request->filled('target_details_id')) {
+            return response()->json(['success' => false, 'message' => 'Pilih Nomor Terima tujuan atau isi Nomor Faktur baru.'], 422);
+        }
 
         $itemIds = $request->input('receiving_item_ids', []);
         if (empty($itemIds) && $request->filled('receiving_item_id')) {
@@ -3750,10 +3758,53 @@ class ReceivingController extends Controller
             DB::beginTransaction();
 
             $order = Order::with('order_items')->findOrFail($orderId);
-            $targetDetail = ReceivingDetails::whereKey($request->target_details_id)->lockForUpdate()->firstOrFail();
-            if (!$this->revisionDetailBelongsToOrder($order, $targetDetail)) {
-                DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'Nomor terima tujuan bukan bagian dari faktur ini.'], 422);
+            if ($splitToNew) {
+                $firstItem = ReceivingItems::whereIn('id', $itemIds)->orderBy('id')->first();
+                $splitSource = $firstItem ? ReceivingDetails::with('receiving')->whereKey($firstItem->receiving_details_id)->lockForUpdate()->first() : null;
+                if (!$splitSource || !$this->revisionDetailBelongsToOrder($order, $splitSource)) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Faktur asal item tidak ditemukan atau bukan bagian dari faktur ini.'], 422);
+                }
+                if (ReceivingItems::whereIn('id', $itemIds)->where('receiving_details_id', '!=', $splitSource->id)->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Item yang dipisahkan harus berasal dari satu Nomor Terima yang sama.'], 422);
+                }
+                if (ReceivingDetails::hasFinancePaymentsForDetail((int) $splitSource->id, true)) {
+                    DB::rollBack();
+                    return $this->paidReceivingDetailResponse($splitSource, 'memisahkan item');
+                }
+                $remaining = ReceivingItems::where('receiving_details_id', $splitSource->id)->whereNotIn('id', $itemIds)->count();
+                if ($remaining === 0) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Semua item faktur dipilih. Gunakan Ubah Nomor Faktur jika hanya ingin mengganti nomornya.'], 422);
+                }
+                $targetDetail = new ReceivingDetails([
+                    'sp_code' => $splitSource->sp_code,
+                    'receiving_id' => $splitSource->receiving_id,
+                    'creditor_code' => $splitSource->creditor_code,
+                    'invoice_number' => $newInvoiceNumber,
+                    'invoice_date' => $splitSource->invoice_date,
+                    'invoice_times' => $splitSource->invoice_times,
+                    'invoice_due' => $splitSource->invoice_due,
+                    'invoice_payment' => $splitSource->invoice_payment,
+                    'invoice_ppn' => $splitSource->invoice_ppn,
+                    'is_submitted' => $splitSource->is_submitted,
+                ]);
+                $splitPharmacyId = $order->pharmacy_id ?? $splitSource->receiving?->pharmacy_id ?? getPurchasingPharmacyId();
+                $targetDetail->receiving_details_code = $this->generateReceivingDetailsCode($splitPharmacyId);
+                // Tanggal terima = waktu input item paling awal yang dipisahkan, atau tanggal pilihan user.
+                $earliest = ReceivingItems::whereIn('id', $itemIds)->min('created_at');
+                $baseTime = Carbon::parse($earliest ?? now());
+                $targetDetail->created_at = $request->filled('received_at')
+                    ? Carbon::parse($request->received_at)->setTimeFromTimeString($baseTime->format('H:i:s'))
+                    : $baseTime;
+                $targetDetail->save();
+            } else {
+                $targetDetail = ReceivingDetails::whereKey($request->target_details_id)->lockForUpdate()->firstOrFail();
+                if (!$this->revisionDetailBelongsToOrder($order, $targetDetail)) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Nomor terima tujuan bukan bagian dari faktur ini.'], 422);
+                }
             }
             $items = ReceivingItems::with('order_items.medicines', 'receiving_details')
                 ->whereIn('id', $itemIds)
@@ -3766,7 +3817,7 @@ class ReceivingController extends Controller
             }
 
             $involvedDetailIds = $items->pluck('receiving_details_id')
-                ->push($targetDetail->id)
+                ->when(!$splitToNew, fn ($c) => $c->push($targetDetail->id))
                 ->filter()
                 ->all();
             if ($paidDetail = $this->findFirstPaidDetailLocked($involvedDetailIds)) {
@@ -3777,6 +3828,22 @@ class ReceivingController extends Controller
             $movedCount = 0;
             $oldDetailIds = [];
 
+            if (!$splitToNew && !$request->boolean('confirm_different_invoice')) {
+                $targetInv = mb_strtoupper(trim((string) $targetDetail->invoice_number));
+                $mismatch = $items
+                    ->filter(fn ($i) => $i->receiving_details_id != $targetDetail->id
+                        && mb_strtoupper(trim((string) ($i->receiving_details?->invoice_number ?? ''))) !== $targetInv)
+                    ->map(fn ($i) => (string) ($i->receiving_details?->invoice_number ?: '-'))
+                    ->unique()->values()->all();
+                if (!empty($mismatch)) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'requires_confirmation' => true,
+                        'message' => 'Nomor faktur item (' . implode(', ', $mismatch) . ') berbeda dengan faktur tujuan (' . ($targetDetail->invoice_number ?: '-') . '). Item akan ikut berubah menjadi faktur tujuan. Lanjutkan?',
+                    ], 409);
+                }
+            }
             foreach ($items as $item) {
                 if ($item->receiving_details_id == $targetDetail->id) {
                     continue;

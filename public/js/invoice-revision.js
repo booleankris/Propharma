@@ -653,6 +653,11 @@
                 select.appendChild(opt);
             });
 
+            const newOpt = document.createElement('option');
+            newOpt.value = '__new__';
+            newOpt.textContent = '+ Pisahkan ke Faktur Baru';
+            select.appendChild(newOpt);
+
             // If a sourceDetailsId is passed, default the target to the other unpaid detail (not the source)
             if (sourceDetailsId) {
                 const otherDetail = ALL_DETAILS.find(d => d.id !== sourceDetailsId && !d.is_paid);
@@ -669,7 +674,7 @@
                 }
             }
 
-            renderUnifiedItems();
+            onTargetDetailsChange();
 
             document.getElementById('unifiedMergeModal').classList.remove('hidden');
             document.getElementById('unifiedMergeModal').classList.add('flex');
@@ -683,6 +688,11 @@
         }
 
         function onTargetDetailsChange() {
+            const isNew = document.getElementById('unified_target_id').value === '__new__';
+            const box = document.getElementById('unified_new_invoice_box');
+            if (box) {
+                box.classList.toggle('hidden', !isNew);
+            }
             renderUnifiedItems();
         }
 
@@ -773,8 +783,18 @@
                 return;
             }
 
+            const isNew = targetId === '__new__';
+            const newInvoice = (document.getElementById('unified_new_invoice_number')?.value || '').trim();
+            const receivedAt = document.getElementById('unified_new_received_at')?.value || '';
+            if (isNew && !newInvoice) {
+                alert('Isi Nomor Faktur baru.');
+                return;
+            }
+
             const targetDetail = ALL_DETAILS.find(d => d.id == targetId);
-            const targetName = targetDetail ? `${targetDetail.code}` : 'nomor terima tujuan';
+            const targetName = isNew
+                ? `faktur baru ${newInvoice}`
+                : (targetDetail ? `${targetDetail.code}` : 'nomor terima tujuan');
 
             const confirmMsg =
                 `Pindahkan ${selectedIds.length} item obat ke ${targetName}? Nomor terima asal yang kosong akan otomatis dibersihkan.`;
@@ -783,10 +803,10 @@
             }
 
             try {
-                const res = await axios.post(`/orders/${ORDER_ID}/revision/move-item`, {
-                    receiving_item_ids: selectedIds,
-                    target_details_id: targetId,
-                }, {
+                const payload = isNew
+                    ? { receiving_item_ids: selectedIds, new_invoice_number: newInvoice, received_at: receivedAt || null }
+                    : { receiving_item_ids: selectedIds, target_details_id: targetId };
+                const res = await axios.post(`/orders/${ORDER_ID}/revision/move-item`, payload, {
                     headers: {
                         'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content
                     }
@@ -806,6 +826,28 @@
                     location.reload();
                 }
             } catch (err) {
+                if (err.response?.status === 409 && err.response?.data?.requires_confirmation && !isNew) {
+                    if (confirm(err.response.data.message)) {
+                        try {
+                            const res2 = await axios.post(`/orders/${ORDER_ID}/revision/move-item`, {
+                                receiving_item_ids: selectedIds,
+                                target_details_id: targetId,
+                                confirm_different_invoice: true,
+                            }, {
+                                headers: {
+                                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content
+                                }
+                            });
+                            if (res2.data.success) {
+                                alert(res2.data.message);
+                                location.reload();
+                            }
+                        } catch (err2) {
+                            alert(err2.response?.data?.message || 'Gagal memindahkan item obat.');
+                        }
+                    }
+                    return;
+                }
                 const msg = err.response?.data?.message || 'Gagal memindahkan item obat.';
                 if (typeof Swal !== 'undefined') {
                     Swal.fire({

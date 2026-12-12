@@ -461,10 +461,73 @@ class PaidReceivingProtectionTest extends TestCase
         $resMoveUnpaid = $controller->moveRevisionItem(new Request([
             'receiving_item_id' => $unpaid2['item']->id,
             'target_details_id' => $unpaid1['detail']->id,
+            'confirm_different_invoice' => true,
         ]), $this->order->id);
         $this->assertSame(200, $resMoveUnpaid->getStatusCode());
         $this->assertSame($unpaid1['detail']->id, $unpaid2['item']->fresh()->receiving_details_id);
         $this->assertDatabaseMissing('receiving_details', ['id' => $unpaid2['detail']->id]);
+    }
+
+    public function test_split_items_to_new_invoice_keeps_received_date_and_blocks_paid(): void
+    {
+        $controller = app(ReceivingController::class);
+        $src = $this->seedDetail('NT-SPLIT', 'INV-SPLIT', false, true, true);
+        $src['detail']->created_at = '2026-11-13 20:14:20';
+        $src['detail']->save();
+        $src['item']->created_at = '2026-11-13 20:14:20';
+        $src['item']->save();
+        $second = ReceivingItems::create([
+            'receiving_details_id' => $src['detail']->id,
+            'order_items_id' => $this->orderItem->id,
+            'batches_id' => $src['batch']->id,
+            'qty_received' => 1,
+            'qty' => 1,
+            'raw_price' => 36000,
+            'total' => 36000,
+            'batch' => 'BATCH-2',
+            'expired_date' => '2028-10-05',
+            'status' => 'Diterima Lengkap',
+        ]);
+        $second->created_at = '2026-11-16 19:12:40';
+        $second->save();
+
+        // Semua item dipilih -> ditolak
+        $all = $controller->moveRevisionItem(new Request([
+            'receiving_item_ids' => [$src['item']->id, $second->id],
+            'new_invoice_number' => 'INV-NEW',
+        ]), $this->order->id);
+        $this->assertSame(422, $all->getStatusCode());
+
+        $res = $controller->moveRevisionItem(new Request([
+            'receiving_item_ids' => [$second->id],
+            'new_invoice_number' => 'INV-NEW',
+        ]), $this->order->id);
+        $this->assertSame(200, $res->getStatusCode());
+
+        $new = ReceivingDetails::where('invoice_number', 'INV-NEW')->first();
+        $this->assertNotNull($new);
+        $this->assertNotSame($src['detail']->id, $new->id);
+        $this->assertSame($new->id, $second->fresh()->receiving_details_id);
+        $this->assertSame($src['detail']->id, $src['item']->fresh()->receiving_details_id);
+        $this->assertSame('2026-11-16', $new->fresh()->created_at->format('Y-m-d'));
+        $this->assertSame('2026-11-13', $src['detail']->fresh()->created_at->format('Y-m-d'));
+        $this->assertSame('INV-SPLIT', $src['detail']->fresh()->invoice_number);
+        $this->assertSame($src['detail']->receiving_id, $new->receiving_id);
+
+        // Faktur asal sudah dibayar -> tidak bisa dipisah
+        $paid = $this->seedDetail('NT-SPLIT-P', 'INV-SPLIT-P', true, true, true);
+        $paid2 = ReceivingItems::create([
+            'receiving_details_id' => $paid['detail']->id,
+            'order_items_id' => $this->orderItem->id,
+            'qty_received' => 1, 'qty' => 1, 'raw_price' => 1, 'total' => 1,
+            'batch' => 'X', 'expired_date' => '2028-10-05', 'status' => 'Diterima Lengkap',
+        ]);
+        $resPaid = $controller->moveRevisionItem(new Request([
+            'receiving_item_ids' => [$paid2->id],
+            'new_invoice_number' => 'INV-NEW-P',
+        ]), $this->order->id);
+        $this->assertSame(422, $resPaid->getStatusCode());
+        $this->assertDatabaseMissing('receiving_details', ['invoice_number' => 'INV-NEW-P']);
     }
 
     public function test_deleting_empty_order_or_cancelling_consolidation_blocks_paid_receiving(): void

@@ -46,6 +46,20 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
 
     public function columnFormats(): array
     {
+        if ($this->isWarehouseScope()) {
+            return [
+                'B' => NumberFormat::FORMAT_TEXT,
+                'F' => '#,##0',
+                'G' => '#,##0',
+                'H' => '#,##0',
+                'I' => '#,##0',
+                'J' => '#,##0',
+                'L' => '#,##0',
+                'M' => '#,##0',
+                'N' => '#,##0',
+            ];
+        }
+
         return [
             'B' => NumberFormat::FORMAT_TEXT,
             'F' => '#,##0',
@@ -58,9 +72,15 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
         ];
     }
 
+    private function isWarehouseScope(): bool
+    {
+        return !empty($this->filters['is_warehouse']);
+    }
+
     public function array(): array
     {
         $now = Carbon::now()->translatedFormat('d F Y H:i');
+        $isWarehouse = $this->isWarehouseScope();
 
         $dateFromFmt = !empty($this->filters['date_from'])
             ? Carbon::parse($this->filters['date_from'])->format('d/m/Y')
@@ -80,35 +100,42 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
         $pharmacyName = $this->filters['pharmacy_name'] ?? 'Apotek';
         $orderCode = $this->filters['order_code'] ?? '-';
 
+        $headers = [
+            'No.',
+            'Kode Obat',
+            'Nama Obat',
+            'Nama Pabrik',
+            'Kemasan',
+            'Isi',
+            'HNA',
+        ];
+        if ($isWarehouse) {
+            $headers[] = 'Stok Gudang';
+            $headers[] = 'Stok Pelayanan';
+        } else {
+            $headers[] = 'Sisa Stok';
+        }
+        array_push($headers, 'Min. Stok', 'Status Stok', 'Jual (Rentang)', 'Jual 1 Bln (30 Hari)', 'Jual 3 Bln (90 Hari)');
+
         $rows = [
             ['SMART ORDER - REKOMENDASI PESANAN OBAT'],
             ["Apotek: {$pharmacyName} | No. Pesanan / SP: {$orderCode}"],
             ["Rentang Filter Transaksi: {$dateFromFmt} s/d {$dateToFmt} | Urutan: {$sortLabel} | Pencarian: {$searchLabel}"],
             ["Waktu Unduh: {$now} | Total: " . count($this->items) . ' obat'],
             [''], // Baris kosong pemisah
-            [
-                'No.',
-                'Kode Obat',
-                'Nama Obat',
-                'Nama Pabrik',
-                'Kemasan',
-                'Isi',
-                'HNA',
-                'Sisa Stok',
-                'Min. Stok',
-                'Status Stok',
-                'Jual (Rentang)',
-                'Jual 1 Bln (30 Hari)',
-                'Jual 3 Bln (90 Hari)',
-            ],
+            $headers,
         ];
 
         if (empty($this->items)) {
-            $rows[] = ['Tidak ada data rekomendasi smart order untuk filter yang dipilih.', '', '', '', '', '', '', '', '', '', '', '', ''];
+            $emptyRow = array_fill(0, count($headers), '');
+            $emptyRow[0] = 'Tidak ada data rekomendasi smart order untuk filter yang dipilih.';
+            $rows[] = $emptyRow;
             return $rows;
         }
 
         $no = 1;
+        $totalStorage = 0;
+        $totalCounter = 0;
         $totalStocks = 0;
         $totalMinStock = 0;
         $totalSoldRange = 0;
@@ -116,7 +143,9 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
         $totalSold3Months = 0;
 
         foreach ($this->items as $item) {
-            $stocks = (int) ($item['stocks'] ?? 0);
+            $storageStock = (int) ($item['storage_stock'] ?? 0);
+            $counterStock = (int) ($item['counter_stock'] ?? $item['stocks'] ?? 0);
+            $stocks = $isWarehouse ? ($storageStock + $counterStock) : $counterStock;
             $minStock = (int) ($item['min_stock'] ?? 0);
             $isLowStock = $stocks <= $minStock;
             $statusStock = $isLowStock ? 'DI BAWAH MIN' : 'AMAN';
@@ -125,13 +154,15 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
             $sold1M = (int) ($item['sold_1_month'] ?? 0);
             $sold3M = (int) ($item['sold_3_months'] ?? 0);
 
+            $totalStorage += $storageStock;
+            $totalCounter += $counterStock;
             $totalStocks += $stocks;
             $totalMinStock += $minStock;
             $totalSoldRange += $totalSold;
             $totalSold1Month += $sold1M;
             $totalSold3Months += $sold3M;
 
-            $rows[] = [
+            $row = [
                 $no++,
                 (string) ($item['code'] ?? '-'),
                 (string) ($item['name'] ?? '-'),
@@ -139,31 +170,27 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
                 (string) ($item['packaging'] ?? '-'),
                 (float) ($item['content'] ?? 1),
                 (float) ($item['raw_price'] ?? 0),
-                $stocks,
-                $minStock,
-                $statusStock,
-                $totalSold,
-                $sold1M,
-                $sold3M,
             ];
+            if ($isWarehouse) {
+                $row[] = $storageStock;
+                $row[] = $counterStock;
+            } else {
+                $row[] = $stocks;
+            }
+            array_push($row, $minStock, $statusStock, $totalSold, $sold1M, $sold3M);
+            $rows[] = $row;
         }
 
         // Summary row
-        $rows[] = [
-            '',
-            '',
-            'TOTAL',
-            '',
-            '',
-            '',
-            '',
-            $totalStocks,
-            $totalMinStock,
-            '',
-            $totalSoldRange,
-            $totalSold1Month,
-            $totalSold3Months,
-        ];
+        $summaryRow = ['', '', 'TOTAL', '', '', '', ''];
+        if ($isWarehouse) {
+            $summaryRow[] = $totalStorage;
+            $summaryRow[] = $totalCounter;
+        } else {
+            $summaryRow[] = $totalStocks;
+        }
+        array_push($summaryRow, $totalMinStock, '', $totalSoldRange, $totalSold1Month, $totalSold3Months);
+        $rows[] = $summaryRow;
 
         return $rows;
     }
@@ -172,7 +199,8 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
     {
         $lastRow = $sheet->getHighestRow();
         $headerRow = 6;
-        $lastCol = 'M';
+        $isWarehouse = $this->isWarehouseScope();
+        $lastCol = $isWarehouse ? 'N' : 'M';
 
         // Title styling
         $sheet->mergeCells("A1:{$lastCol}1");
@@ -216,9 +244,15 @@ class SmartOrderExport extends DefaultValueBinder implements FromArray, ShouldAu
             $sheet->getStyle("B7:B{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
             $sheet->getStyle("C7:D{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
             $sheet->getStyle("E7:F{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-            $sheet->getStyle("G7:I{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
-            $sheet->getStyle("J7:J{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-            $sheet->getStyle("K7:M{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+            if ($isWarehouse) {
+                $sheet->getStyle("G7:J{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                $sheet->getStyle("K7:K{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+                $sheet->getStyle("L7:N{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+            } else {
+                $sheet->getStyle("G7:I{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+                $sheet->getStyle("J7:J{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+                $sheet->getStyle("K7:M{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+            }
 
             // Total row styling
             $sheet->getStyle("A{$lastRow}:{$lastCol}{$lastRow}")->applyFromArray([

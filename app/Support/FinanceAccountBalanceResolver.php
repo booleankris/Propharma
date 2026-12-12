@@ -12,6 +12,7 @@ class FinanceAccountBalanceResolver
 {
     public const INFLOW_TYPES = [
         'PIUTANG',
+        'TAMBAHAN PIUTANG',
         'PENDAPATAN',
         'PENJUALAN TUNAI',
         'PENJUALAN NON TUNAI',
@@ -25,6 +26,7 @@ class FinanceAccountBalanceResolver
 
     public const OUTFLOW_TYPES = [
         'KREDIT',
+        'TAMBAHAN HUTANG',
         'CASH',
         'KONSINYASI',
         'BIAYA',

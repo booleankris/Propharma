@@ -1089,21 +1089,7 @@ class PayablesReceivablesService
             ])->orderBy('fp.id')->get();
 
             foreach ($payRows as $p) {
-                $isCutoff = $p->payment_type === 'KREDIT CUTOFF';
-                $paymentsByOpening[(int) $p->opening_invoice_id][] = [
-                    'id' => $p->id,
-                    'tanggal' => Carbon::parse($p->payment_date)->format('d/m/Y'),
-                    'nominal' => (float) $p->amount,
-                    'tipe' => $p->payment_type,
-                    'noReferensi' => $p->reference_number ?: '-',
-                    'catatan' => $p->notes ?: '-',
-                    'akunId' => $isCutoff ? null : $p->account_id,
-                    'akunNama' => $isCutoff ? 'Pelunasan Pra-Cut-off (Non-Kas)' : ($p->account_name ?? 'Kas & Bank'),
-                    'akunKode' => $isCutoff ? 'CUTOFF' : ($p->account_code ?? ''),
-                    'akunKategori' => $isCutoff ? 'Cut-off' : ($p->account_category ?? 'Kas & Bank'),
-                    'diprosesOleh' => $p->creator_name ?? ($p->creator_username ?? 'Staf Finance'),
-                    'waktuAudit' => Carbon::parse($p->created_at)->format('d M Y, H:i'),
-                ];
+                $paymentsByOpening[(int) $p->opening_invoice_id][] = $this->formatPaymentHistoryEntry($p, false);
             }
         }
 
@@ -1220,21 +1206,7 @@ class PayablesReceivablesService
                 ->get();
 
             foreach ($payRows as $p) {
-                $isCutoff = $p->payment_type === 'KREDIT CUTOFF';
-                $paymentsByDetail[(int) $p->receiving_detail_id][] = [
-                    'id' => $p->id,
-                    'tanggal' => Carbon::parse($p->payment_date)->format('d/m/Y'),
-                    'nominal' => (float) $p->amount,
-                    'tipe' => $p->payment_type,
-                    'noReferensi' => $p->reference_number ?: '-',
-                    'catatan' => $p->notes ?: '-',
-                    'akunId' => $isCutoff ? null : $p->account_id,
-                    'akunNama' => $isCutoff ? 'Pelunasan Pra-Cut-off (Non-Kas)' : ($p->account_name ?? 'Kas & Bank'),
-                    'akunKode' => $isCutoff ? 'CUTOFF' : ($p->account_code ?? ''),
-                    'akunKategori' => $isCutoff ? 'Cut-off' : ($p->account_category ?? 'Kas & Bank'),
-                    'diprosesOleh' => $p->creator_name ?? ($p->creator_username ?? 'Staf Finance'),
-                    'waktuAudit' => Carbon::parse($p->created_at)->format('d M Y, H:i'),
-                ];
+                $paymentsByDetail[(int) $p->receiving_detail_id][] = $this->formatPaymentHistoryEntry($p, false);
             }
         }
 
@@ -1636,23 +1608,7 @@ class PayablesReceivablesService
             ])->orderBy('fp.id')->get();
 
             foreach ($payRows as $p) {
-                $isCutoff = $p->payment_type === 'PIUTANG CUTOFF';
-                $paymentsByOpening[(int) $p->opening_invoice_id][] = [
-                    'id' => $p->id,
-                    'tanggal' => Carbon::parse($p->payment_date)->format('d/m/Y'),
-                    'rawTanggal' => $p->payment_date ? Carbon::parse($p->payment_date)->format('Y-m-d') : null,
-                    'nominal' => (float) $p->amount,
-                    'tipe' => $p->payment_type,
-                    'noReferensi' => $p->reference_number ?: '-',
-                    'catatan' => $p->notes ?: '-',
-                    'akunId' => $isCutoff ? null : $p->account_id,
-                    'akunNama' => $isCutoff ? 'Pelunasan Pra-Cut-off (Non-Kas)' : ($p->account_name ?? 'Kas & Bank'),
-                    'akunKode' => $isCutoff ? 'CUTOFF' : ($p->account_code ?? '-'),
-                    'akunKategori' => $isCutoff ? 'Cut-off' : ($p->account_category ?? 'Kas & Bank'),
-                    'noRekening' => $isCutoff ? '-' : ($p->account_number ?? '-'),
-                    'diprosesOleh' => $p->creator_name ?? 'Staf Finance',
-                    'waktuAudit' => Carbon::parse($p->created_at)->format('d M Y H:i'),
-                ];
+                $paymentsByOpening[(int) $p->opening_invoice_id][] = $this->formatPaymentHistoryEntry($p, true);
             }
         }
 
@@ -1753,23 +1709,7 @@ class PayablesReceivablesService
                 ->get();
 
             foreach ($payRows as $p) {
-                $isCutoff = $p->payment_type === 'PIUTANG CUTOFF';
-                $paymentsByTx[(int) $p->medicine_transaction_id][] = [
-                    'id' => $p->id,
-                    'tanggal' => Carbon::parse($p->payment_date)->format('d/m/Y'),
-                    'rawTanggal' => $p->payment_date ? Carbon::parse($p->payment_date)->format('Y-m-d') : null,
-                    'nominal' => (float) $p->amount,
-                    'tipe' => $p->payment_type,
-                    'noReferensi' => $p->reference_number ?: '-',
-                    'catatan' => $p->notes ?: '-',
-                    'akunId' => $isCutoff ? null : $p->account_id,
-                    'akunNama' => $isCutoff ? 'Pelunasan Pra-Cut-off (Non-Kas)' : ($p->account_name ?? 'Kas & Bank'),
-                    'akunKode' => $isCutoff ? 'CUTOFF' : ($p->account_code ?? '-'),
-                    'akunKategori' => $isCutoff ? 'Cut-off' : ($p->account_category ?? 'Kas & Bank'),
-                    'noRekening' => $isCutoff ? '-' : ($p->account_number ?? '-'),
-                    'diprosesOleh' => $p->creator_name ?? 'Staf Finance',
-                    'waktuAudit' => Carbon::parse($p->created_at)->format('d M Y H:i'),
-                ];
+                $paymentsByTx[(int) $p->medicine_transaction_id][] = $this->formatPaymentHistoryEntry($p, true);
             }
 
             $retQuery = DB::table('retur as r')
@@ -2206,6 +2146,39 @@ class PayablesReceivablesService
             'countPiutangLunas' => 0,
             'countPiutangDiretur' => 0,
         ];
+    }
+
+    protected function formatPaymentHistoryEntry(object $p, bool $isPiutang): array
+    {
+        $cutoffType = $isPiutang ? 'PIUTANG CUTOFF' : 'KREDIT CUTOFF';
+        $adjustmentType = $isPiutang ? 'PENYESUAIAN PIUTANG' : 'PENYESUAIAN HUTANG';
+        $isCutoff = $p->payment_type === $cutoffType;
+        $isAdjustment = $p->payment_type === $adjustmentType;
+        $isNonCash = $isCutoff || $isAdjustment;
+
+        $entry = [
+            'id' => $p->id,
+            'tanggal' => Carbon::parse($p->payment_date)->format('d/m/Y'),
+            'nominal' => (float) $p->amount,
+            'tipe' => $p->payment_type,
+            'noReferensi' => $p->reference_number ?: '-',
+            'catatan' => $p->notes ?: '-',
+            'akunId' => $isNonCash ? null : $p->account_id,
+            'akunNama' => $isCutoff
+                ? 'Pelunasan Pra-Cut-off (Non-Kas)'
+                : ($isAdjustment ? 'Pengurangan Pembayaran (Non-Kas)' : ($p->account_name ?? 'Kas & Bank')),
+            'akunKode' => $isCutoff ? 'CUTOFF' : ($isAdjustment ? 'PENYESUAIAN' : ($p->account_code ?? ($isPiutang ? '-' : ''))),
+            'akunKategori' => $isCutoff ? 'Cut-off' : ($isAdjustment ? 'Penyesuaian' : ($p->account_category ?? 'Kas & Bank')),
+            'diprosesOleh' => $p->creator_name ?? ($p->creator_username ?? 'Staf Finance'),
+            'waktuAudit' => Carbon::parse($p->created_at)->format($isPiutang ? 'd M Y H:i' : 'd M Y, H:i'),
+        ];
+
+        if ($isPiutang) {
+            $entry['rawTanggal'] = $p->payment_date ? Carbon::parse($p->payment_date)->format('Y-m-d') : null;
+            $entry['noRekening'] = $isNonCash ? '-' : ($p->account_number ?? '-');
+        }
+
+        return $entry;
     }
 
     protected function emptyPagination(int $perPage, int $page): array

@@ -11,6 +11,8 @@ class KasBankMutationQuery
     private const EXCLUDED_TYPES = [
         'KREDIT CUTOFF',
         'PIUTANG CUTOFF',
+        'PENYESUAIAN HUTANG',
+        'PENYESUAIAN PIUTANG',
         'RETUR',
         'DISKON',
         'BIAYA NON KAS',
@@ -21,8 +23,12 @@ class KasBankMutationQuery
         'penjualan non-tunai' => 'PENJUALAN NON TUNAI',
         'penjualan non tunai' => 'PENJUALAN NON TUNAI',
         'piutang' => 'PIUTANG',
+        'penambahan piutang' => 'TAMBAHAN PIUTANG',
+        'tambahan piutang' => 'TAMBAHAN PIUTANG',
         'pembelian cash' => 'CASH',
         'hutang' => 'KREDIT',
+        'penambahan hutang' => 'TAMBAHAN HUTANG',
+        'tambahan hutang' => 'TAMBAHAN HUTANG',
         'konsinyasi' => 'KONSINYASI',
         'biaya' => 'BIAYA',
         'pendapatan' => 'PENDAPATAN',
@@ -150,7 +156,7 @@ class KasBankMutationQuery
                         ->whereIn('pharmacy_id', $targetPharmacyIds);
                 })
                 ->orWhere(function (Builder $sub) use ($targetPharmacyIds) {
-                    $sub->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
+                    $sub->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA', 'TAMBAHAN HUTANG', 'TAMBAHAN PIUTANG'])
                         ->whereIn('pharmacy_id', $targetPharmacyIds);
                 })
                 ->orWhere('payment_type', 'SALDO AWAL')

@@ -7,6 +7,7 @@ import Drawer from './Components/Drawer';
 import FloatingActionBar from './Components/FloatingActionBar';
 import DebtorCombobox from './Components/DebtorCombobox';
 import BuktiPelunasanModal from './Components/BuktiPelunasanModal';
+import { SettlementAdjustmentField, SettlementBulkSummaryCard, parseAdjustmentAmount } from './Components/SettlementAdjustmentField';
 import { formatRupiah, formatNumberOnly } from './Components/Utils';
 import {
     ShoppingCart, Search, Check, X, Calendar, AlertCircle, ChevronLeft, ChevronRight, User,
@@ -316,6 +317,7 @@ export default function Piutang({
         payment_date: new Date().toISOString().split('T')[0],
         amount: 0,
         sisa: 0,
+        adjustment_amount: '',
         reference_number: '',
         notes: '',
         invoice_number: '',
@@ -323,6 +325,8 @@ export default function Piutang({
         total: 0,
         is_cutoff: false,
     });
+    const [paymentAdjError, setPaymentAdjError] = useState(false);
+    const paymentAdjRef = useRef(null);
     const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
 
     // State Modal Pelunasan Massal Piutang
@@ -330,10 +334,13 @@ export default function Piutang({
     const [bulkForm, setBulkForm] = useState({
         account_id: '',
         payment_date: new Date().toISOString().split('T')[0],
+        adjustment_amount: '',
         reference_number: '',
         notes: '',
         is_cutoff: false,
     });
+    const [bulkAdjError, setBulkAdjError] = useState(false);
+    const bulkAdjRef = useRef(null);
     const [isSubmittingBulk, setIsSubmittingBulk] = useState(false);
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
     const [importFile, setImportFile] = useState(null);
@@ -584,6 +591,7 @@ export default function Piutang({
             payment_date: new Date().toISOString().split('T')[0],
             amount: item.sisa,
             sisa: item.sisa,
+            adjustment_amount: '',
             reference_number: '',
             notes: `Penerimaan piutang transaksi ${item.nomor} dari ${item.debtor}`,
             invoice_number: item.nomor,
@@ -591,6 +599,7 @@ export default function Piutang({
             total: item.total,
             is_cutoff: false,
         });
+        setPaymentAdjError(false);
         setIsPaymentModalOpen(true);
     };
 
@@ -611,12 +620,21 @@ export default function Piutang({
             return;
         }
 
+        const adj = paymentForm.is_cutoff ? 0 : parseAdjustmentAmount(paymentForm.adjustment_amount);
+        if (!paymentForm.is_cutoff && (Number.isNaN(adj) || Math.round((amt + adj) * 100) < 0)) {
+            setPaymentAdjError(true);
+            paymentAdjRef.current?.focus();
+            return;
+        }
+        setPaymentAdjError(false);
+
         setIsSubmittingPayment(true);
         router.post('/finance/piutang-payments', {
             medicine_transaction_id: paymentForm.medicine_transaction_id,
             account_id: paymentForm.is_cutoff ? null : paymentForm.account_id,
             payment_date: paymentForm.payment_date,
             amount: paymentForm.amount,
+            adjustment_amount: paymentForm.is_cutoff ? 0 : adj,
             reference_number: paymentForm.reference_number,
             notes: paymentForm.notes,
             is_cutoff: Boolean(paymentForm.is_cutoff),
@@ -647,10 +665,12 @@ export default function Piutang({
         setBulkForm({
             account_id: defaultAccount,
             payment_date: new Date().toISOString().split('T')[0],
+            adjustment_amount: '',
             reference_number: '',
             notes: `Pelunasan massal ${selectedPiutangIds.length} transaksi piutang penjualan`,
             is_cutoff: false,
         });
+        setBulkAdjError(false);
         setIsBulkModalOpen(true);
     };
 
@@ -661,11 +681,20 @@ export default function Piutang({
             alert('Silakan pilih akun Kas & Bank penerima.');
             return;
         }
+        const adj = bulkForm.is_cutoff ? 0 : parseAdjustmentAmount(bulkForm.adjustment_amount);
+        if (!bulkForm.is_cutoff && (Number.isNaN(adj) || Math.round((totalSelectedPiutangSisa + adj) * 100) < 0)) {
+            setBulkAdjError(true);
+            bulkAdjRef.current?.focus();
+            return;
+        }
+        setBulkAdjError(false);
+
         setIsSubmittingBulk(true);
         router.post('/finance/bulk-piutang-payments', {
             transaction_ids: selectedPiutangIds,
             account_id: bulkForm.is_cutoff ? null : bulkForm.account_id,
             payment_date: bulkForm.payment_date,
+            adjustment_amount: bulkForm.is_cutoff ? 0 : adj,
             reference_number: bulkForm.reference_number,
             notes: bulkForm.notes,
             is_cutoff: Boolean(bulkForm.is_cutoff),
@@ -1949,13 +1978,15 @@ export default function Piutang({
             {/* Modal Terima Pembayaran Piutang Satuan */}
             {isPaymentModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-                        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
                             <div className="flex items-center gap-2">
                                 <ShoppingCart className="w-5 h-5 text-amber-600" />
                                 <h3 className="font-bold text-slate-900 text-sm">Penerimaan Pembayaran Piutang</h3>
                             </div>
                             <button
+                                type="button"
+                                aria-label="Tutup"
                                 onClick={() => setIsPaymentModalOpen(false)}
                                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
                             >
@@ -1963,7 +1994,7 @@ export default function Piutang({
                             </button>
                         </div>
 
-                        <form onSubmit={handlePaymentSubmit} className="p-6 space-y-4 text-xs">
+                        <form onSubmit={handlePaymentSubmit} className="p-6 space-y-4 text-xs overflow-y-auto overscroll-contain">
                             <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
                                 <div className="flex justify-between text-slate-600">
                                     <span>No. Transaksi:</span>
@@ -1988,8 +2019,10 @@ export default function Piutang({
                                         setPaymentForm({
                                             ...paymentForm,
                                             is_cutoff: checked,
+                                            adjustment_amount: checked ? '' : paymentForm.adjustment_amount,
                                             payment_date: checked ? getDefaultCutoffDate() : new Date().toISOString().split('T')[0],
                                         });
+                                        if (checked) setPaymentAdjError(false);
                                     }}
                                     className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                                 />
@@ -2066,6 +2099,21 @@ export default function Piutang({
                                     )}
                                 </div>
                             </div>
+
+                            {!paymentForm.is_cutoff && (
+                                <SettlementAdjustmentField
+                                    value={paymentForm.adjustment_amount}
+                                    onChange={(val) => {
+                                        setPaymentForm({ ...paymentForm, adjustment_amount: val });
+                                        if (paymentAdjError) setPaymentAdjError(false);
+                                    }}
+                                    baseAmount={parseFloat(paymentForm.amount) || 0}
+                                    mode="receivable"
+                                    accentColor="amber"
+                                    inputRef={paymentAdjRef}
+                                    hasSubmittedError={paymentAdjError}
+                                />
+                            )}
 
                             <div>
                                 <label className="block text-slate-700 font-semibold mb-1">
@@ -2172,8 +2220,8 @@ export default function Piutang({
             {/* Modal Pelunasan Massal Piutang */}
             {isBulkModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-                        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
                             <div className="flex items-center gap-2">
                                 <ShoppingCart className="w-5 h-5 text-amber-600" />
                                 <h3 className="font-bold text-slate-900 text-sm">
@@ -2181,6 +2229,8 @@ export default function Piutang({
                                 </h3>
                             </div>
                             <button
+                                type="button"
+                                aria-label="Tutup"
                                 onClick={() => setIsBulkModalOpen(false)}
                                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
                             >
@@ -2188,13 +2238,14 @@ export default function Piutang({
                             </button>
                         </div>
 
-                        <form onSubmit={handleBulkSubmit} className="p-6 space-y-4 text-xs">
-                            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl">
-                                <div className="text-slate-500 font-medium">Total Nominal Pelunasan Piutang:</div>
-                                <div className="text-xl font-black text-amber-700 mt-0.5">
-                                    {formatRupiah(totalSelectedPiutangSisa)}
-                                </div>
-                            </div>
+                        <form onSubmit={handleBulkSubmit} className="p-6 space-y-4 text-xs overflow-y-auto overscroll-contain">
+                            <SettlementBulkSummaryCard
+                                baseAmount={totalSelectedPiutangSisa}
+                                adjustmentRaw={bulkForm.adjustment_amount}
+                                isCutoff={Boolean(bulkForm.is_cutoff)}
+                                mode="receivable"
+                                accentColor="amber"
+                            />
 
                             <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${bulkForm.is_cutoff ? 'bg-indigo-50 border-indigo-300' : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'}`}>
                                 <input
@@ -2205,8 +2256,10 @@ export default function Piutang({
                                         setBulkForm({
                                             ...bulkForm,
                                             is_cutoff: checked,
+                                            adjustment_amount: checked ? '' : bulkForm.adjustment_amount,
                                             payment_date: checked ? getDefaultCutoffDate() : new Date().toISOString().split('T')[0],
                                         });
+                                        if (checked) setBulkAdjError(false);
                                     }}
                                     className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                                 />
@@ -2223,24 +2276,40 @@ export default function Piutang({
                                     <strong>Mode Pra-Cut-off aktif:</strong> {selectedPiutangIds.length} transaksi terpilih akan ditandai lunas tanpa menambah saldo Kas &amp; Bank. Pastikan <strong>Tanggal</strong> diisi ≤ tanggal cut-off Saldo Awal.
                                 </div>
                             ) : (
-                                <div>
-                                    <label className="block text-slate-700 font-semibold mb-1">
-                                        Terima Ke Akun (Kas &amp; Bank) <span className="text-red-500">*</span>
-                                    </label>
-                                    <select
-                                        value={bulkForm.account_id}
-                                        onChange={(e) => setBulkForm({ ...bulkForm, account_id: e.target.value })}
-                                        required
-                                        className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                                    >
-                                        <option value="">-- Pilih Akun Kas &amp; Bank --</option>
-                                        {kasBankAccounts.map((acc) => (
-                                            <option key={acc.id} value={acc.id}>
-                                                {acc.name} ({acc.code}) - Saldo: {formatRupiah(acc.balance)}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
+                                <>
+                                    <div>
+                                        <label className="block text-slate-700 font-semibold mb-1">
+                                            Terima Ke Akun (Kas &amp; Bank) <span className="text-red-500">*</span>
+                                        </label>
+                                        <select
+                                            value={bulkForm.account_id}
+                                            onChange={(e) => setBulkForm({ ...bulkForm, account_id: e.target.value })}
+                                            required
+                                            className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                                        >
+                                            <option value="">-- Pilih Akun Kas &amp; Bank --</option>
+                                            {kasBankAccounts.map((acc) => (
+                                                <option key={acc.id} value={acc.id}>
+                                                    {acc.name} ({acc.code}) - Saldo: {formatRupiah(acc.balance)}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <SettlementAdjustmentField
+                                        value={bulkForm.adjustment_amount}
+                                        onChange={(val) => {
+                                            setBulkForm({ ...bulkForm, adjustment_amount: val });
+                                            if (bulkAdjError) setBulkAdjError(false);
+                                        }}
+                                        baseAmount={totalSelectedPiutangSisa}
+                                        mode="receivable"
+                                        accentColor="amber"
+                                        inputRef={bulkAdjRef}
+                                        hasSubmittedError={bulkAdjError}
+                                        showSummary={false}
+                                    />
+                                </>
                             )}
 
                             <div className="grid grid-cols-2 gap-4">

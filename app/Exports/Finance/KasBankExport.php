@@ -596,7 +596,7 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
 
     protected function formatRowData($p, $forcedAccountId = null): array
     {
-        $isMasuk = in_array($p->payment_type, ['PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true);
+        $isMasuk = in_array($p->payment_type, ['PIUTANG', 'TAMBAHAN PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true);
         $isSaldoAwal = $p->payment_type === 'SALDO AWAL';
         $isSetor = $p->payment_type === 'SETOR';
         $isTarikTunai = $p->payment_type === 'TARIK TUNAI';
@@ -649,7 +649,9 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                 'PENJUALAN TUNAI' => 'Penjualan Tunai',
                 'PENJUALAN NON TUNAI' => 'Penjualan Non-Tunai',
                 'PIUTANG' => 'Penerimaan Piutang',
+                'TAMBAHAN PIUTANG' => 'Penambahan Pelunasan Piutang',
                 'KREDIT' => 'Pelunasan Hutang (PBF)',
+                'TAMBAHAN HUTANG' => 'Penambahan Pelunasan Hutang',
                 'CASH' => 'Pembelian Cash',
                 'KONSINYASI' => 'Pembayaran Konsinyasi',
                 'BIAYA' => 'Biaya Operasional',
@@ -685,6 +687,10 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                 $noDokumen = $doc;
             if (!$deskripsi)
                 $deskripsi = "Penerimaan piutang penjualan dari {$pihakTerkait}";
+        } elseif ($p->payment_type === 'TAMBAHAN PIUTANG') {
+            $pihakTerkait = $p->recipient ?: 'Pelanggan / Debitur';
+            if (!$deskripsi)
+                $deskripsi = "Penambahan pembayaran pelunasan piutang dari {$pihakTerkait}";
         } elseif ($p->payment_type === 'KREDIT') {
             $pihakTerkait = $p->openingInvoice?->creditor?->name
                 ?? ($p->openingInvoice?->creditor_code ?: null)
@@ -695,6 +701,10 @@ class KasBankExport implements FromArray, WithStyles, WithColumnWidths, WithTitl
                 $noDokumen = $doc;
             if (!$deskripsi)
                 $deskripsi = "Pelunasan hutang pembelian ke {$pihakTerkait}";
+        } elseif ($p->payment_type === 'TAMBAHAN HUTANG') {
+            $pihakTerkait = $p->recipient ?: 'PBF / Vendor';
+            if (!$deskripsi)
+                $deskripsi = "Penambahan pembayaran pelunasan hutang ke {$pihakTerkait}";
         } elseif ($p->payment_type === 'CASH') {
             $pihakTerkait = $p->receivingDetail->creditor->name ?? ($p->receivingDetail->creditor_code ?? 'PBF / Vendor');
             $doc = $p->receivingDetail->invoice_number ?? $p->reference_number;

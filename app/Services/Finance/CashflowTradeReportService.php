@@ -179,8 +179,8 @@ class CashflowTradeReportService
         $paymentCutoff = Carbon::parse($startDate)->subDay()->toDateString();
         $transactions = MedicineTransactions::query()
             ->with(['debtors:id,name', 'transactions' => fn($query) => $query->where('status', 1)])
-            ->withSum(['payments as finance_paid' => fn($query) => $query->whereIn('payment_type', ['PIUTANG', 'PIUTANG CUTOFF'])->whereDate('payment_date', '<=', $paymentCutoff)], 'amount')
-            ->withSum(['payments as finance_paid_total' => fn($query) => $query->whereIn('payment_type', ['PIUTANG', 'PIUTANG CUTOFF'])], 'amount')
+            ->withSum(['payments as finance_paid' => fn($query) => $query->whereIn('payment_type', ['PIUTANG', 'PIUTANG CUTOFF', 'PENYESUAIAN PIUTANG'])->whereDate('payment_date', '<=', $paymentCutoff)], 'amount')
+            ->withSum(['payments as finance_paid_total' => fn($query) => $query->whereIn('payment_type', ['PIUTANG', 'PIUTANG CUTOFF', 'PENYESUAIAN PIUTANG'])], 'amount')
             ->whereIn('pharmacy_id', $pharmacyIds)
             ->whereIn('transaction_type', ['KREDIT', 'RESEP KREDIT', 'RETUR KREDIT'])
             ->where(function ($query) use ($cutoff) {
@@ -242,8 +242,9 @@ class CashflowTradeReportService
     {
         $payments = FinancePayment::query()
             ->with(['transaction:id,debtor_id', 'openingInvoice:id,debtor_id'])
-            ->whereIn('payment_type', ['PIUTANG', 'PIUTANG CUTOFF'])
-            ->whereBetween('payment_date', [$startDate, $endDate])
+            ->whereIn('payment_type', ['PIUTANG', 'PIUTANG CUTOFF', 'PENYESUAIAN PIUTANG'])
+            ->whereDate('payment_date', '>=', $startDate)
+            ->whereDate('payment_date', '<=', $endDate)
             ->where(function ($q) use ($pharmacyIds) {
                 $q->whereHas('transaction', fn($sub) => $sub->whereIn('pharmacy_id', $pharmacyIds));
                 if (Schema::hasTable('finance_opening_invoices')) {
@@ -385,8 +386,9 @@ class CashflowTradeReportService
 
         $payments = FinancePayment::query()
             ->with(['receivingDetail:id,creditor_code', 'openingInvoice:id,creditor_code'])
-            ->whereIn('payment_type', ['KREDIT', 'KREDIT CUTOFF'])
-            ->whereBetween('payment_date', [$startDate, $endDate])
+            ->whereIn('payment_type', ['KREDIT', 'KREDIT CUTOFF', 'PENYESUAIAN HUTANG'])
+            ->whereDate('payment_date', '>=', $startDate)
+            ->whereDate('payment_date', '<=', $endDate)
             ->where(function ($q) use ($pharmacyIds) {
                 $q->whereHas('receivingDetail.receiving', fn($sub) => $sub->whereIn('pharmacy_id', $pharmacyIds));
                 if (Schema::hasTable('finance_opening_invoices')) {

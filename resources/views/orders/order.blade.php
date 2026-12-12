@@ -676,9 +676,9 @@
             </div>
 
             <!-- Table Container (Responsive & Infinite Scroll) -->
-            <div id="smartList" class="flex-1 overflow-y-auto overflow-x-auto min-h-[300px] bg-slate-50/30">
+            <div id="smartList" tabindex="0" role="region" aria-label="Tabel Rekomendasi Smart Order" class="flex-1 overflow-y-auto overflow-x-auto min-h-[300px] bg-slate-50/30">
                 <table class="w-full border-collapse text-left text-xs min-w-[850px]">
-                    <thead class="sticky top-0 z-10 bg-slate-100/95 backdrop-blur-sm border-b border-gray-200 text-gray-600 uppercase font-semibold tracking-wider text-[11px]">
+                    <thead id="smartTableHead" class="sticky top-0 z-10 bg-slate-100/95 backdrop-blur-sm border-b border-gray-200 text-gray-600 uppercase font-semibold tracking-wider text-[11px]">
                         <tr>
                             <th scope="col" class="w-12 px-4 py-3 text-center">
                                 <input type="checkbox" id="smartSelectAll" title="Pilih Semua di Tampilan Ini"
@@ -686,7 +686,12 @@
                             </th>
                             <th scope="col" class="w-12 px-2 py-3 text-center">No.</th>
                             <th scope="col" class="px-4 py-3">Produk / Obat</th>
-                            <th scope="col" class="px-3 py-3 text-center bg-slate-200/60 text-slate-800 font-bold border-x border-slate-200">Sisa Stok</th>
+                            @if (!empty($isWarehouseStockScope))
+                                <th scope="col" class="px-3 py-3 text-center bg-amber-100/70 text-amber-900 font-bold border-x border-amber-200 whitespace-nowrap">Stok Gudang</th>
+                                <th scope="col" class="px-3 py-3 text-center bg-sky-100/70 text-sky-900 font-bold border-r border-sky-200 whitespace-nowrap">Stok Pelayanan</th>
+                            @else
+                                <th scope="col" class="px-3 py-3 text-center bg-slate-200/60 text-slate-800 font-bold border-x border-slate-200 whitespace-nowrap">Sisa Stok</th>
+                            @endif
                             <th scope="col" class="px-3 py-3 text-center">Min. Stok</th>
                             <th scope="col" class="px-3 py-3 text-center bg-purple-50/60 text-purple-900 border-x border-purple-100">Jual (Rentang)</th>
                             <th scope="col" class="px-3 py-3 text-center bg-amber-50/60 text-amber-900">1 Bln (30 Hari)</th>
@@ -812,6 +817,7 @@
         let smartHasMore = true;
         let smartLoading = false;
         let smartRange;
+        let smartIsWarehouse = @json((bool) ($isWarehouseStockScope ?? false));
         let isSubmitting = false;
 
 
@@ -1920,6 +1926,53 @@
         // Smart Order
         let smartCurrentRowNumber = 0;
 
+        function renderSmartStockHeaders(isWarehouse) {
+            const headEl = document.getElementById('smartTableHead');
+            if (!headEl) return;
+            const tr = headEl.querySelector('tr');
+            if (!tr) return;
+
+            const existingStockCols = tr.querySelectorAll('th[data-smart-stock-col]');
+            existingStockCols.forEach(el => el.remove());
+
+            const thList = tr.querySelectorAll('th');
+            const minStockTh = Array.from(thList).find(th => th.textContent.trim() === 'Min. Stok');
+            const nonCustomThCount = thList.length;
+            if (!minStockTh && nonCustomThCount < 4) return;
+
+            // Remove initial Blade stock th before injecting synced headers
+            Array.from(thList).forEach(th => {
+                const label = th.textContent.trim();
+                if (['Sisa Stok', 'Stok Gudang', 'Stok Pelayanan'].includes(label)) {
+                    th.remove();
+                }
+            });
+
+            if (isWarehouse) {
+                const thGudang = document.createElement('th');
+                thGudang.setAttribute('scope', 'col');
+                thGudang.setAttribute('data-smart-stock-col', '1');
+                thGudang.className = 'px-3 py-3 text-center bg-amber-100/70 text-amber-900 font-bold border-x border-amber-200 whitespace-nowrap';
+                thGudang.textContent = 'Stok Gudang';
+
+                const thPelayanan = document.createElement('th');
+                thPelayanan.setAttribute('scope', 'col');
+                thPelayanan.setAttribute('data-smart-stock-col', '1');
+                thPelayanan.className = 'px-3 py-3 text-center bg-sky-100/70 text-sky-900 font-bold border-r border-sky-200 whitespace-nowrap';
+                thPelayanan.textContent = 'Stok Pelayanan';
+
+                tr.insertBefore(thGudang, minStockTh);
+                tr.insertBefore(thPelayanan, minStockTh);
+            } else {
+                const thSisa = document.createElement('th');
+                thSisa.setAttribute('scope', 'col');
+                thSisa.setAttribute('data-smart-stock-col', '1');
+                thSisa.className = 'px-3 py-3 text-center bg-slate-200/60 text-slate-800 font-bold border-x border-slate-200 whitespace-nowrap';
+                thSisa.textContent = 'Sisa Stok';
+                tr.insertBefore(thSisa, minStockTh);
+            }
+        }
+
         function openSmartOrder() {
             smartSelected = {};
             smartPage = 1;
@@ -2128,11 +2181,16 @@
                 .then(res => {
                     const data = res.data;
                     const tbody = document.getElementById('smartTableBody');
+                    if (typeof data.is_warehouse !== 'undefined') {
+                        smartIsWarehouse = Boolean(data.is_warehouse);
+                        renderSmartStockHeaders(smartIsWarehouse);
+                    }
+                    const colCount = smartIsWarehouse ? 10 : 9;
 
                     if (smartPage === 1 && (!data.data || data.data.length === 0)) {
                         tbody.innerHTML = `
                             <tr>
-                                <td colspan="9" class="text-center py-12 text-gray-400">
+                                <td colspan="${colCount}" class="text-center py-12 text-gray-400">
                                     <div class="flex flex-col items-center justify-center gap-2">
                                         <svg class="w-8 h-8 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"/>
@@ -2150,7 +2208,33 @@
                             const isSelected = !!smartSelected[med.medicine_id];
                             const defaultQty = isSelected ? smartSelected[med.medicine_id].quantity : 1;
                             const isPackSelected = isSelected && !!smartSelected[med.medicine_id].pack;
-                            const isLowStock = med.stocks <= (med.min_stock || 0);
+                            const isWarehouseRow = typeof med.is_warehouse !== 'undefined' ? Boolean(med.is_warehouse) : smartIsWarehouse;
+                            const storageStock = Number(med.storage_stock ?? 0) || 0;
+                            const counterStock = Number(med.counter_stock ?? med.stocks ?? 0) || 0;
+                            const effectiveTotalStock = isWarehouseRow ? (storageStock + counterStock) : counterStock;
+                            const isLowStock = effectiveTotalStock <= (med.min_stock || 0);
+                            const stockCellsHtml = isWarehouseRow
+                                ? `
+                                    <td class="px-3 py-3 text-center align-middle bg-amber-50/40 border-x border-amber-100">
+                                        <span class="inline-flex items-center gap-1 font-bold px-2 py-1 rounded-md text-xs ${storageStock <= 0 ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-amber-100 text-amber-900 border border-amber-200'}">
+                                            ${storageStock}
+                                        </span>
+                                    </td>
+                                    <td class="px-3 py-3 text-center align-middle bg-sky-50/40 border-r border-sky-100">
+                                        <span class="inline-flex items-center gap-1 font-bold px-2 py-1 rounded-md text-xs ${isLowStock ? 'bg-rose-50 text-rose-700 border border-rose-200 shadow-sm' : 'bg-sky-100 text-sky-900 border border-sky-200'}">
+                                            ${counterStock}
+                                            ${isLowStock ? '<span class="text-[10px] text-rose-500">⚠️</span>' : ''}
+                                        </span>
+                                    </td>
+                                `
+                                : `
+                                    <td class="px-3 py-3 text-center align-middle bg-slate-50/70 border-x border-slate-100">
+                                        <span class="inline-flex items-center gap-1 font-bold px-2 py-1 rounded-md text-xs ${isLowStock ? 'bg-rose-50 text-rose-700 border border-rose-200 shadow-sm' : 'bg-slate-100 text-gray-800'}">
+                                            ${counterStock}
+                                            ${isLowStock ? '<span class="text-[10px] text-rose-500">⚠️</span>' : ''}
+                                        </span>
+                                    </td>
+                                `;
 
                             const tr = document.createElement('tr');
                             tr.setAttribute('data-med-id', med.medicine_id);
@@ -2172,12 +2256,7 @@
                                          <span>Kemasan: <strong class="text-gray-700 font-sans">${med.packaging ?? '-'}</strong></span>
                                      </div>
                                 </td>
-                                <td class="px-3 py-3 text-center align-middle bg-slate-50/70 border-x border-slate-100">
-                                     <span class="inline-flex items-center gap-1 font-bold px-2 py-1 rounded-md text-xs ${isLowStock ? 'bg-rose-50 text-rose-700 border border-rose-200 shadow-sm' : 'bg-slate-100 text-gray-800'}">
-                                         ${med.stocks}
-                                         ${isLowStock ? '<span class="text-[10px] text-rose-500">⚠️</span>' : ''}
-                                     </span>
-                                </td>
+                                ${stockCellsHtml}
                                 <td class="px-3 py-3 text-center align-middle font-medium text-gray-500">
                                      ${med.min_stock ?? 0}
                                 </td>

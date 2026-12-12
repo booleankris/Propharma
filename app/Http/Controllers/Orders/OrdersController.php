@@ -208,7 +208,9 @@ class OrdersController extends Controller
                     ->orderBy('id', 'desc')
                     ->get(['id', 'code', 'date']);
 
-                return view('orders.order', compact('order_code', 'now', 'd_price', 'd_ppn', 'd_total', 'order_id', 'otherDrafts'));
+                $isWarehouseStockScope = $this->resolveOrderStockScope($order)['is_warehouse'];
+
+                return view('orders.order', compact('order_code', 'now', 'd_price', 'd_ppn', 'd_total', 'order_id', 'otherDrafts', 'isWarehouseStockScope'));
             }
         }
 
@@ -633,7 +635,9 @@ class OrdersController extends Controller
         $now = Carbon::now()->format('d/m/Y');
         $order_code = $this->generateOrderCode();
 
-        return view('orders.order', compact('order_code', 'now'));
+        $isWarehouseStockScope = $this->resolveOrderStockScope(null)['is_warehouse'];
+
+        return view('orders.order', compact('order_code', 'now', 'isWarehouseStockScope'));
     }
 
     public function completeOrder(Request $request)
@@ -939,12 +943,14 @@ class OrdersController extends Controller
         // Exclude medicines already in this order
         $existingIds = OrderItems::where('order_id', $orderId)->pluck('medicine_id');
 
-        // Untuk cabang (non-gudang), stok real-time hanya dihitung dari medicine_transfer_items (Stok Etalase),
-        // BUKAN batches.stock (konsisten dengan Kartu Stock / StockLedgerService::calculateRealtimeStock).
+        // Samakan pembacaan stok Smart Order dengan Data Stok (StockDataReportService):
+        // hanya menjumlahkan stok positif (> 0) terpisah antara Gudang PMI (batches.stock)
+        // dan Pelayanan/Etalase (medicine_transfer_items.qty), mengabaikan batch/baris minus.
         $batchSub = $isWarehouse
-            ? \App\Models\Batches::selectRaw('COALESCE(SUM(stock), 0)')
+            ? \App\Models\Batches::selectRaw("COALESCE(SUM(CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2))), 0)")
                 ->whereColumn('batches.medicine_id', 'medicine_cart.medicine_id')
                 ->where('batches.pharmacy_id', $warehousePharmacyId)
+                ->whereRaw("CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2)) > 0")
             : null;
 
         $transferSub = \App\Models\MedicineTransferItems::selectRaw('COALESCE(SUM(medicine_transfer_items.qty), 0)')
@@ -952,6 +958,7 @@ class OrdersController extends Controller
             ->whereColumn('batches.medicine_id', 'medicine_cart.medicine_id')
             ->where('batches.pharmacy_id', $counterPharmacyId)
             ->where('medicine_transfer_items.status', 1)
+            ->where('medicine_transfer_items.qty', '>', 0)
             ->where(function ($q) {
                 $q->whereNull('medicine_transfer_items.source_type')
                   ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
@@ -1055,29 +1062,12 @@ class OrdersController extends Controller
             $salesAggMap = $salesAgg;
         }
 
-        $results->getCollection()->transform(function ($row) use ($salesAggMap, $isWarehouse) {
-            $totalStocks = ($isWarehouse ? (int) ($row->batch_stock ?? 0) : 0) + (int) ($row->transfer_stock ?? 0);
-            $medId = $row->medicine_id;
-            $sold1Month = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_1_month : 0;
-            $sold3Months = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_3_months : 0;
+        $results->getCollection()->transform(fn ($row) => $this->formatSmartMedicineRow($row, $salesAggMap, $isWarehouse));
 
-            return [
-                'medicine_id' => $row->medicine_id,
-                'code' => $row->code,
-                'name' => $row->name,
-                'packaging' => $row->packaging,
-                'unit' => $row->unit,
-                'content' => (float) ($row->content ?: 1),
-                'raw_price' => $row->raw_price,
-                'total_sold' => (int) $row->total_sold,
-                'min_stock' => $row->minimal_stock,
-                'stocks' => $totalStocks,
-                'sold_1_month' => $sold1Month,
-                'sold_3_months' => $sold3Months,
-            ];
-        });
+        $payload = $results->toArray();
+        $payload['is_warehouse'] = $isWarehouse;
 
-        return response()->json($results);
+        return response()->json($payload);
     }
 
     public function exportSmartMedicines(Request $request)
@@ -1112,27 +1102,9 @@ class OrdersController extends Controller
             }
         }
 
-        $exportItems = $allRows->map(function ($row) use ($salesAggMap, $isWarehouse) {
-            $totalStocks = ($isWarehouse ? (int) ($row->batch_stock ?? 0) : 0) + (int) ($row->transfer_stock ?? 0);
-            $medId = $row->medicine_id;
-            $sold1Month = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_1_month : 0;
-            $sold3Months = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_3_months : 0;
-
-            return [
-                'medicine_id' => $row->medicine_id,
-                'code' => $row->code,
-                'name' => $row->name,
-                'factory_name' => $row->factory_name ?: '-',
-                'packaging' => $row->packaging,
-                'content' => (float) ($row->content ?: 1),
-                'raw_price' => (float) ($row->raw_price ?? 0),
-                'total_sold' => (int) $row->total_sold,
-                'min_stock' => $row->minimal_stock,
-                'stocks' => $totalStocks,
-                'sold_1_month' => $sold1Month,
-                'sold_3_months' => $sold3Months,
-            ];
-        })->all();
+        $exportItems = $allRows
+            ->map(fn ($row) => $this->formatSmartMedicineRow($row, $salesAggMap, $isWarehouse, true))
+            ->all();
 
         $filters = [
             'date_from' => $dateFrom,
@@ -1141,11 +1113,46 @@ class OrdersController extends Controller
             'sort' => $sort,
             'pharmacy_name' => $pharmacy?->name ?? 'Apotek',
             'order_code' => $order?->code ?? '-',
+            'is_warehouse' => $isWarehouse,
         ];
 
         $filename = 'SMART_ORDER_' . ($order?->code ? $order->code . '_' : '') . $dateFrom . '_sd_' . $dateTo . '.xlsx';
 
         return Excel::download(new SmartOrderExport($exportItems, $filters), $filename);
+    }
+
+    private function formatSmartMedicineRow(object $row, $salesAggMap, bool $isWarehouse, bool $includeFactory = false): array
+    {
+        $storageStock = $isWarehouse ? (int) ($row->batch_stock ?? 0) : 0;
+        $counterStock = (int) ($row->transfer_stock ?? 0);
+        $totalStocks = $storageStock + $counterStock;
+        $medId = $row->medicine_id;
+        $sold1Month = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_1_month : 0;
+        $sold3Months = isset($salesAggMap[$medId]) ? (int) $salesAggMap[$medId]->sold_3_months : 0;
+
+        $formatted = [
+            'medicine_id' => $row->medicine_id,
+            'code' => $row->code,
+            'name' => $row->name,
+            'packaging' => $row->packaging,
+            'unit' => $row->unit,
+            'content' => (float) ($row->content ?: 1),
+            'raw_price' => (float) ($row->raw_price ?? 0),
+            'total_sold' => (int) $row->total_sold,
+            'min_stock' => $row->minimal_stock,
+            'is_warehouse' => $isWarehouse,
+            'storage_stock' => $storageStock,
+            'counter_stock' => $counterStock,
+            'stocks' => $totalStocks,
+            'sold_1_month' => $sold1Month,
+            'sold_3_months' => $sold3Months,
+        ];
+
+        if ($includeFactory) {
+            $formatted['factory_name'] = $row->factory_name ?: '-';
+        }
+
+        return $formatted;
     }
 
     public function exportSmartOrderRecap(Request $request)
@@ -1189,13 +1196,14 @@ class OrdersController extends Controller
         $salesAggRows = $salesAggQuery->get();
         $medicineIds = $salesAggRows->pluck('medicine_id')->filter()->unique()->values()->all();
 
-        $stockScopeLabel = $isWarehouse ? 'Gabungan Etalase & Gudang PMI' : 'Etalase Cabang';
+        $stockScopeLabel = $isWarehouse ? 'Stok Gudang & Stok Pelayanan PMI (Terpisah, Sesuai Data Stok)' : 'Etalase Cabang (Sesuai Data Stok)';
         $filters = [
             'pharmacy_name' => $pharmacy?->name ?? 'Apotek',
             'order_code' => $order?->code ?? '-',
             'stock_scope_label' => $stockScopeLabel,
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
+            'is_warehouse' => $isWarehouse,
         ];
 
         if (empty($medicineIds)) {
@@ -1205,9 +1213,14 @@ class OrdersController extends Controller
 
         $salesMap = $salesAggRows->keyBy('medicine_id');
 
-        // Stock Calculation (selaras dengan Kartu Stock / StockLedgerService):
+        // Samakan dengan Data Stok (StockDataReportService): stok terpisah positif (> 0)
         $stockScopePharmacyId = $isWarehouse ? $warehousePharmacyId : $pharmacyId;
-        $stockMap = app(StockLedgerService::class)->calculateRealtimeStockMap($medicineIds, $stockScopePharmacyId);
+        $splitStockMaps = app(\App\Services\StockDataReportService::class)->getSplitPositiveStockMaps(
+            $medicineIds,
+            $stockScopePharmacyId,
+            false,
+            $isWarehouse
+        );
 
         // Query Medicines with Factory
         $medicinesQuery = Medicines::query()
@@ -1233,12 +1246,13 @@ class OrdersController extends Controller
 
         $medicines = $medicinesQuery->get();
 
-        $items = $medicines->map(function ($med) use ($salesMap, $stockMap) {
+        $items = $medicines->map(function ($med) use ($salesMap, $splitStockMaps, $isWarehouse) {
             $medId = $med->id;
             $totalSoldRange = isset($salesMap[$medId]) ? (int) $salesMap[$medId]->total_sold : 0;
             $sold1M = isset($salesMap[$medId]) ? (int) $salesMap[$medId]->sold_1_month : 0;
             $sold3M = isset($salesMap[$medId]) ? (int) $salesMap[$medId]->sold_3_months : 0;
-            $totalStock = (int) ($stockMap[(int) $medId] ?? 0);
+            $storageStock = $isWarehouse ? (int) ($splitStockMaps['storage'][(int) $medId] ?? 0) : 0;
+            $counterStock = (int) ($splitStockMaps['counter'][(int) $medId] ?? 0);
 
             return [
                 'name' => $med->name,
@@ -1246,7 +1260,10 @@ class OrdersController extends Controller
                 'factory_name' => $med->factory_name,
                 'content' => (float) ($med->content ?: 1),
                 'raw_price' => (float) ($med->raw_price ?? 0),
-                'stocks' => $totalStock,
+                'is_warehouse' => $isWarehouse,
+                'storage_stock' => $storageStock,
+                'counter_stock' => $counterStock,
+                'stocks' => $storageStock + $counterStock,
                 'min_stock' => (int) ($med->minimal_stock ?? 0),
                 'total_sold' => $totalSoldRange,
                 'sold_1_month' => $sold1M,

@@ -48,6 +48,20 @@ class SmartOrderRecapExport extends DefaultValueBinder implements FromArray, Sho
 
     public function columnFormats(): array
     {
+        if ($this->isWarehouseScope()) {
+            return [
+                'C' => NumberFormat::FORMAT_TEXT,
+                'E' => '#,##0',
+                'F' => '#,##0',
+                'G' => '#,##0',
+                'H' => '#,##0',
+                'I' => '#,##0',
+                'J' => '#,##0',
+                'K' => '#,##0',
+                'L' => '#,##0',
+            ];
+        }
+
         return [
             'C' => NumberFormat::FORMAT_TEXT,
             'E' => '#,##0',
@@ -60,9 +74,15 @@ class SmartOrderRecapExport extends DefaultValueBinder implements FromArray, Sho
         ];
     }
 
+    private function isWarehouseScope(): bool
+    {
+        return !empty($this->filters['is_warehouse']);
+    }
+
     public function array(): array
     {
         $now = Carbon::now()->translatedFormat('d F Y H:i');
+        $isWarehouse = $this->isWarehouseScope();
         $pharmacyName = $this->filters['pharmacy_name'] ?? 'Apotek';
         $orderCode = $this->filters['order_code'] ?? '-';
         $stockScopeLabel = $this->filters['stock_scope_label'] ?? 'Sisa Stok';
@@ -73,33 +93,41 @@ class SmartOrderRecapExport extends DefaultValueBinder implements FromArray, Sho
             ? Carbon::parse($this->filters['date_to'])->format('d/m/Y')
             : '-';
 
+        $headers = [
+            'No.',
+            'Nama Obat',
+            'Kode Obat',
+            'Nama Pabrik',
+            'Isi',
+            'HNA',
+        ];
+        if ($isWarehouse) {
+            $headers[] = 'Stok Gudang';
+            $headers[] = 'Stok Pelayanan';
+        } else {
+            $headers[] = 'Sisa Stok';
+        }
+        array_push($headers, 'Min. Stok', 'Jual (Rentang)', 'Terjual 1 Bulan', 'Terjual 3 Bulan');
+
         $rows = [
             ['SMART ORDER - REKAPITULASI PENJUALAN & STOK PER PABRIK'],
             ["Apotek: {$pharmacyName} | No. Pesanan / SP: {$orderCode} | Cakupan Stok: {$stockScopeLabel}"],
             ["Rentang Tanggal: {$dateFromFmt} s/d {$dateToFmt} | Urutan: Nama Pabrik (A - Z) & Penjualan 3 Bulan Terbanyak"],
             ["Waktu Unduh: {$now} | Total: " . count($this->items) . ' obat'],
             [''], // Baris kosong pemisah
-            [
-                'No.',
-                'Nama Obat',
-                'Kode Obat',
-                'Nama Pabrik',
-                'Isi',
-                'HNA',
-                'Sisa Stok',
-                'Min. Stok',
-                'Jual (Rentang)',
-                'Terjual 1 Bulan',
-                'Terjual 3 Bulan',
-            ],
+            $headers,
         ];
 
         if (empty($this->items)) {
-            $rows[] = ['Tidak ada data barang dengan histori penjualan.', '', '', '', '', '', '', '', '', '', ''];
+            $emptyRow = array_fill(0, count($headers), '');
+            $emptyRow[0] = 'Tidak ada data barang dengan histori penjualan.';
+            $rows[] = $emptyRow;
             return $rows;
         }
 
         $no = 1;
+        $totalStorage = 0;
+        $totalCounter = 0;
         $totalCurrentStock = 0;
         $totalMinStock = 0;
         $totalSoldRange = 0;
@@ -107,47 +135,50 @@ class SmartOrderRecapExport extends DefaultValueBinder implements FromArray, Sho
         $totalSold3Months = 0;
 
         foreach ($this->items as $item) {
-            $currentStock = (int) ($item['stocks'] ?? 0);
+            $storageStock = (int) ($item['storage_stock'] ?? 0);
+            $counterStock = (int) ($item['counter_stock'] ?? $item['stocks'] ?? 0);
+            $currentStock = $isWarehouse ? ($storageStock + $counterStock) : $counterStock;
             $minStock = (int) ($item['min_stock'] ?? 0);
             $soldRange = (int) ($item['total_sold'] ?? 0);
             $sold1M = (int) ($item['sold_1_month'] ?? 0);
             $sold3M = (int) ($item['sold_3_months'] ?? 0);
 
+            $totalStorage += $storageStock;
+            $totalCounter += $counterStock;
             $totalCurrentStock += $currentStock;
             $totalMinStock += $minStock;
             $totalSoldRange += $soldRange;
             $totalSold1Month += $sold1M;
             $totalSold3Months += $sold3M;
 
-            $rows[] = [
+            $row = [
                 $no++,
                 (string) ($item['name'] ?? '-'),
                 (string) ($item['code'] ?? '-'),
                 (string) ($item['factory_name'] ?? 'Tanpa Pabrik'),
                 (float) ($item['content'] ?? 1),
                 (float) ($item['raw_price'] ?? 0),
-                $currentStock,
-                $minStock,
-                $soldRange,
-                $sold1M,
-                $sold3M,
             ];
+            if ($isWarehouse) {
+                $row[] = $storageStock;
+                $row[] = $counterStock;
+            } else {
+                $row[] = $currentStock;
+            }
+            array_push($row, $minStock, $soldRange, $sold1M, $sold3M);
+            $rows[] = $row;
         }
 
         // Summary row
-        $rows[] = [
-            '',
-            'TOTAL',
-            '',
-            '',
-            '',
-            '',
-            $totalCurrentStock,
-            $totalMinStock,
-            $totalSoldRange,
-            $totalSold1Month,
-            $totalSold3Months,
-        ];
+        $summaryRow = ['', 'TOTAL', '', '', '', ''];
+        if ($isWarehouse) {
+            $summaryRow[] = $totalStorage;
+            $summaryRow[] = $totalCounter;
+        } else {
+            $summaryRow[] = $totalCurrentStock;
+        }
+        array_push($summaryRow, $totalMinStock, $totalSoldRange, $totalSold1Month, $totalSold3Months);
+        $rows[] = $summaryRow;
 
         return $rows;
     }
@@ -156,7 +187,7 @@ class SmartOrderRecapExport extends DefaultValueBinder implements FromArray, Sho
     {
         $lastRow = $sheet->getHighestRow();
         $headerRow = $this->headerRow;
-        $lastCol = 'K';
+        $lastCol = $this->isWarehouseScope() ? 'L' : 'K';
 
         // Title styling
         foreach (range(1, 4) as $r) {

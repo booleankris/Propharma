@@ -48,7 +48,7 @@ class KeuanganReportService
             ->whereDate('payment_date', '<=', $endDate)
             ->where(function ($q) use ($drawerAccountId) {
                 $q->whereIn('payment_type', ['SALDO AWAL', 'BIAYA'])
-                    ->orWhereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'KREDIT', 'CASH', 'KONSINYASI'])
+                    ->orWhereIn('payment_type', ['PIUTANG', 'TAMBAHAN PIUTANG', 'PENDAPATAN', 'KREDIT', 'TAMBAHAN HUTANG', 'CASH', 'KONSINYASI'])
                     ->orWhere(function ($sub) use ($drawerAccountId) {
                         $sub->where('payment_type', 'JASA');
                         if ($drawerAccountId) {
@@ -71,10 +71,16 @@ class KeuanganReportService
             if (!$date || !isset($days[$date]) || $payment->payment_type === 'SALDO AWAL') continue;
             $amount = (float) $payment->amount;
             switch ($payment->payment_type) {
-                case 'PIUTANG': $days[$date]['piutang'] += $amount; break;
+                case 'PIUTANG':
+                case 'TAMBAHAN PIUTANG':
+                    $days[$date]['piutang'] += $amount;
+                    break;
                 case 'PENDAPATAN': $days[$date]['pendapatan_lain'] += $amount; break;
                 case 'KREDIT':
-                case 'KONSINYASI': $days[$date]['hutang_dagang'] += $amount; break;
+                case 'KONSINYASI':
+                case 'TAMBAHAN HUTANG':
+                    $days[$date]['hutang_dagang'] += $amount;
+                    break;
                 case 'CASH': $days[$date]['pembelian_cash'] += $amount; break;
                 case 'BIAYA':
                     $category = mb_strtolower((string) ($payment->expenseAccount?->category ?? ''));

@@ -36,33 +36,10 @@ class StockDataReportService
         $transferSourcePharmacyIds = $canSeeWarehouse ? [$warehouseId, $pmiPharmacyId] : [$pharmacyId];
         $hasDateFilter = ($startDate !== null || $endDate !== null);
 
-        // 1. Storage Stock (Gudang PMI) — hanya stok positif (> 0), abaikan batch minus
-        $storageStockMap = [];
-        if ($canSeeWarehouse) {
-            $storageStockMap = Batches::query()
-                ->when(!$allMedicines, fn($q) => $q->whereIn('medicine_id', $medicineIds))
-                ->where('pharmacy_id', $warehouseId)
-                ->whereRaw("CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2)) > 0")
-                ->selectRaw("medicine_id, COALESCE(SUM(CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2))), 0) as total")
-                ->groupBy('medicine_id')
-                ->pluck('total', 'medicine_id')
-                ->all();
-        }
-
-        // 2. Counter Stock (Pelayanan PMI / Etalase Cabang) — hanya qty positif (> 0), abaikan baris minus
-        $counterStockMap = MedicineTransferItems::join('batches', 'batches.id', '=', 'medicine_transfer_items.batches_id')
-            ->when(!$allMedicines, fn($q) => $q->whereIn('batches.medicine_id', $medicineIds))
-            ->where('batches.pharmacy_id', $counterPharmacyId)
-            ->where('medicine_transfer_items.status', 1)
-            ->where('medicine_transfer_items.qty', '>', 0)
-            ->where(function ($q) {
-                $q->whereNull('medicine_transfer_items.source_type')
-                  ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
-            })
-            ->selectRaw('batches.medicine_id, SUM(medicine_transfer_items.qty) as total')
-            ->groupBy('batches.medicine_id')
-            ->pluck('total', 'batches.medicine_id')
-            ->all();
+        // 1 & 2. Split Positive-Only Stocks (Gudang PMI storage vs Pelayanan PMI / Etalase Cabang)
+        $splitStocks = $this->getSplitPositiveStockMaps($medicineIds, $pharmacyId, $allMedicines, $canSeeWarehouse);
+        $storageStockMap = $splitStocks['storage'];
+        $counterStockMap = $splitStocks['counter'];
 
         // 3. Latest Opening Balances (SO-SALDO-AWAL) per (medicine_id, pharmacy_id)
         $openingByMed = [];
@@ -411,6 +388,72 @@ class StockDataReportService
         }
 
         return $result;
+    }
+
+    /**
+     * Hitung peta stok positif terpisah (Gudang PMI vs Pelayanan PMI / Etalase Cabang)
+     * menggunakan aturan Data Stok (abaikan baris/batch bersaldo minus).
+     *
+     * @param array<int|string> $medicineIds
+     * @return array{is_warehouse: bool, warehouse_pharmacy_id: int, counter_pharmacy_id: int, storage: array<int, float|int>, counter: array<int, float|int>}
+     */
+    public function getSplitPositiveStockMaps(
+        array $medicineIds,
+        int $pharmacyId,
+        bool $allMedicines = false,
+        ?bool $isWarehouseOverride = null
+    ): array {
+        $warehouseId = (int) getWarehousePharmacyId();
+        $pmiPharmacyId = 1;
+        $canSeeWarehouse = $isWarehouseOverride !== null
+            ? $isWarehouseOverride
+            : (bool) canAccessWarehouseStock($pharmacyId);
+        $counterPharmacyId = $canSeeWarehouse ? $pmiPharmacyId : $pharmacyId;
+        $ids = array_values(array_unique(array_filter(array_map('intval', $medicineIds))));
+
+        if (empty($ids) && !$allMedicines) {
+            return [
+                'is_warehouse' => $canSeeWarehouse,
+                'warehouse_pharmacy_id' => $warehouseId,
+                'counter_pharmacy_id' => $counterPharmacyId,
+                'storage' => [],
+                'counter' => [],
+            ];
+        }
+
+        $storageStockMap = [];
+        if ($canSeeWarehouse) {
+            $storageStockMap = Batches::query()
+                ->when(!$allMedicines, fn($q) => $q->whereIn('medicine_id', $ids))
+                ->where('pharmacy_id', $warehouseId)
+                ->whereRaw("CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2)) > 0")
+                ->selectRaw("medicine_id, COALESCE(SUM(CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2))), 0) as total")
+                ->groupBy('medicine_id')
+                ->pluck('total', 'medicine_id')
+                ->all();
+        }
+
+        $counterStockMap = MedicineTransferItems::join('batches', 'batches.id', '=', 'medicine_transfer_items.batches_id')
+            ->when(!$allMedicines, fn($q) => $q->whereIn('batches.medicine_id', $ids))
+            ->where('batches.pharmacy_id', $counterPharmacyId)
+            ->where('medicine_transfer_items.status', 1)
+            ->where('medicine_transfer_items.qty', '>', 0)
+            ->where(function ($q) {
+                $q->whereNull('medicine_transfer_items.source_type')
+                    ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
+            })
+            ->selectRaw('batches.medicine_id, SUM(medicine_transfer_items.qty) as total')
+            ->groupBy('batches.medicine_id')
+            ->pluck('total', 'batches.medicine_id')
+            ->all();
+
+        return [
+            'is_warehouse' => $canSeeWarehouse,
+            'warehouse_pharmacy_id' => $warehouseId,
+            'counter_pharmacy_id' => $counterPharmacyId,
+            'storage' => $storageStockMap,
+            'counter' => $counterStockMap,
+        ];
     }
 
     private function computeSignedLogDelta(object $log): int

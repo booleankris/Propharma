@@ -398,10 +398,18 @@ class OrderAndReceivingFlowTest extends TestCase
         $this->assertNotNull($itemInNtA);
         $this->assertEquals('BATCH-NTA', $itemInNtA->batch);
 
-        // B. Pindahkan item dari NT A ke NT B melalui moveRevisionItem
+        // B. Pindahkan item dari NT A ke NT B: faktur berbeda -> wajib konfirmasi (409)
+        $unconfirmed = $controller->moveRevisionItem(new \Illuminate\Http\Request([
+            'receiving_item_id' => $itemInNtA->id,
+            'target_details_id' => $ntB->id,
+        ]), $order->id);
+        $this->assertSame(409, $unconfirmed->getStatusCode());
+        $this->assertEquals($ntA->id, $itemInNtA->fresh()->receiving_details_id);
+
         $moveRequest = new \Illuminate\Http\Request([
             'receiving_item_id' => $itemInNtA->id,
             'target_details_id' => $ntB->id,
+            'confirm_different_invoice' => true,
         ]);
 
         $moveResponse = $controller->moveRevisionItem($moveRequest, $order->id);

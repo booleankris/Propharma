@@ -2925,7 +2925,7 @@ class FinanceController extends Controller
                     });
                 });
             })
-            ->whereIn('payment_type', ['BIAYA', 'CASH', 'KREDIT', 'KONSINYASI'])
+            ->whereIn('payment_type', ['BIAYA', 'CASH', 'KREDIT', 'KONSINYASI', 'TAMBAHAN HUTANG'])
             ->get();
         $expensesByAccount = [];
         $totalExpenses = 0.0;
@@ -3003,16 +3003,16 @@ class FinanceController extends Controller
                             ->whereHas('transaction', fn($transaction) => $transaction->where('pharmacy_id', $pharmacyId));
                     });
             })
-            ->whereIn('payment_type', ['PIUTANG', 'PENDAPATAN'])
+            ->whereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'TAMBAHAN PIUTANG'])
             ->get(['payment_type', 'amount']);
-        $periodReceivablePayments = (float) $periodReceipts->where('payment_type', 'PIUTANG')->sum('amount');
+        $periodReceivablePayments = (float) $periodReceipts->whereIn('payment_type', ['PIUTANG', 'TAMBAHAN PIUTANG'])->sum('amount');
         $periodOtherIncome = (float) $periodReceipts->where('payment_type', 'PENDAPATAN')->sum('amount');
         $periodSupplierPaymentsByType = ['cash' => 0.0, 'bank' => 0.0];
         $periodCreditSupplierPayments = (float) $periodPayments
-            ->where('payment_type', 'KREDIT')
+            ->whereIn('payment_type', ['KREDIT', 'TAMBAHAN HUTANG'])
             ->sum('amount');
         foreach ($periodPayments as $payment) {
-            if (in_array($payment->payment_type, ['KREDIT', 'KONSINYASI'], true)) {
+            if (in_array($payment->payment_type, ['KREDIT', 'KONSINYASI', 'TAMBAHAN HUTANG'], true)) {
                 $type = $payment->account?->account_type === 'bank' ? 'bank' : 'cash';
                 $periodSupplierPaymentsByType[$type] += (float) $payment->amount;
             }
@@ -3423,7 +3423,7 @@ class FinanceController extends Controller
      */
     protected function formatMutasiRow($p, $forcedAccountId = null): array
     {
-        $isMasuk = in_array($p->payment_type, ['PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true);
+        $isMasuk = in_array($p->payment_type, ['PIUTANG', 'TAMBAHAN PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true);
         $isSaldoAwal = $p->payment_type === 'SALDO AWAL';
         $isSetor = $p->payment_type === 'SETOR';
         $isTarikTunai = $p->payment_type === 'TARIK TUNAI';
@@ -3502,6 +3502,10 @@ class FinanceController extends Controller
                 $noDokumen = $doc;
             if (!$deskripsi)
                 $deskripsi = "Penerimaan piutang penjualan dari {$pihakTerkait}";
+        } elseif ($p->payment_type === 'TAMBAHAN PIUTANG') {
+            $pihakTerkait = $p->recipient ?: 'Pelanggan / Debitur';
+            if (!$deskripsi)
+                $deskripsi = "Penambahan pembayaran pelunasan piutang dari {$pihakTerkait}";
         } elseif ($p->payment_type === 'KREDIT') {
             $pihakTerkait = $p->openingInvoice?->creditor?->name
                 ?? ($p->openingInvoice?->creditor_code ?: null)
@@ -3512,6 +3516,10 @@ class FinanceController extends Controller
                 $noDokumen = $doc;
             if (!$deskripsi)
                 $deskripsi = "Pelunasan hutang pembelian ke {$pihakTerkait}";
+        } elseif ($p->payment_type === 'TAMBAHAN HUTANG') {
+            $pihakTerkait = $p->recipient ?: 'PBF / Vendor';
+            if (!$deskripsi)
+                $deskripsi = "Penambahan pembayaran pelunasan hutang ke {$pihakTerkait}";
         } elseif ($p->payment_type === 'CASH') {
             $pihakTerkait = $p->receivingDetail->creditor->name ?? ($p->receivingDetail->creditor_code ?? 'PBF / Vendor');
             $doc = $p->receivingDetail->invoice_number ?? $p->reference_number;
@@ -3621,7 +3629,7 @@ class FinanceController extends Controller
     protected function applyMutasiBranchScope($query, array $targetPharmacyIds)
     {
         return $query
-            ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF', 'RETUR'])
+            ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF', 'PENYESUAIAN HUTANG', 'PENYESUAIAN PIUTANG', 'RETUR'])
             ->where(function ($q) use ($targetPharmacyIds) {
                 $q
                     ->whereHas('receiving', function ($sub) use ($targetPharmacyIds) {
@@ -3654,7 +3662,7 @@ class FinanceController extends Controller
                     })
                     ->orWhere(function ($sub) use ($targetPharmacyIds) {
                         $sub
-                            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
+                            ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI', 'RETUR PENJUALAN', 'ONGKIR', 'JASA', 'TAMBAHAN HUTANG', 'TAMBAHAN PIUTANG'])
                             ->whereIn('pharmacy_id', $targetPharmacyIds);
                     })
                     ->orWhere('payment_type', 'SALDO AWAL')
@@ -3743,11 +3751,11 @@ class FinanceController extends Controller
             ];
         }
 
-        // 1. Inflows: PIUTANG, PENDAPATAN, PENJUALAN TUNAI, PENJUALAN NON TUNAI
+        // 1. Inflows: PIUTANG, TAMBAHAN PIUTANG, PENDAPATAN, PENJUALAN TUNAI, PENJUALAN NON TUNAI
         $regularInflowsQuery = FinancePayment::query()
             ->select('account_id', 'payment_type', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('account_id', $accountIds)
-            ->whereIn('payment_type', ['PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
+            ->whereIn('payment_type', ['PIUTANG', 'TAMBAHAN PIUTANG', 'PENDAPATAN', 'PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($regularInflowsQuery, $targetPharmacyIds);
         $regularInflows = $regularInflowsQuery->groupBy('account_id', 'payment_type')->get();
@@ -3761,7 +3769,7 @@ class FinanceController extends Controller
             $accountStats[$row->account_id]['txCount'] += (int) $row->total_count;
             if (in_array($row->payment_type, ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true)) {
                 $accountStats[$row->account_id]['sales_inflow'] += $amt;
-            } elseif ($row->payment_type === 'PIUTANG') {
+            } elseif (in_array($row->payment_type, ['PIUTANG', 'TAMBAHAN PIUTANG'], true)) {
                 $accountStats[$row->account_id]['piutang_inflow'] += $amt;
                 $accountStats[$row->account_id]['other_inflow'] += $amt;
             } else {
@@ -3770,11 +3778,11 @@ class FinanceController extends Controller
             }
         }
 
-        // 2. Outflows: KREDIT, CASH, KONSINYASI, BIAYA, RETUR PENJUALAN, ONGKIR, JASA
+        // 2. Outflows: KREDIT, TAMBAHAN HUTANG, CASH, KONSINYASI, BIAYA, RETUR PENJUALAN, ONGKIR, JASA
         $regularOutflowsQuery = FinancePayment::query()
             ->select('account_id', 'payment_type', DB::raw('SUM(amount) as total_amount'), DB::raw('COUNT(*) as total_count'))
             ->whereIn('account_id', $accountIds)
-            ->whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
+            ->whereIn('payment_type', ['KREDIT', 'TAMBAHAN HUTANG', 'CASH', 'KONSINYASI', 'BIAYA', 'RETUR PENJUALAN', 'ONGKIR', 'JASA'])
             ->whereBetween('payment_date', [$monthStart, $monthEnd]);
         $this->applyMutasiBranchScope($regularOutflowsQuery, $targetPharmacyIds);
         $regularOutflows = $regularOutflowsQuery->groupBy('account_id', 'payment_type')->get();
@@ -4795,9 +4803,10 @@ class FinanceController extends Controller
         $totalSaldoKasBank = (float) $this->branchKasBankAccountsQuery()->sum('balance');
         $accountsCount = $this->branchKasBankAccountsQuery()->count();
 
-        $kasMasukPiutang = (float) FinancePayment::where('payment_type', 'PIUTANG')
-            ->whereHas('transaction', function ($q) use ($targetPharmacyIds) {
-                $q->whereIn('pharmacy_id', $targetPharmacyIds);
+        $kasMasukPiutang = (float) FinancePayment::whereIn('payment_type', ['PIUTANG', 'TAMBAHAN PIUTANG'])
+            ->where(function ($q) use ($targetPharmacyIds) {
+                $q->whereHas('transaction', fn($sub) => $sub->whereIn('pharmacy_id', $targetPharmacyIds))
+                    ->orWhere(fn($sub) => $sub->whereNull('medicine_transaction_id')->whereIn('pharmacy_id', $targetPharmacyIds));
             })
             ->sum('amount');
         $kasMasukPenjualanTunai = (float) FinancePayment::where('payment_type', 'PENJUALAN TUNAI')
@@ -4811,9 +4820,10 @@ class FinanceController extends Controller
             ->sum('amount');
         $kasMasuk = $kasMasukPiutang + $kasMasukPendapatan + $kasMasukPenjualanTunai + $kasMasukPenjualanNonTunai;
 
-        $kasKeluarHutangCash = (float) FinancePayment::whereIn('payment_type', ['KREDIT', 'CASH', 'KONSINYASI'])
-            ->whereHas('receiving', function ($q) use ($targetPharmacyIds) {
-                $q->whereIn('pharmacy_id', $targetPharmacyIds);
+        $kasKeluarHutangCash = (float) FinancePayment::whereIn('payment_type', ['KREDIT', 'TAMBAHAN HUTANG', 'CASH', 'KONSINYASI'])
+            ->where(function ($q) use ($targetPharmacyIds) {
+                $q->whereHas('receiving', fn($sub) => $sub->whereIn('pharmacy_id', $targetPharmacyIds))
+                    ->orWhere(fn($sub) => $sub->whereNull('receiving_id')->whereIn('pharmacy_id', $targetPharmacyIds));
             })
             ->sum('amount');
 
@@ -5020,6 +5030,127 @@ class FinanceController extends Controller
         return (int) $account->id;
     }
 
+    private function parsePaymentAdjustmentAmount(bool $isCutoff, mixed $rawAdjustment): float
+    {
+        return $isCutoff ? 0.0 : round((float) ($rawAdjustment ?? 0), 2);
+    }
+
+    private function assertValidNetCashAmount(float $settlementTotal, float $adjustmentAmount): float
+    {
+        $netCash = round($settlementTotal + $adjustmentAmount, 2);
+        if ($netCash < 0) {
+            throw ValidationException::withMessages([
+                'adjustment_amount' => 'Total pembayaran setelah penambahan/pengurangan tidak boleh kurang dari Rp 0.',
+            ]);
+        }
+
+        return $netCash;
+    }
+
+    /**
+     * Alokasikan pengurangan pembayaran (adjustment < 0) ke baris faktur secara berurutan dari belakang
+     * sehingga SUM(cash) === totalTagihan + adjustment dan cash + non_cash === nominal tagihan faktur.
+     *
+     * @param  array<int, float>  $itemAmounts
+     * @return array<int, array{cash: float, non_cash: float}>
+     */
+    private function allocateSettlementReduction(array $itemAmounts, float $adjustmentAmount): array
+    {
+        $allocations = [];
+        foreach ($itemAmounts as $idx => $amt) {
+            $allocations[$idx] = ['cash' => round(max(0.0, (float) $amt), 2), 'non_cash' => 0.0];
+        }
+
+        if ($adjustmentAmount >= -0.004 || empty($allocations)) {
+            return $allocations;
+        }
+
+        $remainingReduction = round(abs($adjustmentAmount), 2);
+        for ($idx = count($itemAmounts) - 1; $idx >= 0 && $remainingReduction >= 0.005; $idx--) {
+            $itemAmt = $allocations[$idx]['cash'];
+            $nonCash = round(min($itemAmt, $remainingReduction), 2);
+            $allocations[$idx]['non_cash'] = $nonCash;
+            $allocations[$idx]['cash'] = round(max(0.0, $itemAmt - $nonCash), 2);
+            $remainingReduction = round(max(0.0, $remainingReduction - $nonCash), 2);
+        }
+
+        return $allocations;
+    }
+
+    private function formatAdjustmentNominal(float $value): string
+    {
+        $abs = abs($value);
+        return fmod($abs, 1) !== 0.0
+            ? number_format($abs, 2, ',', '.')
+            : number_format($abs, 0, ',', '.');
+    }
+
+    private function buildSettlementNotes(
+        string $baseNotes,
+        float $adjustmentAmount,
+        float $netCashAmount,
+        bool $isOutflow
+    ): ?string {
+        $notes = trim($baseNotes);
+        if (abs($adjustmentAmount) >= 0.005) {
+            $signPrefix = $adjustmentAmount > 0 ? '+Rp ' : '-Rp ';
+            $flowWord = $isOutflow ? 'Kas Keluar' : 'Kas Masuk';
+            $adjTag = "[Penambahan/Pengurangan: {$signPrefix}" . $this->formatAdjustmentNominal($adjustmentAmount)
+                . " | {$flowWord}: Rp " . $this->formatAdjustmentNominal($netCashAmount) . ']';
+            $notes = $notes !== '' ? ($notes . "\n" . $adjTag) : $adjTag;
+        }
+
+        return $notes !== '' ? $notes : null;
+    }
+
+    private function createSettlementRowEntries(
+        array $baseAttributes,
+        float $cashPart,
+        float $nonCashPart,
+        bool $isCutoff,
+        string $regularType,
+        string $cutoffType,
+        string $nonCashAdjustmentType
+    ): void {
+        if ($isCutoff) {
+            FinancePayment::create(array_merge($baseAttributes, [
+                'payment_type' => $cutoffType,
+                'amount' => round($cashPart + $nonCashPart, 2),
+            ]));
+            return;
+        }
+
+        if ($cashPart >= 0.005) {
+            FinancePayment::create(array_merge($baseAttributes, [
+                'payment_type' => $regularType,
+                'amount' => $cashPart,
+            ]));
+        }
+
+        if ($nonCashPart >= 0.005) {
+            $baseNotes = trim((string) ($baseAttributes['notes'] ?? ''));
+            $nonCashTag = '[Pengurangan Pembayaran Non-Kas]';
+            FinancePayment::create(array_merge($baseAttributes, [
+                'payment_type' => $nonCashAdjustmentType,
+                'amount' => $nonCashPart,
+                'notes' => $baseNotes !== '' ? ($baseNotes . "\n" . $nonCashTag) : $nonCashTag,
+            ]));
+        }
+    }
+
+    private function summarizeSettlementParties(array $partyNames, string $fallback): string
+    {
+        $unique = array_values(array_unique(array_filter(array_map(fn($v) => trim((string) $v), $partyNames))));
+        if (empty($unique)) {
+            return $fallback;
+        }
+        if (count($unique) <= 2) {
+            return implode(', ', $unique);
+        }
+
+        return implode(', ', array_slice($unique, 0, 2)) . ' (+' . (count($unique) - 2) . ' lainnya)';
+    }
+
     /**
      * Catat pembayaran faktur hutang dagang (Kredit).
      */
@@ -5032,6 +5163,7 @@ class FinanceController extends Controller
             'account_id' => $isCutoff ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
             'payment_date' => 'required|date',
             'amount' => 'required|numeric|gt:0',
+            'adjustment_amount' => 'nullable|numeric',
             'reference_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:500',
             'is_cutoff' => 'nullable|boolean',
@@ -5047,11 +5179,16 @@ class FinanceController extends Controller
             }
         }
 
+        $settlementAmount = round((float) $validated['amount'], 2);
+        $adjustment = $this->parsePaymentAdjustmentAmount($isCutoff, $validated['adjustment_amount'] ?? 0);
+        $netCashAmount = $this->assertValidNetCashAmount($settlementAmount, $adjustment);
+
         $openingId = FinanceOpeningInvoice::parseCompositeId($validated['receiving_detail_id']);
         if ($openingId !== null) {
             abort_unless(Schema::hasTable('finance_opening_invoices'), 404);
             $opening = FinanceOpeningInvoice::where('type', 'HUTANG')
                 ->whereIn('pharmacy_id', $this->getTargetPharmacyIds())
+                ->with('creditor:code,name')
                 ->findOrFail($openingId);
 
             $alreadyPaid = (float) FinancePayment::where('opening_invoice_id', $opening->id)
@@ -5059,7 +5196,7 @@ class FinanceController extends Controller
                 ->sum('amount');
             $sisaHutang = round(max(0, (float) $opening->amount - $alreadyPaid), 2);
 
-            if (round($validated['amount'], 2) > $sisaHutang) {
+            if ($settlementAmount > $sisaHutang) {
                 $formattedSisa = fmod($sisaHutang, 1) !== 0.0 ? number_format($sisaHutang, 2, ',', '.') : number_format($sisaHutang, 0, ',', '.');
                 return back()->withErrors(['amount' => 'Nominal pembayaran tidak boleh melebihi sisa tagihan (Rp ' . $formattedSisa . ').']);
             }
@@ -5067,28 +5204,45 @@ class FinanceController extends Controller
             $paymentAccountId = $isCutoff
                 ? $this->resolveCutoffReferenceAccountId($opening->pharmacy_id)
                 : $account->id;
-            $notes = trim((string) ($validated['notes'] ?? ''));
+            $rawNotes = trim((string) ($validated['notes'] ?? ''));
             if ($isCutoff) {
-                $notes = $notes !== ''
-                    ? (str_contains(strtolower($notes), 'cut-off') ? $notes : '[Pra-Cut-off] ' . $notes)
+                $finalNotes = $rawNotes !== ''
+                    ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
                     : 'Pelunasan Pra-Cut-off Saldo Awal Hutang (Tanpa Potong Kas & Bank)';
+            } else {
+                $finalNotes = $this->buildSettlementNotes($rawNotes, $adjustment, $netCashAmount, true);
             }
 
-            DB::transaction(function () use ($validated, $opening, $account, $paymentAccountId, $isCutoff, $notes) {
-                FinancePayment::create([
+            $allocation = $this->allocateSettlementReduction([$settlementAmount], $adjustment)[0];
+            $referenceNumber = $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null);
+
+            DB::transaction(function () use ($validated, $opening, $account, $paymentAccountId, $isCutoff, $finalNotes, $allocation, $adjustment, $netCashAmount, $referenceNumber) {
+                $this->createSettlementRowEntries([
                     'pharmacy_id' => $opening->pharmacy_id,
                     'opening_invoice_id' => $opening->id,
                     'account_id' => $paymentAccountId,
-                    'payment_type' => $isCutoff ? 'KREDIT CUTOFF' : 'KREDIT',
                     'payment_date' => $validated['payment_date'],
-                    'amount' => $validated['amount'],
-                    'reference_number' => $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null),
-                    'notes' => $notes !== '' ? $notes : null,
+                    'reference_number' => $referenceNumber,
+                    'notes' => $finalNotes,
                     'created_by' => Auth::id(),
-                ]);
+                ], $allocation['cash'], $allocation['non_cash'], $isCutoff, 'KREDIT', 'KREDIT CUTOFF', 'PENYESUAIAN HUTANG');
 
-                if (!$isCutoff && $account) {
-                    $account->decrement('balance', $validated['amount']);
+                if (!$isCutoff && $adjustment >= 0.005 && $account) {
+                    FinancePayment::create([
+                        'pharmacy_id' => $account->pharmacy_id ?: $opening->pharmacy_id,
+                        'account_id' => $account->id,
+                        'payment_type' => 'TAMBAHAN HUTANG',
+                        'payment_date' => $validated['payment_date'],
+                        'amount' => $adjustment,
+                        'recipient' => $opening->creditor?->name ?? ($opening->creditor_code ?: 'PBF / Vendor'),
+                        'reference_number' => $referenceNumber,
+                        'notes' => $finalNotes ?? 'Penambahan pembayaran pelunasan hutang dagang',
+                        'created_by' => Auth::id(),
+                    ]);
+                }
+
+                if (!$isCutoff && $account && $netCashAmount >= 0.005) {
+                    $account->decrement('balance', $netCashAmount);
                 }
             });
 
@@ -5098,16 +5252,8 @@ class FinanceController extends Controller
                 : 'Pembayaran tagihan saldo awal hutang dagang berhasil dicatat.');
         }
 
-        $detail = ReceivingDetails::with(['receiving_items', 'payments', 'receiving'])->findOrFail($validated['receiving_detail_id']);
+        $detail = ReceivingDetails::with(['receiving_items', 'payments', 'receiving', 'creditor:code,name,ppn_type'])->findOrFail($validated['receiving_detail_id']);
 
-        // Hitung total invoice
-        $subtotal = 0;
-        foreach ($detail->receiving_items as $item) {
-            $qty = (float) ($item->qty_received ?? 0);
-            $harga = (float) ($item->raw_price ?? ($item->order_items->price ?? 0));
-            $totalItem = (float) ($item->total ?? ($qty * $harga));
-            $subtotal += $totalItem;
-        }
         $ppnType = strtoupper(trim($detail->invoice_ppn ?? $detail->creditor?->ppn_type ?? 'TANPA'));
         $totalRetur = $this->getReceivingDetailReturTotal($detail);
 
@@ -5119,7 +5265,7 @@ class FinanceController extends Controller
         $netInvoice = $settlement['net_total'];
         $sisaHutang = $settlement['sisa'];
 
-        if (round($validated['amount'], 2) > $sisaHutang) {
+        if ($settlementAmount > $sisaHutang) {
             $formattedSisa = fmod($sisaHutang, 1) !== 0.0 ? number_format($sisaHutang, 2, ',', '.') : number_format($sisaHutang, 0, ',', '.');
             return back()->withErrors(['amount' => 'Nominal pembayaran tidak boleh melebihi sisa tagihan (Rp ' . $formattedSisa . ').']);
         }
@@ -5127,31 +5273,48 @@ class FinanceController extends Controller
         $paymentAccountId = $isCutoff
             ? $this->resolveCutoffReferenceAccountId($detail->receiving?->pharmacy_id)
             : $account->id;
-        $notes = trim((string) ($validated['notes'] ?? ''));
+        $rawNotes = trim((string) ($validated['notes'] ?? ''));
         if ($isCutoff) {
-            $notes = $notes !== ''
-                ? (str_contains(strtolower($notes), 'cut-off') ? $notes : '[Pra-Cut-off] ' . $notes)
+            $finalNotes = $rawNotes !== ''
+                ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
                 : 'Pelunasan Pra-Cut-off (Tanpa Potong Kas & Bank)';
+        } else {
+            $finalNotes = $this->buildSettlementNotes($rawNotes, $adjustment, $netCashAmount, true);
         }
 
-        DB::transaction(function () use ($validated, $detail, $account, $paymentAccountId, $isCutoff, $notes, $netInvoice) {
-            // 1. Simpan Payment
-            FinancePayment::create([
+        $allocation = $this->allocateSettlementReduction([$settlementAmount], $adjustment)[0];
+        $referenceNumber = $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null);
+
+        DB::transaction(function () use ($validated, $detail, $account, $paymentAccountId, $isCutoff, $finalNotes, $netInvoice, $allocation, $adjustment, $netCashAmount, $referenceNumber) {
+            // 1. Simpan Payment (beserta penyesuaian non-kas bila ada pengurangan)
+            $this->createSettlementRowEntries([
                 'pharmacy_id' => $detail->receiving?->pharmacy_id,
                 'receiving_id' => $detail->receiving_id,
                 'receiving_detail_id' => $detail->id,
                 'account_id' => $paymentAccountId,
-                'payment_type' => $isCutoff ? 'KREDIT CUTOFF' : 'KREDIT',
                 'payment_date' => $validated['payment_date'],
-                'amount' => $validated['amount'],
-                'reference_number' => $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null),
-                'notes' => $notes !== '' ? $notes : null,
+                'reference_number' => $referenceNumber,
+                'notes' => $finalNotes,
                 'created_by' => Auth::id(),
-            ]);
+            ], $allocation['cash'], $allocation['non_cash'], $isCutoff, 'KREDIT', 'KREDIT CUTOFF', 'PENYESUAIAN HUTANG');
 
-            // 2. Kurangi saldo akun Kas & Bank (hanya untuk pembayaran kas/bank reguler, bukan pra-cut-off)
-            if (!$isCutoff && $account) {
-                $account->decrement('balance', $validated['amount']);
+            if (!$isCutoff && $adjustment >= 0.005 && $account) {
+                FinancePayment::create([
+                    'pharmacy_id' => $account->pharmacy_id ?: $detail->receiving?->pharmacy_id,
+                    'account_id' => $account->id,
+                    'payment_type' => 'TAMBAHAN HUTANG',
+                    'payment_date' => $validated['payment_date'],
+                    'amount' => $adjustment,
+                    'recipient' => $detail->creditor?->name ?? ($detail->creditor_code ?: 'PBF / Vendor'),
+                    'reference_number' => $referenceNumber,
+                    'notes' => $finalNotes ?? 'Penambahan pembayaran pelunasan hutang dagang',
+                    'created_by' => Auth::id(),
+                ]);
+            }
+
+            // 2. Kurangi saldo akun Kas & Bank sesuai nominal kas/bank riil
+            if (!$isCutoff && $account && $netCashAmount >= 0.005) {
+                $account->decrement('balance', $netCashAmount);
             }
 
             // 3. Hitung akumulasi pembayaran yang sudah masuk
@@ -5398,7 +5561,7 @@ class FinanceController extends Controller
     {
         $payment = FinancePayment::findOrFail($id);
 
-        if (!in_array($payment->payment_type, ['KREDIT', 'PIUTANG'], true)) {
+        if (!in_array($payment->payment_type, ['KREDIT', 'PIUTANG', 'TAMBAHAN HUTANG', 'TAMBAHAN PIUTANG'], true)) {
             return back()->withErrors([
                 'payment_id' => 'Hanya pembayaran Hutang Dagang (KREDIT) dan Pelunasan Piutang (PIUTANG) non-cut-off yang dapat direvisi akunnya.',
             ]);
@@ -5465,7 +5628,7 @@ class FinanceController extends Controller
             $freshPayment->update($updatePayload);
 
             if ($currentOldAccountId !== (int) $newAccount->id) {
-                $isInflow = $freshPayment->payment_type === 'PIUTANG';
+                $isInflow = in_array($freshPayment->payment_type, ['PIUTANG', 'TAMBAHAN PIUTANG'], true);
                 $sign = $isInflow ? 1.0 : -1.0;
                 $amount = (float) $freshPayment->amount;
 
@@ -5497,6 +5660,7 @@ class FinanceController extends Controller
             'receiving_detail_ids.*' => 'required',
             'account_id' => $isCutoff ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
             'payment_date' => 'required|date',
+            'adjustment_amount' => 'nullable|numeric',
             'reference_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:500',
             'is_cutoff' => 'nullable|boolean',
@@ -5512,11 +5676,15 @@ class FinanceController extends Controller
         $cutoffAccountId = $isCutoff ? $this->resolveCutoffReferenceAccountId() : null;
         $targetPharmacyIds = $this->getTargetPharmacyIds();
         $hasOpeningTable = Schema::hasTable('finance_opening_invoices');
+        $adjustment = $this->parsePaymentAdjustmentAmount($isCutoff, $validated['adjustment_amount'] ?? 0);
 
-        $totalPaidAll = 0;
+        $totalSettlement = 0.0;
+        $netCashAmount = 0.0;
         $processedCount = 0;
 
-        DB::transaction(function () use ($validated, $account, $isCutoff, $cutoffAccountId, $targetPharmacyIds, $hasOpeningTable, &$totalPaidAll, &$processedCount) {
+        DB::transaction(function () use ($validated, $account, $isCutoff, $cutoffAccountId, $targetPharmacyIds, $hasOpeningTable, $adjustment, &$totalSettlement, &$netCashAmount, &$processedCount) {
+            $targets = [];
+
             foreach ($validated['receiving_detail_ids'] as $detailId) {
                 $openingId = FinanceOpeningInvoice::parseCompositeId($detailId);
                 if ($openingId !== null) {
@@ -5525,6 +5693,7 @@ class FinanceController extends Controller
                     }
                     $opening = FinanceOpeningInvoice::where('type', 'HUTANG')
                         ->whereIn('pharmacy_id', $targetPharmacyIds)
+                        ->with('creditor:code,name')
                         ->find($openingId);
                     if (!$opening) {
                         continue;
@@ -5537,44 +5706,23 @@ class FinanceController extends Controller
                         continue;
                     }
 
-                    $rawNotes = trim((string) ($validated['notes'] ?? ''));
-                    $finalNotes = $isCutoff
-                        ? ($rawNotes !== '' ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes) : 'Pelunasan Pra-Cut-off Massal Saldo Awal Hutang (Tanpa Potong Kas & Bank)')
-                        : ($rawNotes !== '' ? ($rawNotes . ' (Pelunasan Massal)') : ('Pelunasan Massal via ' . $account->name));
-
-                    FinancePayment::create([
+                    $targets[] = [
+                        'kind' => 'opening',
+                        'model' => $opening,
+                        'remaining' => $remaining,
                         'pharmacy_id' => $opening->pharmacy_id,
-                        'opening_invoice_id' => $opening->id,
-                        'account_id' => $isCutoff ? $cutoffAccountId : $account->id,
-                        'payment_type' => $isCutoff ? 'KREDIT CUTOFF' : 'KREDIT',
-                        'payment_date' => $validated['payment_date'],
-                        'amount' => $remaining,
-                        'reference_number' => $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null),
-                        'notes' => $finalNotes,
-                        'created_by' => Auth::id(),
-                    ]);
-
-                    $totalPaidAll += $remaining;
-                    $processedCount++;
+                        'party' => $opening->creditor?->name ?? ($opening->creditor_code ?: 'PBF / Vendor'),
+                    ];
                     continue;
                 }
 
-                $detail = ReceivingDetails::with(['receiving_items', 'payments', 'receiving'])->find($detailId);
-                if (!$detail || $detail->invoice_payment !== 'KREDIT')
+                $detail = ReceivingDetails::with(['receiving_items', 'payments', 'receiving', 'creditor:code,name,ppn_type'])->find($detailId);
+                if (!$detail || $detail->invoice_payment !== 'KREDIT') {
                     continue;
-
-                // Hitung total invoice
-                $subtotal = 0;
-                foreach ($detail->receiving_items as $item) {
-                    $qty = (float) ($item->qty_received ?? 0);
-                    $harga = (float) ($item->raw_price ?? ($item->order_items->price ?? 0));
-                    $totalItem = (float) ($item->total ?? ($qty * $harga));
-                    $subtotal += $totalItem;
                 }
+
                 $ppnType = strtoupper(trim($detail->invoice_ppn ?? $detail->creditor?->ppn_type ?? 'TANPA'));
                 $totalRetur = $this->getReceivingDetailReturTotal($detail);
-
-                // Hitung sisa yang belum terbayar (termasuk toleransi faktur lunas dengan rumus per-item lama)
                 $alreadyPaid = (float) FinancePayment::where('receiving_detail_id', $detail->id)
                     ->where('payment_type', '!=', 'RETUR')
                     ->sum('amount');
@@ -5588,42 +5736,104 @@ class FinanceController extends Controller
                     continue;
                 }
 
-                $rawNotes = trim((string) ($validated['notes'] ?? ''));
-                $finalNotes = $isCutoff
-                    ? ($rawNotes !== '' ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes) : 'Pelunasan Pra-Cut-off Massal (Tanpa Potong Kas & Bank)')
-                    : ($rawNotes !== '' ? ($rawNotes . ' (Pelunasan Massal)') : ('Pelunasan Massal via ' . $account->name));
-
-                FinancePayment::create([
+                $targets[] = [
+                    'kind' => 'detail',
+                    'model' => $detail,
+                    'remaining' => $remaining,
                     'pharmacy_id' => $detail->receiving?->pharmacy_id,
-                    'receiving_id' => $detail->receiving_id,
-                    'receiving_detail_id' => $detail->id,
+                    'party' => $detail->creditor?->name ?? ($detail->creditor_code ?: 'PBF / Vendor'),
+                ];
+            }
+
+            if (empty($targets)) {
+                return;
+            }
+
+            $totalSettlement = round(array_sum(array_column($targets, 'remaining')), 2);
+            $netCashAmount = $this->assertValidNetCashAmount($totalSettlement, $adjustment);
+            $allocations = $this->allocateSettlementReduction(array_column($targets, 'remaining'), $adjustment);
+
+            $rawNotes = trim((string) ($validated['notes'] ?? ''));
+            $referenceNumber = $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null);
+
+            foreach ($targets as $idx => $target) {
+                $alloc = $allocations[$idx];
+                $isOpening = $target['kind'] === 'opening';
+                if ($isCutoff) {
+                    $defaultCutoffNote = $isOpening
+                        ? 'Pelunasan Pra-Cut-off Massal Saldo Awal Hutang (Tanpa Potong Kas & Bank)'
+                        : 'Pelunasan Pra-Cut-off Massal (Tanpa Potong Kas & Bank)';
+                    $finalNotes = $rawNotes !== ''
+                        ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
+                        : $defaultCutoffNote;
+                } else {
+                    $baseNote = $rawNotes !== '' ? ($rawNotes . ' (Pelunasan Massal)') : ('Pelunasan Massal via ' . $account->name);
+                    $finalNotes = $this->buildSettlementNotes($baseNote, $adjustment, $netCashAmount, true);
+                }
+
+                $payload = [
+                    'pharmacy_id' => $target['pharmacy_id'],
                     'account_id' => $isCutoff ? $cutoffAccountId : $account->id,
-                    'payment_type' => $isCutoff ? 'KREDIT CUTOFF' : 'KREDIT',
                     'payment_date' => $validated['payment_date'],
-                    'amount' => $remaining,
-                    'reference_number' => $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-HUTANG' : null),
+                    'reference_number' => $referenceNumber,
+                    'notes' => $finalNotes,
+                    'created_by' => Auth::id(),
+                ];
+
+                if ($isOpening) {
+                    $payload['opening_invoice_id'] = $target['model']->id;
+                } else {
+                    $detail = $target['model'];
+                    $payload['receiving_id'] = $detail->receiving_id;
+                    $payload['receiving_detail_id'] = $detail->id;
+                }
+
+                $this->createSettlementRowEntries(
+                    $payload,
+                    $alloc['cash'],
+                    $alloc['non_cash'],
+                    $isCutoff,
+                    'KREDIT',
+                    'KREDIT CUTOFF',
+                    'PENYESUAIAN HUTANG'
+                );
+
+                if (!$isOpening && $target['model']->receiving) {
+                    $target['model']->receiving->update(['status' => 3]);
+                }
+
+                $processedCount++;
+            }
+
+            if (!$isCutoff && $adjustment >= 0.005 && $account) {
+                $baseNote = $rawNotes !== '' ? ($rawNotes . ' (Pelunasan Massal)') : ('Pelunasan Massal via ' . $account->name);
+                $finalNotes = $this->buildSettlementNotes($baseNote, $adjustment, $netCashAmount, true);
+                FinancePayment::create([
+                    'pharmacy_id' => $account->pharmacy_id ?: ($targets[0]['pharmacy_id'] ?? getActivePharmacyId()),
+                    'account_id' => $account->id,
+                    'payment_type' => 'TAMBAHAN HUTANG',
+                    'payment_date' => $validated['payment_date'],
+                    'amount' => $adjustment,
+                    'recipient' => $this->summarizeSettlementParties(array_column($targets, 'party'), 'PBF / Vendor'),
+                    'reference_number' => $referenceNumber,
                     'notes' => $finalNotes,
                     'created_by' => Auth::id(),
                 ]);
-
-                $totalPaidAll += $remaining;
-                $processedCount++;
-
-                if ($detail->receiving) {
-                    $detail->receiving->update(['status' => 3]);
-                }
             }
 
-            if (!$isCutoff && $account && $totalPaidAll > 0) {
-                $account->decrement('balance', $totalPaidAll);
+            if (!$isCutoff && $account && $netCashAmount >= 0.005) {
+                $account->decrement('balance', $netCashAmount);
             }
         });
 
         $this->clearStatsCache();
-        $formattedTotal = number_format($totalPaidAll, 0, ',', '.');
+        $formattedTotal = number_format($totalSettlement, 0, ',', '.');
+        $formattedNet = number_format($netCashAmount, 0, ',', '.');
         return back()->with('success', $isCutoff
             ? "Berhasil melunasi pra-cut-off {$processedCount} faktur hutang dagang sebesar Rp {$formattedTotal} (tanpa memotong Kas & Bank)."
-            : "Berhasil melunasi {$processedCount} faktur hutang dagang sebesar Rp {$formattedTotal} via {$account->name}.");
+            : (abs($adjustment) >= 0.005
+                ? "Berhasil melunasi {$processedCount} faktur hutang dagang sebesar Rp {$formattedTotal} (Kas & Bank keluar Rp {$formattedNet} via {$account->name})."
+                : "Berhasil melunasi {$processedCount} faktur hutang dagang sebesar Rp {$formattedTotal} via {$account->name}."));
     }
 
     /**
@@ -6148,6 +6358,7 @@ class FinanceController extends Controller
             'account_id' => $isCutoff ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
             'payment_date' => 'required|date',
             'amount' => 'required|numeric|gt:0',
+            'adjustment_amount' => 'nullable|numeric',
             'reference_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:500',
             'is_cutoff' => 'nullable|boolean',
@@ -6162,11 +6373,16 @@ class FinanceController extends Controller
             }
         }
 
+        $settlementAmount = round((float) $validated['amount'], 2);
+        $adjustment = $this->parsePaymentAdjustmentAmount($isCutoff, $validated['adjustment_amount'] ?? 0);
+        $netCashAmount = $this->assertValidNetCashAmount($settlementAmount, $adjustment);
+
         $openingId = FinanceOpeningInvoice::parseCompositeId($validated['medicine_transaction_id']);
         if ($openingId !== null) {
             abort_unless(Schema::hasTable('finance_opening_invoices'), 404);
             $opening = FinanceOpeningInvoice::where('type', 'PIUTANG')
                 ->whereIn('pharmacy_id', $this->getTargetPharmacyIds())
+                ->with('debtor:id,name')
                 ->findOrFail($openingId);
 
             $totalTerbayarExisting = (float) FinancePayment::where('opening_invoice_id', $opening->id)
@@ -6174,7 +6390,7 @@ class FinanceController extends Controller
                 ->sum('amount');
             $sisa = round(max(0, (float) $opening->amount - $totalTerbayarExisting), 2);
 
-            if (round($validated['amount'], 2) > $sisa) {
+            if ($settlementAmount > $sisa) {
                 $formattedSisa = fmod($sisa, 1) !== 0.0 ? number_format($sisa, 2, ',', '.') : number_format($sisa, 0, ',', '.');
                 return back()->withErrors(['amount' => 'Nominal pembayaran tidak boleh melebihi sisa tagihan piutang (Rp ' . $formattedSisa . ').']);
             }
@@ -6182,29 +6398,46 @@ class FinanceController extends Controller
             $paymentAccountId = $isCutoff
                 ? $this->resolveCutoffReferenceAccountId($opening->pharmacy_id)
                 : $account->id;
-            $notes = trim((string) ($validated['notes'] ?? ''));
+            $rawNotes = trim((string) ($validated['notes'] ?? ''));
             if ($isCutoff) {
-                $notes = $notes !== ''
-                    ? (str_contains(strtolower($notes), 'cut-off') ? $notes : '[Pra-Cut-off] ' . $notes)
+                $finalNotes = $rawNotes !== ''
+                    ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
                     : 'Pelunasan Pra-Cut-off Saldo Awal Piutang (Tanpa Tambah Kas & Bank)';
+            } else {
+                $finalNotes = $this->buildSettlementNotes($rawNotes, $adjustment, $netCashAmount, false);
             }
+
+            $allocation = $this->allocateSettlementReduction([$settlementAmount], $adjustment)[0];
+            $referenceNumber = $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-PIUTANG' : null);
 
             DB::beginTransaction();
             try {
-                FinancePayment::create([
+                $this->createSettlementRowEntries([
                     'pharmacy_id' => $opening->pharmacy_id,
                     'opening_invoice_id' => $opening->id,
                     'account_id' => $paymentAccountId,
-                    'payment_type' => $isCutoff ? 'PIUTANG CUTOFF' : 'PIUTANG',
                     'payment_date' => $validated['payment_date'],
-                    'amount' => $validated['amount'],
-                    'reference_number' => $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-PIUTANG' : null),
-                    'notes' => $notes !== '' ? $notes : null,
+                    'reference_number' => $referenceNumber,
+                    'notes' => $finalNotes,
                     'created_by' => Auth::id(),
-                ]);
+                ], $allocation['cash'], $allocation['non_cash'], $isCutoff, 'PIUTANG', 'PIUTANG CUTOFF', 'PENYESUAIAN PIUTANG');
 
-                if (!$isCutoff && $account) {
-                    $account->increment('balance', $validated['amount']);
+                if (!$isCutoff && $adjustment >= 0.005 && $account) {
+                    FinancePayment::create([
+                        'pharmacy_id' => $account->pharmacy_id ?: $opening->pharmacy_id,
+                        'account_id' => $account->id,
+                        'payment_type' => 'TAMBAHAN PIUTANG',
+                        'payment_date' => $validated['payment_date'],
+                        'amount' => $adjustment,
+                        'recipient' => $opening->debtor?->name ?? 'Debitur Umum',
+                        'reference_number' => $referenceNumber,
+                        'notes' => $finalNotes ?? 'Penambahan pembayaran pelunasan piutang',
+                        'created_by' => Auth::id(),
+                    ]);
+                }
+
+                if (!$isCutoff && $account && $netCashAmount >= 0.005) {
+                    $account->increment('balance', $netCashAmount);
                 }
 
                 DB::commit();
@@ -6218,7 +6451,7 @@ class FinanceController extends Controller
             }
         }
 
-        $tx = MedicineTransactions::with(['payments', 'returs'])->findOrFail($validated['medicine_transaction_id']);
+        $tx = MedicineTransactions::with(['payments', 'returs', 'debtors:id,name', 'patients:id,name'])->findOrFail($validated['medicine_transaction_id']);
 
         $totalRetur = (float) $tx->returs->sum('total_retur');
         $totalTerbayarExisting = (float) $tx->payments->sum('amount');
@@ -6226,7 +6459,7 @@ class FinanceController extends Controller
         $netNominal = max(0, $totalNominal - $totalRetur);
         $sisa = round(max(0, $netNominal - $totalTerbayarExisting), 2);
 
-        if (round($validated['amount'], 2) > $sisa) {
+        if ($settlementAmount > $sisa) {
             $formattedSisa = fmod($sisa, 1) !== 0.0 ? number_format($sisa, 2, ',', '.') : number_format($sisa, 0, ',', '.');
             return back()->withErrors(['amount' => 'Nominal pembayaran tidak boleh melebihi sisa tagihan piutang (Rp ' . $formattedSisa . ').']);
         }
@@ -6234,34 +6467,51 @@ class FinanceController extends Controller
         $paymentAccountId = $isCutoff
             ? $this->resolveCutoffReferenceAccountId($tx->pharmacy_id)
             : $account->id;
-        $notes = trim((string) ($validated['notes'] ?? ''));
+        $rawNotes = trim((string) ($validated['notes'] ?? ''));
         if ($isCutoff) {
-            $notes = $notes !== ''
-                ? (str_contains(strtolower($notes), 'cut-off') ? $notes : '[Pra-Cut-off] ' . $notes)
+            $finalNotes = $rawNotes !== ''
+                ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
                 : 'Pelunasan Pra-Cut-off Piutang (Tanpa Tambah Kas & Bank)';
+        } else {
+            $finalNotes = $this->buildSettlementNotes($rawNotes, $adjustment, $netCashAmount, false);
         }
+
+        $allocation = $this->allocateSettlementReduction([$settlementAmount], $adjustment)[0];
+        $referenceNumber = $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-PIUTANG' : null);
 
         DB::beginTransaction();
         try {
-            FinancePayment::create([
+            $this->createSettlementRowEntries([
                 'pharmacy_id' => $tx->pharmacy_id,
                 'medicine_transaction_id' => $tx->id,
                 'account_id' => $paymentAccountId,
-                'payment_type' => $isCutoff ? 'PIUTANG CUTOFF' : 'PIUTANG',
                 'payment_date' => $validated['payment_date'],
-                'amount' => $validated['amount'],
-                'reference_number' => $validated['reference_number'] ?? ($isCutoff ? 'CUTOFF-PIUTANG' : null),
-                'notes' => $notes !== '' ? $notes : null,
+                'reference_number' => $referenceNumber,
+                'notes' => $finalNotes,
                 'created_by' => Auth::id(),
-            ]);
+            ], $allocation['cash'], $allocation['non_cash'], $isCutoff, 'PIUTANG', 'PIUTANG CUTOFF', 'PENYESUAIAN PIUTANG');
 
-            $newTotalPaid = round($totalTerbayarExisting + $validated['amount'], 2);
+            if (!$isCutoff && $adjustment >= 0.005 && $account) {
+                FinancePayment::create([
+                    'pharmacy_id' => $account->pharmacy_id ?: $tx->pharmacy_id,
+                    'account_id' => $account->id,
+                    'payment_type' => 'TAMBAHAN PIUTANG',
+                    'payment_date' => $validated['payment_date'],
+                    'amount' => $adjustment,
+                    'recipient' => $tx->debtors?->name ?? ($tx->patients?->name ?? 'Pelanggan Umum'),
+                    'reference_number' => $referenceNumber,
+                    'notes' => $finalNotes ?? 'Penambahan pembayaran pelunasan piutang',
+                    'created_by' => Auth::id(),
+                ]);
+            }
+
+            $newTotalPaid = round($totalTerbayarExisting + $settlementAmount, 2);
             $tx->paid = (string) $newTotalPaid;
             $tx->save();
 
-            // Tambah saldo akun Kas & Bank (hanya untuk penerimaan kas/bank reguler, bukan pra-cut-off)
-            if (!$isCutoff && $account) {
-                $account->increment('balance', $validated['amount']);
+            // Tambah saldo akun Kas & Bank sesuai nominal kas/bank riil
+            if (!$isCutoff && $account && $netCashAmount >= 0.005) {
+                $account->increment('balance', $netCashAmount);
             }
 
             DB::commit();
@@ -6295,6 +6545,7 @@ class FinanceController extends Controller
             'transaction_ids.*' => 'required',
             'account_id' => $isCutoff ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
             'payment_date' => 'required|date',
+            'adjustment_amount' => 'nullable|numeric',
             'reference_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:500',
             'is_cutoff' => 'nullable|boolean',
@@ -6313,6 +6564,7 @@ class FinanceController extends Controller
             }
         }
         $cutoffAccountId = $isCutoff ? $this->resolveCutoffReferenceAccountId() : null;
+        $adjustment = $this->parsePaymentAdjustmentAmount($isCutoff, $validated['adjustment_amount'] ?? 0);
 
         $openingIds = [];
         $txIds = [];
@@ -6326,54 +6578,41 @@ class FinanceController extends Controller
         }
 
         $transactions = !empty($txIds)
-            ? MedicineTransactions::with(['payments', 'returs'])->whereIn('id', $txIds)->get()
+            ? MedicineTransactions::with(['payments', 'returs', 'debtors:id,name', 'patients:id,name'])->whereIn('id', $txIds)->get()
             : collect();
         $openingInvoices = (!empty($openingIds) && Schema::hasTable('finance_opening_invoices'))
             ? FinanceOpeningInvoice::where('type', 'PIUTANG')
                 ->whereIn('pharmacy_id', $this->getTargetPharmacyIds())
+                ->with('debtor:id,name')
                 ->whereIn('id', $openingIds)
                 ->get()
             : collect();
 
+        $totalSettlement = 0.0;
+        $netCashAmount = 0.0;
+        $processedCount = 0;
+
         DB::beginTransaction();
         try {
-            $processedCount = 0;
+            $targets = [];
             foreach ($transactions as $tx) {
                 $totalRetur = (float) $tx->returs->sum('total_retur');
                 $totalPaid = (float) $tx->payments->sum('amount');
                 $totalNominal = (float) $tx->subtotal;
                 $netNominal = max(0, $totalNominal - $totalRetur);
                 $sisa = round(max(0, $netNominal - $totalPaid), 2);
-
-                if ($sisa < 0.005)
+                if ($sisa < 0.005) {
                     continue;
-
-                $rawNotes = trim((string) ($validated['notes'] ?? ''));
-                $finalNotes = $isCutoff
-                    ? ($rawNotes !== '' ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes) : 'Pelunasan Pra-Cut-off Massal Piutang (Tanpa Tambah Kas & Bank)')
-                    : ($rawNotes ?: 'Pelunasan massal piutang penjualan');
-
-                FinancePayment::create([
-                    'pharmacy_id' => $tx->pharmacy_id,
-                    'medicine_transaction_id' => $tx->id,
-                    'account_id' => $isCutoff ? $cutoffAccountId : $account->id,
-                    'payment_type' => $isCutoff ? 'PIUTANG CUTOFF' : 'PIUTANG',
-                    'payment_date' => $validated['payment_date'],
-                    'amount' => $sisa,
-                    'reference_number' => $validated['reference_number'] ?: ($isCutoff ? 'CUTOFF-PIUTANG' : ('BULK-PIUTANG-' . date('YmdHis'))),
-                    'notes' => $finalNotes,
-                    'created_by' => Auth::id(),
-                ]);
-
-                $tx->paid = (string) round($totalPaid + $sisa, 2);
-                $tx->save();
-
-                // Tambah saldo akun Kas & Bank (hanya untuk penerimaan reguler)
-                if (!$isCutoff && $account) {
-                    $account->increment('balance', $sisa);
                 }
 
-                $processedCount++;
+                $targets[] = [
+                    'kind' => 'tx',
+                    'model' => $tx,
+                    'remaining' => $sisa,
+                    'total_paid_existing' => $totalPaid,
+                    'pharmacy_id' => $tx->pharmacy_id,
+                    'party' => $tx->debtors?->name ?? ($tx->patients?->name ?? 'Pelanggan Umum'),
+                ];
             }
 
             foreach ($openingInvoices as $opening) {
@@ -6381,41 +6620,112 @@ class FinanceController extends Controller
                     ->where('payment_type', '!=', 'RETUR')
                     ->sum('amount');
                 $sisa = round(max(0, (float) $opening->amount - $totalPaid), 2);
-
                 if ($sisa < 0.005) {
                     continue;
                 }
 
-                $rawNotes = trim((string) ($validated['notes'] ?? ''));
-                $finalNotes = $isCutoff
-                    ? ($rawNotes !== '' ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes) : 'Pelunasan Pra-Cut-off Massal Saldo Awal Piutang (Tanpa Tambah Kas & Bank)')
-                    : ($rawNotes ?: 'Pelunasan massal saldo awal piutang');
-
-                FinancePayment::create([
+                $targets[] = [
+                    'kind' => 'opening',
+                    'model' => $opening,
+                    'remaining' => $sisa,
+                    'total_paid_existing' => $totalPaid,
                     'pharmacy_id' => $opening->pharmacy_id,
-                    'opening_invoice_id' => $opening->id,
-                    'account_id' => $isCutoff ? $cutoffAccountId : $account->id,
-                    'payment_type' => $isCutoff ? 'PIUTANG CUTOFF' : 'PIUTANG',
-                    'payment_date' => $validated['payment_date'],
-                    'amount' => $sisa,
-                    'reference_number' => $validated['reference_number'] ?: ($isCutoff ? 'CUTOFF-PIUTANG' : ('BULK-PIUTANG-' . date('YmdHis'))),
-                    'notes' => $finalNotes,
-                    'created_by' => Auth::id(),
-                ]);
+                    'party' => $opening->debtor?->name ?? 'Debitur Umum',
+                ];
+            }
 
-                if (!$isCutoff && $account) {
-                    $account->increment('balance', $sisa);
+            if (!empty($targets)) {
+                $totalSettlement = round(array_sum(array_column($targets, 'remaining')), 2);
+                $netCashAmount = $this->assertValidNetCashAmount($totalSettlement, $adjustment);
+                $allocations = $this->allocateSettlementReduction(array_column($targets, 'remaining'), $adjustment);
+                $rawNotes = trim((string) ($validated['notes'] ?? ''));
+                $bulkRef = ($validated['reference_number'] ?? '') !== ''
+                    ? $validated['reference_number']
+                    : ($isCutoff ? 'CUTOFF-PIUTANG' : ('BULK-PIUTANG-' . date('YmdHis')));
+
+                foreach ($targets as $idx => $target) {
+                    $alloc = $allocations[$idx];
+                    $isOpening = $target['kind'] === 'opening';
+                    if ($isCutoff) {
+                        $defaultCutoffNote = $isOpening
+                            ? 'Pelunasan Pra-Cut-off Massal Saldo Awal Piutang (Tanpa Tambah Kas & Bank)'
+                            : 'Pelunasan Pra-Cut-off Massal Piutang (Tanpa Tambah Kas & Bank)';
+                        $finalNotes = $rawNotes !== ''
+                            ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
+                            : $defaultCutoffNote;
+                    } else {
+                        $baseNote = $rawNotes !== '' ? $rawNotes : ($isOpening ? 'Pelunasan massal saldo awal piutang' : 'Pelunasan massal piutang penjualan');
+                        $finalNotes = $this->buildSettlementNotes($baseNote, $adjustment, $netCashAmount, false);
+                    }
+
+                    $payload = [
+                        'pharmacy_id' => $target['pharmacy_id'],
+                        'account_id' => $isCutoff ? $cutoffAccountId : $account->id,
+                        'payment_date' => $validated['payment_date'],
+                        'reference_number' => $bulkRef,
+                        'notes' => $finalNotes,
+                        'created_by' => Auth::id(),
+                    ];
+
+                    if ($isOpening) {
+                        $payload['opening_invoice_id'] = $target['model']->id;
+                    } else {
+                        $payload['medicine_transaction_id'] = $target['model']->id;
+                    }
+
+                    $this->createSettlementRowEntries(
+                        $payload,
+                        $alloc['cash'],
+                        $alloc['non_cash'],
+                        $isCutoff,
+                        'PIUTANG',
+                        'PIUTANG CUTOFF',
+                        'PENYESUAIAN PIUTANG'
+                    );
+
+                    if (!$isOpening) {
+                        $tx = $target['model'];
+                        $tx->paid = (string) round($target['total_paid_existing'] + $target['remaining'], 2);
+                        $tx->save();
+                    }
+
+                    $processedCount++;
                 }
 
-                $processedCount++;
+                if (!$isCutoff && $adjustment >= 0.005 && $account) {
+                    $baseNote = $rawNotes !== '' ? $rawNotes : 'Pelunasan massal piutang penjualan';
+                    $finalNotes = $this->buildSettlementNotes($baseNote, $adjustment, $netCashAmount, false);
+                    FinancePayment::create([
+                        'pharmacy_id' => $account->pharmacy_id ?: ($targets[0]['pharmacy_id'] ?? getActivePharmacyId()),
+                        'account_id' => $account->id,
+                        'payment_type' => 'TAMBAHAN PIUTANG',
+                        'payment_date' => $validated['payment_date'],
+                        'amount' => $adjustment,
+                        'recipient' => $this->summarizeSettlementParties(array_column($targets, 'party'), 'Pelanggan / Debitur'),
+                        'reference_number' => $bulkRef,
+                        'notes' => $finalNotes,
+                        'created_by' => Auth::id(),
+                    ]);
+                }
+
+                if (!$isCutoff && $account && $netCashAmount >= 0.005) {
+                    $account->increment('balance', $netCashAmount);
+                }
             }
 
             DB::commit();
 
             $this->clearStatsCache();
+            $formattedTotal = number_format($totalSettlement, 0, ',', '.');
+            $formattedNet = number_format($netCashAmount, 0, ',', '.');
             return redirect()->back()->with('success', $isCutoff
                 ? "Berhasil melunasi pra-cut-off {$processedCount} tagihan piutang penjualan (tanpa menambah Kas & Bank)."
-                : "Berhasil melunasi {$processedCount} tagihan piutang penjualan.");
+                : (abs($adjustment) >= 0.005
+                    ? "Berhasil melunasi {$processedCount} tagihan piutang penjualan sebesar Rp {$formattedTotal} (Kas & Bank masuk Rp {$formattedNet})."
+                    : "Berhasil melunasi {$processedCount} tagihan piutang penjualan."));
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            throw $e;
         } catch (\Exception $e) {
             DB::rollBack();
             return back()->withErrors(['error' => 'Gagal memproses pelunasan massal piutang: ' . $e->getMessage()]);
