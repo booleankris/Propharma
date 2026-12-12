@@ -266,7 +266,7 @@
                                         {{ $row->quantity }} ({{ ucfirst(terbilang($row->quantity)) }})
                                     </td>
                                     <td style="text-align:center;">
-                                        {{ $row->medicines->packaging ?? '-' }}
+                                        {{ $row->resolvedUnitLabel() }}
                                     </td>
                                     <td style="text-align:center;">
                                         @php
@@ -426,7 +426,7 @@
                                             <td style="text-align:center; font-size:8px; line-height:1.15;">
                                                 {{ $row->medicines->component ?? '-' }}
                                             </td>
-                                            <td style="text-align:center;">{{ $row->medicines->packaging ?? '-' }}</td>
+                                            <td style="text-align:center;">{{ $row->resolvedUnitLabel() }}</td>
                                             <td style="text-align:center;">{{ $row->quantity }}
                                                 ({{ ucfirst(terbilang($row->quantity)) }})
                                             </td>
@@ -606,9 +606,8 @@
                                                     ($row->medicines->dosage ?? ''),
                                             );
                                             $qty = $row->quantity;
-                                            $kemasan = $row->medicines->packaging
-                                                ? ' ' . $row->medicines->packaging
-                                                : '';
+                                            $unitLabel = $row->resolvedUnitLabel();
+                                            $kemasan = $unitLabel !== '-' ? ' ' . $unitLabel : '';
                                             $terbilang = strtolower(terbilang($qty));
                                         @endphp
                                         <tr>
@@ -768,7 +767,8 @@
                                                 ($row->medicines->dosage ?? ''),
                                         );
                                         $qty = $row->quantity;
-                                        $kemasan = $row->medicines->packaging ? ' ' . $row->medicines->packaging : '';
+                                        $unitLabel = $row->resolvedUnitLabel();
+                                        $kemasan = $unitLabel !== '-' ? ' ' . $unitLabel : '';
                                         $terbilang = strtolower(terbilang($qty));
                                     @endphp
                                     <tr>
@@ -934,9 +934,8 @@
                                                     ($row->medicines->dosage ?? ''),
                                             );
                                             $qty = $row->quantity;
-                                            $kemasan = $row->medicines->packaging
-                                                ? ' ' . $row->medicines->packaging
-                                                : '';
+                                            $unitLabel = $row->resolvedUnitLabel();
+                                            $kemasan = $unitLabel !== '-' ? ' ' . $unitLabel : '';
                                             $terbilang = strtolower(terbilang($qty));
                                         @endphp
                                         <tr>

@@ -74,4 +74,36 @@ class OrderItems extends Model
     {
         return $this->belongsTo(Creditor::class, 'creditor_code', 'code');
     }
+
+    /**
+     * Resolve display unit for this order item based on ordered packaging mode (Utuh vs Eceran).
+     */
+    public function resolvedUnitLabel(?bool $isPackOverride = null): string
+    {
+        $isPack = $isPackOverride !== null ? $isPackOverride : ((int) ($this->pack ?? 0) === 1);
+        $packaging = trim((string) ($this->medicines?->packaging ?? ''));
+        $unit = trim((string) ($this->medicines?->unit ?? ''));
+
+        if ($isPack) {
+            return $packaging !== '' ? $packaging : ($unit !== '' ? $unit : '-');
+        }
+
+        return $unit !== '' ? $unit : ($packaging !== '' ? $packaging : '-');
+    }
+
+    /**
+     * Resolve display unit for finalized/received SPB using the persisted receipt pack flag when available.
+     */
+    public function resolvedReceiptUnitLabel(): string
+    {
+        $firstReceipt = $this->relationLoaded('receivingItems')
+            ? $this->receivingItems->first()
+            : $this->receivingItems()->first();
+
+        $override = ($firstReceipt && $firstReceipt->receipt_is_pack !== null)
+            ? (bool) $firstReceipt->receipt_is_pack
+            : null;
+
+        return $this->resolvedUnitLabel($override);
+    }
 }

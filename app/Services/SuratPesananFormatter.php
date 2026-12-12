@@ -81,8 +81,9 @@ class SuratPesananFormatter
         $lines[] = self::line();
 
         foreach ($items as $row) {
+            $unitLabel = $row->resolvedUnitLabel();
             $qty = $row->quantity . ' (' . ucfirst(terbilang((int) $row->quantity)) . ')'
-                . ($row->medicines->packaging ? ' ' . $row->medicines->packaging : '');
+                . ($unitLabel !== '-' ? ' ' . $unitLabel : '');
             $lines[] = self::cell($qty, 16)
                 . self::cell($row->medicines->name ?? '-', 52)
                 . self::cell(self::discount($row), 12);
@@ -136,7 +137,7 @@ class SuratPesananFormatter
             $lines[] = self::cell($index + 1, 4)
                 . self::cell($row->medicines->name ?? '-', 28)
                 . self::cell($row->medicines->composition->name ?? '-', 22)
-                . self::cell($row->medicines->packaging ?? '-', 12)
+                . self::cell($row->resolvedUnitLabel(), 12)
                 . self::cell($row->quantity . ' (' . ucfirst(terbilang((int) $row->quantity)) . ')', 12)
                 . self::cell('', 2);
         }

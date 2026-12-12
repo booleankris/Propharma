@@ -106,20 +106,8 @@ class OrdersController extends Controller
             ->editColumn('medicines.stock', function ($data) use ($getRealtimeStock) {
                 return $getRealtimeStock($data->medicine_id);
             })
-            ->editColumn('medicines.packaging', function ($data) {
-                $isPack = (int) ($data->pack ?? 0) === 1;
-                if ($isPack) {
-                    return $data->medicines?->packaging ?: ($data->medicines?->unit ?: '-');
-                }
-                return $data->medicines?->unit ?: ($data->medicines?->packaging ?: '-');
-            })
-            ->addColumn('satuan', function ($data) {
-                $isPack = (int) ($data->pack ?? 0) === 1;
-                if ($isPack) {
-                    return $data->medicines?->packaging ?: ($data->medicines?->unit ?: '-');
-                }
-                return $data->medicines?->unit ?: ($data->medicines?->packaging ?: '-');
-            })
+            ->editColumn('medicines.packaging', fn($data) => $data->resolvedUnitLabel())
+            ->addColumn('satuan', fn($data) => $data->resolvedUnitLabel())
             ->addColumn(
                 'item_total',
                 fn($data) =>

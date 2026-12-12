@@ -268,7 +268,7 @@
                                         ({{ ucfirst(terbilang($row->receivingItems->sum('qty_received'))) }})
                                     </td>
                                     <td style="text-align:center;">
-                                        {{ $row->medicines->packaging ?? '-' }}
+                                        {{ $row->resolvedReceiptUnitLabel() }}
                                     </td>
                                     <td style="text-align:center;">
                                         @php
@@ -426,7 +426,7 @@
                                         <td style="text-align:center; font-size:8px; line-height:1.15;">
                                             {{ $row->medicines->component ?? '-' }}
                                         </td>
-                                        <td style="text-align:center;">{{ $row->medicines->packaging ?? '-' }}</td>
+                                        <td style="text-align:center;">{{ $row->resolvedReceiptUnitLabel() }}</td>
                                         <td style="text-align:center;">
                                             {{ $row->receivingItems->sum('qty_received') }}
                                             ({{ ucfirst(terbilang($row->receivingItems->sum('qty_received'))) }})
@@ -606,7 +606,8 @@
                                                 ($row->medicines->dosage ?? ''),
                                         );
                                         $qty = $row->receivingItems->sum('qty_received');
-                                        $kemasan = $row->medicines->packaging ? ' ' . $row->medicines->packaging : '';
+                                        $unitLabel = $row->resolvedReceiptUnitLabel();
+                                        $kemasan = $unitLabel !== '-' ? ' ' . $unitLabel : '';
                                         $terbilang = strtolower(terbilang($qty));
                                     @endphp
                                     <tr>
@@ -763,7 +764,8 @@
                                             ($row->medicines->dosage ?? ''),
                                     );
                                     $qty = $row->receivingItems->sum('qty_received');
-                                    $kemasan = $row->medicines->packaging ? ' ' . $row->medicines->packaging : '';
+                                    $unitLabel = $row->resolvedReceiptUnitLabel();
+                                    $kemasan = $unitLabel !== '-' ? ' ' . $unitLabel : '';
                                     $terbilang = strtolower(terbilang($qty));
                                 @endphp
                                 <tr>
@@ -926,7 +928,8 @@
                                                 ($row->medicines->dosage ?? ''),
                                         );
                                         $qty = $row->receivingItems->sum('qty_received');
-                                        $kemasan = $row->medicines->packaging ? ' ' . $row->medicines->packaging : '';
+                                        $unitLabel = $row->resolvedReceiptUnitLabel();
+                                        $kemasan = $unitLabel !== '-' ? ' ' . $unitLabel : '';
                                         $terbilang = strtolower(terbilang($qty));
                                     @endphp
                                     <tr>

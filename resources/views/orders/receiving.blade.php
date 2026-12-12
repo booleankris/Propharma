@@ -300,7 +300,8 @@
                     <div>
                         <label for="invoice_number" class="block text-xs font-semibold text-gray-700 mb-1">Nomor Faktur
                             <span class="text-red-500">*</span></label>
-                        <input id="invoice_number" name="invoice_number" value="{{ $transaction->invoice_number }}"
+                        <input id="invoice_number" name="invoice_number" type="text" value="" required
+                            autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
                             placeholder="Nomor Faktur"
                             class="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
                     </div>
@@ -1222,32 +1223,66 @@
             window.open(`/receiving/print/${printTarget}?faktur=${selectedFaktur}`, "_blank");
         }
 
-        $('#creditor').on('change', function () {
-            const selectedCreditor = $(this).val();
+        function clearActiveInvoiceInput() {
+            const invEl = document.getElementById('invoice_number');
+            if (invEl) {
+                invEl.value = '';
+                invEl.removeAttribute('aria-invalid');
+            }
+            confirmedInvoiceWarningKey = '';
+            const detailsEl = document.getElementById('receiving_details_id');
+            if (detailsEl) {
+                detailsEl.value = '';
+            }
+            $('#print_faktur').val('');
+            syncActiveDraftFakturSummary();
+        }
+
+        function filterPrintFakturByCreditor(selectedCreditor) {
             const $printFaktur = $('#print_faktur');
-            $printFaktur.val(''); // reset selection
-            let lastVisibleOptionVal = '';
+            $printFaktur.val('');
             $printFaktur.find('option').each(function () {
-                if ($(this).val() === "") return; // keep default
-                if ($(this).data('creditor') === selectedCreditor) {
+                if ($(this).val() === '') return;
+                if (selectedCreditor && String($(this).attr('data-creditor') || '') === String(selectedCreditor)) {
                     $(this).removeAttr('disabled').show();
-                    lastVisibleOptionVal = $(this).val();
                 } else {
                     $(this).attr('disabled', 'disabled').hide();
                 }
             });
-            if (lastVisibleOptionVal !== '') {
-                $printFaktur.val(lastVisibleOptionVal).trigger('change');
-            }
-            syncActiveDraftFakturSummary();
+        }
+
+        function rebuildPrintFakturOptions(fakturs) {
+            const selectEl = document.getElementById('print_faktur');
+            if (!selectEl) return;
+
+            selectEl.innerHTML = '';
+            const defaultOption = document.createElement('option');
+            defaultOption.value = '';
+            defaultOption.textContent = '-- Pilih Faktur --';
+            selectEl.appendChild(defaultOption);
+
+            (Array.isArray(fakturs) ? fakturs : []).forEach(detail => {
+                const opt = document.createElement('option');
+                opt.value = detail.id ?? '';
+                opt.dataset.creditor = detail.creditor_code ?? '';
+                opt.dataset.code = detail.receiving_details_code ?? '';
+                opt.dataset.invoice = detail.invoice_number ?? '';
+                const fakturLabel = detail.invoice_number || detail.receiving_details_code || '-';
+                const refLabel = detail.receiving_details_code || detail.sp_code || 'Belum Disimpan';
+                opt.textContent = `Faktur: ${fakturLabel} (${refLabel})`;
+                selectEl.appendChild(opt);
+            });
+
+            filterPrintFakturByCreditor($('#creditor').val());
+        }
+
+        $('#creditor').on('change', function () {
+            const selectedCreditor = $(this).val();
+            filterPrintFakturByCreditor(selectedCreditor);
+            clearActiveInvoiceInput();
         });
 
         $('#print_faktur').on('change', function () {
-            const selectedOpt = $(this).find('option:selected');
-            const invNum = selectedOpt.data('invoice');
-            if (invNum) {
-                $('#invoice_number').val(invNum);
-            }
             syncActiveDraftFakturSummary();
         });
 
@@ -1581,6 +1616,7 @@
                 })
                     .then(function (response) {
                         invoice_number.value = response.data.query?.invoice_number || '';
+                        invoice_number.removeAttribute('aria-invalid');
                         supplierCreditTime = response.data.query?.invoice_times || response.data.creditor
                             ?.credit_time || '';
                         invoice_times.value = supplierCreditTime;
@@ -1634,7 +1670,7 @@
                         // console.log(invoice_times.value);
 
                         supplierCreditTime = response.data.query?.invoice_times || response.data.creditor
-                            .credit_time || '';
+                            ?.credit_time || '';
                         invoice_times.value = supplierCreditTime;
                         $('#invoice_payment')
                             .val(response.data.query?.invoice_payment || '')
@@ -1997,6 +2033,18 @@
                 return;
             }
 
+            if (!(invoice_number.value || '').trim()) {
+                invoice_number.setAttribute('aria-invalid', 'true');
+                iziToast.warning({
+                    title: 'Peringatan',
+                    message: 'Nomor Faktur wajib diisi terlebih dahulu!',
+                    position: 'topRight'
+                });
+                invoice_number.focus();
+                return;
+            }
+            invoice_number.removeAttribute('aria-invalid');
+
             const invoiceConfirmed = await ensureInvoiceNumberWarningConfirmed({ moveFocusOnProceed: false });
             if (!invoiceConfirmed) {
                 return;
@@ -2160,6 +2208,10 @@
                         orderItemsTable.ajax.reload(null, false);
                         resetInputs();
                         draftFakturSummaries = {};
+                        if (Array.isArray(res.data.all_fakturs)) {
+                            rebuildPrintFakturOptions(res.data.all_fakturs);
+                        }
+                        clearActiveInvoiceInput();
                         $('#d_price').val(formatRupiah(0));
                         $('#d_ppn').val(formatRupiah(0));
                         $('#d_total').val(formatRupiah(0));
@@ -2429,6 +2481,7 @@
             }
         });
         invoice_number.addEventListener('input', function () {
+            this.removeAttribute('aria-invalid');
             confirmedInvoiceWarningKey = '';
             syncActiveDraftFakturSummary();
         });

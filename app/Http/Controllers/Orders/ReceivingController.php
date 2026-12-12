@@ -5009,6 +5009,7 @@ class ReceivingController extends Controller
                 return response()->json([
                     'success' => true,
                     'message' => 'Seluruh item faktur telah tersimpan ke stok.',
+                    'all_fakturs' => $this->formatFakturOptionsForOrder((int) $order->id),
                 ]);
             }
 
@@ -5221,6 +5222,7 @@ class ReceivingController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Faktur berhasil disimpan ke stok!',
+                'all_fakturs' => $this->formatFakturOptionsForOrder((int) $order->id),
             ]);
         } catch (\Throwable $e) {
             DB::rollBack();
@@ -5484,6 +5486,25 @@ class ReceivingController extends Controller
         }
 
         return $map;
+    }
+
+    /**
+     * Format daftar opsi faktur order untuk sinkronisasi dropdown Pilih Faktur di UI penerimaan.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function formatFakturOptionsForOrder(int $orderId): array
+    {
+        return $this->getOrderInputtedReceivingDetails($orderId)
+            ->map(fn ($detail) => [
+                'id' => $detail->id,
+                'creditor_code' => $detail->creditor_code,
+                'receiving_details_code' => $detail->receiving_details_code,
+                'sp_code' => $detail->sp_code,
+                'invoice_number' => $detail->invoice_number,
+            ])
+            ->values()
+            ->all();
     }
 
     /**
