@@ -2,45 +2,45 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\Log;
+use App\Models\Batches;
 use App\Models\Debtors;
+use App\Models\Doctors;
+use App\Models\DoctorService;
 use App\Models\FinanceAccount;
 use App\Models\FinancePayment;
-use App\Models\Batches;
-use App\Models\Doctors;
 use App\Models\Item;
 use App\Models\ItemCart;
 use App\Models\ItemsLog;
 use App\Models\MedicineCart;
 use App\Models\Medicines;
-use App\Models\ReceivingItems;
 use App\Models\MedicineTransactions;
-use App\Models\DoctorService;
+use App\Models\MedicineTransferItems;
+use App\Models\MedicineTransfers;
 use App\Models\Patients;
 use App\Models\PaymentParameters;
+use App\Models\ReceivingItems;
 use App\Models\Sales;
 use App\Models\TicketPayment;
 use App\Models\TicketTransaction;
 use App\Models\TransactionService;
-use App\Models\MedicineTransfers;
-use App\Models\MedicineTransferItems;
+use App\Models\User;
 use App\Services\MedicineTransactionCodeGenerator;
 use App\Services\StockLedgerService;
 use App\Support\FinanceShift;
 use App\Support\LiphTransactionScope;
 use App\Support\PaymentMethod;
-use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 
 class SalesController extends Controller
 {
@@ -64,7 +64,7 @@ class SalesController extends Controller
         $pharmacy_id = (int) (getActivePharmacyId() ?: Auth::user()->pharmacy_id);
         $user_id = Auth::user()->id;
 
-        // 1. Resolve display-type → DB-type + parameter key 
+        // 1. Resolve display-type → DB-type + parameter key
         $typeMap = [
             'resep' => ['db' => 'RESEP TUNAI', 'param_key' => 'receipt', 'code' => '1'],
             'kredit' => ['db' => 'KREDIT', 'param_key' => null, 'code' => '4'],
@@ -104,7 +104,6 @@ class SalesController extends Controller
                 return redirect()->route('transaction', ['type' => $type])->with('message', 'Transaksi sudah selesai atau tidak ditemukan. Membuka transaksi baru.');
             }
 
-
             // If another cashier resumes this pending transaction in the same pharmacy, take over user_id so subsequent cart operations and checkout work cleanly
             if ($transaction->user_id !== Auth()->user()->id) {
                 $transaction->update(['user_id' => Auth()->user()->id]);
@@ -117,11 +116,7 @@ class SalesController extends Controller
             // No ID supplied — DO NOT look for ANY pending transaction.
             // Create a NEW transaction unconditionally to isolate tabs.
             try {
-                if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
-            MedicineTransactions::ensureSplitBillColumnsExist();
-        }
-
-        DB::beginTransaction();
+                DB::beginTransaction();
 
                 $transaction = MedicineTransactions::create([
                     'pharmacy_id' => $pharmacy_id,
@@ -235,7 +230,7 @@ class SalesController extends Controller
         $activeCart = $itemInCart;
         $totaltransaction = (float) $activeCart->sum('final_price') + $serviceAmount;
 
-        $total_price = (object)[
+        $total_price = (object) [
             'total_price' => (float) $activeCart->sum('total_price'),
             'embalase' => (float) $activeCart->sum('embalase'),
         ];
@@ -399,10 +394,10 @@ class SalesController extends Controller
         $nowTs = now()->timestamp;
         $lease = Cache::get($leaseKey);
 
-        $isHeldByOtherTab = is_array($lease)
-            && !empty($lease['client_tab_id'])
-            && $lease['client_tab_id'] !== $clientTabId
-            && ($nowTs - (int) ($lease['updated_at'] ?? 0)) < 300;
+        $isHeldByOtherTab = is_array($lease) &&
+            !empty($lease['client_tab_id']) &&
+            $lease['client_tab_id'] !== $clientTabId &&
+            ($nowTs - (int) ($lease['updated_at'] ?? 0)) < 300;
 
         if ($isHeldByOtherTab) {
             // Jika keranjang masih kosong, langsung alihkan tab/PC kedua ke nomor transaksi baru agar tidak tabrakan
@@ -458,6 +453,7 @@ class SalesController extends Controller
             default => 'resep',
         };
     }
+
     function generateItemsLogCode(&$nextNumberRef = null, ?string &$prefixRef = null)
     {
         $now = Carbon::now();
@@ -492,33 +488,30 @@ class SalesController extends Controller
 
         return $code;
     }
+
     /**
      * Show the form for creating a new resource.
      *
      * @return \Illuminate\Http\Response
      */
-
     // Transaction Flow
     /*
-    Transaction status code
-    0 = active transaction
-    1 = completed transaction
-
-    Cart status code
-    0 = In cart
-    1 = Processed
-    2 = Paid
-
-    1. Create Transaction on transaction page( Status = 0 )
-    2. If user close or go to other page and go back to transaction page, it check the transaction status, then get the transaction detail of where the transaction status = 0
-    3. If transaction with status = 0 is not found, then create new transaction
-    4. 
-    */
-
+     * Transaction status code
+     * 0 = active transaction
+     * 1 = completed transaction
+     *
+     * Cart status code
+     * 0 = In cart
+     * 1 = Processed
+     * 2 = Paid
+     *
+     * 1. Create Transaction on transaction page( Status = 0 )
+     * 2. If user close or go to other page and go back to transaction page, it check the transaction status, then get the transaction detail of where the transaction status = 0
+     * 3. If transaction with status = 0 is not found, then create new transaction
+     * 4.
+     */
     // Flow 1 Create Transaction
-
     // Flow 2 Search Item
-
     public function search(Request $request)
     {
         $q = trim($request->get('q', ''));
@@ -549,7 +542,8 @@ class SalesController extends Controller
             ->selectRaw('COALESCE(cs.counter_stock, 0) as counter_stock');
 
         if ($canSeeWarehouse) {
-            $query->selectRaw('COALESCE(bs.storage_stock, 0) as storage_stock')
+            $query
+                ->selectRaw('COALESCE(bs.storage_stock, 0) as storage_stock')
                 ->leftJoinSub(
                     DB::table('batches')
                         ->select('medicine_id', DB::raw('COALESCE(SUM(stock), 0) as storage_stock'))
@@ -581,20 +575,18 @@ class SalesController extends Controller
                 'medicines.id'
             )
             ->with(['etalases', 'locations', 'factory'])
-
             ->when($q !== '', function ($builder) use ($q) {
                 $builder->where(function ($x) use ($q) {
-                    $x->where('medicines.code', 'like', $q . '%')
+                    $x
+                        ->where('medicines.code', 'like', $q . '%')
                         ->orWhere('medicines.barcode', 'like', $q . '%')
                         ->orWhere('medicines.name', 'like', '%' . $q . '%');
                 });
             })
-
             ->orderByRaw(
-                "CASE WHEN medicines.code LIKE ? THEN 0 ELSE 1 END, medicines.code ASC",
+                'CASE WHEN medicines.code LIKE ? THEN 0 ELSE 1 END, medicines.code ASC',
                 [$q . '%']
             )
-
             ->limit(40)
             ->get();
 
@@ -643,6 +635,7 @@ class SalesController extends Controller
 
         return response()->json($items);
     }
+
     // public function search(Request $request)
     // {
     //     $q = trim($request->get('q', ''));
@@ -687,18 +680,20 @@ class SalesController extends Controller
         $items = Debtors::with('parameters')
             ->when($q !== '', function ($builder) use ($q) {
                 $builder->where(function ($x) use ($q) {
-                    $x->where('code', 'like', '%' . $q . '%')
+                    $x
+                        ->where('code', 'like', '%' . $q . '%')
                         ->orWhere('name', 'like', '%' . $q . '%')
                         ->orWhere('phone', 'like', '%' . $q . '%');
                 });
             })
             ->select(['id', 'code', 'name', 'address', 'city', 'phone', 'contact', 'email', 'status'])
-            ->orderByRaw("CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC", [$q . '%'])
+            ->orderByRaw('CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC', [$q . '%'])
             ->limit(10)
             ->get();
 
         return response()->json($items);
     }
+
     // Transaction Type
     // 1 = Resep Tunai
     // 2 = UPDS
@@ -708,21 +703,24 @@ class SalesController extends Controller
     {
         return MedicineTransactionCodeGenerator::generate((string) $code, $pharmacyId);
     }
+
     public function regenerateTransactionCode($newTypeCode, $oldCode)
     {
         return $this->generateTransactionCode($newTypeCode);
     }
+
     public function searchPatients(Request $request)
     {
         $q = trim($request->get('q', ''));
 
         $items = Patients::select(['id', 'code', 'name', 'address', 'city', 'phone', 'birth', 'status'])
             ->where(function ($query) use ($q) {
-                $query->where('code', 'like', "%{$q}%")
+                $query
+                    ->where('code', 'like', "%{$q}%")
                     ->orWhere('name', 'like', "%{$q}%")
                     ->orWhere('phone', 'like', '%' . $q . '%');
             })
-            ->orderByRaw("CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC", [$q . '%'])
+            ->orderByRaw('CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC', [$q . '%'])
             ->limit(10)
             ->get();
 
@@ -736,10 +734,11 @@ class SalesController extends Controller
         $items = Doctors::select(['id', 'code', 'name', 'address', 'city', 'phone', 'status'])
             ->where('status', 1)
             ->where(function ($query) use ($q) {
-                $query->where('code', 'like', "%{$q}%")
+                $query
+                    ->where('code', 'like', "%{$q}%")
                     ->orWhere('name', 'like', "%{$q}%");
             })
-            ->orderByRaw("CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC", [$q . '%'])
+            ->orderByRaw('CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC', [$q . '%'])
             ->limit(10)
             ->get();
 
@@ -749,23 +748,19 @@ class SalesController extends Controller
     public function createTransaction(Request $request)
     {
         if ($request->get('type') == 'resep') {
-            $typenew = "RESEP TUNAI";
+            $typenew = 'RESEP TUNAI';
         } else if ($request->get('type') == 'kredit') {
-            $typenew = "KREDIT";
+            $typenew = 'KREDIT';
         } else if ($request->get('type') == 'upds') {
-            $typenew = "UPDS";
+            $typenew = 'UPDS';
         } else if ($request->get('type') == 'hv') {
-            $typenew = "HV/OTC";
+            $typenew = 'HV/OTC';
         } else if ($request->get('type') == 'jasa') {
-            $typenew = "JASA";
+            $typenew = 'JASA';
         }
 
         try {
-            if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
-            MedicineTransactions::ensureSplitBillColumnsExist();
-        }
-
-        DB::beginTransaction();
+            DB::beginTransaction();
 
             $pharmacyId = (int) (getActivePharmacyId() ?: Auth::user()->pharmacy_id);
             $transaction = MedicineTransactions::create([
@@ -786,9 +781,10 @@ class SalesController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
-            return redirect()->back()->with('message', "Gagal Menyimpan! " . $e->getMessage());
+            return redirect()->back()->with('message', 'Gagal Menyimpan! ' . $e->getMessage());
         }
     }
+
     public function deleteTransaction(Request $request)
     {
         $pharmacyId = (int) (getActivePharmacyId() ?: Auth::user()->pharmacy_id);
@@ -850,11 +846,11 @@ class SalesController extends Controller
                 $leaseKey = "kasir_tx_lease:{$pharmacyId}:{$parentTransaction->id}";
                 $lease = Cache::get($leaseKey);
                 $nowTs = now()->timestamp;
-                $isHeldByOtherTab = is_array($lease)
-                    && !empty($lease['client_tab_id'])
-                    && $clientTabId !== ''
-                    && $lease['client_tab_id'] !== $clientTabId
-                    && ($nowTs - (int) ($lease['updated_at'] ?? 0)) < 300;
+                $isHeldByOtherTab = is_array($lease) &&
+                    !empty($lease['client_tab_id']) &&
+                    $clientTabId !== '' &&
+                    $lease['client_tab_id'] !== $clientTabId &&
+                    ($nowTs - (int) ($lease['updated_at'] ?? 0)) < 300;
 
                 if ($dbCartCount > 0 || $isHeldByOtherTab) {
                     $shouldForkNewTransaction = true;
@@ -929,7 +925,7 @@ class SalesController extends Controller
                         ->where('status', 0)
                         ->whereNotNull('recipe_number')
                         ->pluck('recipe_number')
-                        ->map(fn ($number) => (int) $number)
+                        ->map(fn($number) => (int) $number)
                         ->max();
                     $recipeNumber = ((int) $highestRecipeNumber) + 1;
                 } else {
@@ -981,10 +977,10 @@ class SalesController extends Controller
             $leaseKey = "kasir_tx_lease:{$pharmacyId}:{$activeTxId}";
             $existingLease = Cache::get($leaseKey);
             $nowTs = now()->timestamp;
-            $heldByOther = is_array($existingLease)
-                && !empty($existingLease['client_tab_id'])
-                && $existingLease['client_tab_id'] !== $clientTabId
-                && ($nowTs - (int) ($existingLease['updated_at'] ?? 0)) < 300;
+            $heldByOther = is_array($existingLease) &&
+                !empty($existingLease['client_tab_id']) &&
+                $existingLease['client_tab_id'] !== $clientTabId &&
+                ($nowTs - (int) ($existingLease['updated_at'] ?? 0)) < 300;
 
             if (!$heldByOther || $movedToNewTransaction) {
                 Cache::put($leaseKey, [
@@ -1017,11 +1013,13 @@ class SalesController extends Controller
             'moved_to_url' => $movedToNewTransaction ? route('transaction', ['type' => $routeType, 'id' => $activeTxId]) : null,
         ], $syncPayload));
     }
+
     public function getCartItem($id)
     {
         $cart = MedicineCart::with('medicine')->findOrFail($id);
         return response()->json($cart);
     }
+
     public function deleteCartItem($id)
     {
         $pharmacyId = (int) (getActivePharmacyId() ?: Auth::user()->pharmacy_id);
@@ -1047,6 +1045,7 @@ class SalesController extends Controller
             'item' => $cart,
         ], $syncPayload));
     }
+
     private function generatePatientCode()
     {
         $last = Patients::where('code', 'like', 'PT%')->orderByDesc('id')->first();
@@ -1081,39 +1080,39 @@ class SalesController extends Controller
         if ($matches['exact'] && !$request->boolean('force')) {
             $suggestions = array_values(array_unique(array_merge([$matches['exact']], $matches['similar']), SORT_REGULAR));
             return response()->json([
-                'success'            => false,
+                'success' => false,
                 'needs_confirmation' => true,
-                'is_exact'           => true,
-                'is_phone_match'     => $matches['is_phone_match'],
-                'match_reason'       => $matches['match_reason'],
-                'message'            => 'Data pasien "' . $matches['exact']->name . '" sudah ada di sistem (' . $matches['match_reason'] . ').',
-                'existing_patient'   => $matches['exact'],
-                'suggestions'        => $suggestions,
+                'is_exact' => true,
+                'is_phone_match' => $matches['is_phone_match'],
+                'match_reason' => $matches['match_reason'],
+                'message' => 'Data pasien "' . $matches['exact']->name . '" sudah ada di sistem (' . $matches['match_reason'] . ').',
+                'existing_patient' => $matches['exact'],
+                'suggestions' => $suggestions,
             ]);
         }
 
         // Jika nama mirip (kemungkinan typo) -> minta konfirmasi jika belum force
         if (!empty($matches['similar']) && !$request->boolean('force')) {
             return response()->json([
-                'success'            => false,
+                'success' => false,
                 'needs_confirmation' => true,
-                'is_exact'           => false,
-                'is_phone_match'     => false,
-                'match_reason'       => 'similar',
-                'message'            => 'Pasien dengan nama serupa ditemukan di sistem.',
-                'suggestions'        => $matches['similar'],
+                'is_exact' => false,
+                'is_phone_match' => false,
+                'match_reason' => 'similar',
+                'message' => 'Pasien dengan nama serupa ditemukan di sistem.',
+                'suggestions' => $matches['similar'],
             ]);
         }
 
         $code = $this->generatePatientCode();
 
         $patient = Patients::create([
-            'code'    => $code,
-            'name'    => $name,
+            'code' => $code,
+            'name' => $name,
             'address' => $request->get('address') ?: '-',
-            'phone'   => $phone ?: '-',
-            'city'    => $request->get('city') ?: '-',
-            'birth'   => $request->get('birth') ?: '-',
+            'phone' => $phone ?: '-',
+            'city' => $request->get('city') ?: '-',
+            'birth' => $request->get('birth') ?: '-',
         ]);
 
         return response()->json([
@@ -1121,6 +1120,7 @@ class SalesController extends Controller
             'patient' => $patient,
         ]);
     }
+
     private function generateDoctorCode()
     {
         $last = Doctors::orderBy('id', 'desc')->first();
@@ -1132,6 +1132,7 @@ class SalesController extends Controller
         $number = (int) substr($last->code, 2);
         return 'DR' . str_pad($number + 1, 4, '0', STR_PAD_LEFT);
     }
+
     public function addDoctor(Request $request)
     {
         $name = trim(preg_replace('/\s+/', ' ', (string) $request->name));
@@ -1161,41 +1162,41 @@ class SalesController extends Controller
         // Nama sama persis → minta konfirmasi kasir kecuali jika dipaksa (force)
         if ($matches['exact'] && !$request->boolean('force')) {
             return response()->json([
-                'success'            => false,
+                'success' => false,
                 'needs_confirmation' => true,
-                'is_exact'           => true,
-                'message'            => 'Data dokter "' . $matches['exact']->name . '" (' . $matches['exact']->code . ') sudah ada di dalam database.',
-                'existing_doctor'    => $matches['exact'],
-                'suggestions'        => [$matches['exact']],
+                'is_exact' => true,
+                'message' => 'Data dokter "' . $matches['exact']->name . '" (' . $matches['exact']->code . ') sudah ada di dalam database.',
+                'existing_doctor' => $matches['exact'],
+                'suggestions' => [$matches['exact']],
             ]);
         }
 
         // Nama mirip (kemungkinan typo) → minta konfirmasi kasir, kecuali dipaksa
         if (!empty($matches['similar']) && !$request->boolean('force')) {
             return response()->json([
-                'success'            => false,
+                'success' => false,
                 'needs_confirmation' => true,
-                'is_exact'           => false,
-                'suggestions'        => $matches['similar'],
+                'is_exact' => false,
+                'suggestions' => $matches['similar'],
             ]);
         }
 
         $code = $this->generateDoctorCode();
 
         $doctor = Doctors::create([
-            'pharmacy_id' => "1",
-            'code'        => $code,
-            'name'        => $name,
-            'specialist'  => $specialist ?: '-',
-            'address'     => trim((string) $request->address) ?: '-',
-            'city'        => trim((string) $request->city) ?: '-',
-            'phone'       => trim((string) $request->phone) ?: '-',
-            'status'      => 1,
+            'pharmacy_id' => '1',
+            'code' => $code,
+            'name' => $name,
+            'specialist' => $specialist ?: '-',
+            'address' => trim((string) $request->address) ?: '-',
+            'city' => trim((string) $request->city) ?: '-',
+            'phone' => trim((string) $request->phone) ?: '-',
+            'status' => 1,
         ]);
 
         return response()->json([
             'success' => true,
-            'doctor'  => $doctor
+            'doctor' => $doctor
         ]);
     }
 
@@ -1209,7 +1210,6 @@ class SalesController extends Controller
     // {
     //     $items = Item::all();
     //     $carts = ItemCart::where('user_id', Auth()->id())->get();
-
     //     $item = Item::where('id', $request->get('item_id'))->first();
     //     $addtocart = ItemCart::create([
     //         'user_id' => Auth()->id(),
@@ -1227,6 +1227,7 @@ class SalesController extends Controller
         ]);
         return redirect()->route('sales.index');
     }
+
     public function lessItem(Request $request)
     {
         $item = ItemCart::findOrFail($request->get('id2'));
@@ -1238,9 +1239,9 @@ class SalesController extends Controller
             ]);
         }
 
-
         return redirect()->route('sales.index');
     }
+
     public function removeItem(Request $request)
     {
         $item = MedicineCart::findOrFail($request->id);
@@ -1252,17 +1253,19 @@ class SalesController extends Controller
             'remove_url' => route('sales.removeItem', $item->id),
         ]);
     }
+
     public function ticketPayment($url)
     {
         return redirect()->away($url);
     }
+
     public function invoice()
     {
         // $transaction = MedicineTransactions::where('id', $request->get('transaction_id'))->first();
         // $cart = MedicineCart::with('medicine')->where('transaction_id', $request->get('transaction_id'))->get();
         // try {
         //     DB::beginTransaction();
-        //     // $change_transaction_status =          
+        //     // $change_transaction_status =
         //     return redirect()->away($request->transaction_type);
         // } catch (\Exception $e) {
         //     DB::rollBack();
@@ -1313,7 +1316,6 @@ class SalesController extends Controller
                 'JASA' => ['db' => 'JASA', 'param_key' => 'pdu', 'code' => '5'],
             ];
 
-
             $meta = $typeMap[$type];
 
             // ── Idempotency ──────────────────────────────────────────
@@ -1342,7 +1344,7 @@ class SalesController extends Controller
             if (strtoupper((string) $transaction->transaction_type) === 'JASA') {
                 $checkoutService = TransactionService::where('medicine_transaction_id', $transaction->id)->first();
 
-                if (! $checkoutService) {
+                if (!$checkoutService) {
                     DB::rollBack();
                     return response()->json([
                         'success' => false,
@@ -1352,7 +1354,7 @@ class SalesController extends Controller
                 }
             }
 
-            if ($cartSync['cart_count'] === 0 && ! $checkoutService) {
+            if ($cartSync['cart_count'] === 0 && !$checkoutService) {
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
@@ -1470,7 +1472,7 @@ class SalesController extends Controller
             // Ongkir tidak boleh dibayar tunai (CASH) dan wajib punya bank tujuan.
             // Catatan: hanya berlaku bila ongkir diaktifkan; transaksi lain tidak berubah.
             if ($hasDoctorShippingFee && $doctorShippingFee > 0) {
-                if (! in_array($doctorShippingPaymentMethod, ['QRIS', 'DEBIT', 'TRANSFER'], true)) {
+                if (!in_array($doctorShippingPaymentMethod, ['QRIS', 'DEBIT', 'TRANSFER'], true)) {
                     DB::rollBack();
                     return response()->json([
                         'success' => false,
@@ -1734,7 +1736,8 @@ class SalesController extends Controller
                     ->where('batches.pharmacy_id', $pharmacyId)
                     ->where('medicine_transfer_items.status', 1)
                     ->where(function ($q) {
-                        $q->whereNull('medicine_transfer_items.source_type')
+                        $q
+                            ->whereNull('medicine_transfer_items.source_type')
                             ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
                     })
                     ->orderByRaw("CASE WHEN batches.name = 'MINUS-AUTO' THEN 1 ELSE 0 END ASC")
@@ -1749,8 +1752,10 @@ class SalesController extends Controller
 
                 // 1. Potong stok counter FIFO dari batch yang ada stok > 0
                 foreach ($transfers as $transfer) {
-                    if ($qty_bought <= 0) break;
-                    if ($transfer->qty <= 0) continue;
+                    if ($qty_bought <= 0)
+                        break;
+                    if ($transfer->qty <= 0)
+                        continue;
 
                     if ($transfer->qty >= $qty_bought) {
                         $deductedQty = (float) $qty_bought;
@@ -1861,34 +1866,35 @@ class SalesController extends Controller
             ], 500);
         }
     }
+
     private function buildEscPos(MedicineTransactions $tx): array
     {
-        $width = 32; // 58mm paper = 32 chars
+        $width = 32;  // 58mm paper = 32 chars
         $cmds = [];
 
-        $cmds[] = "\x1B\x40";
+        $cmds[] = "\e@";
 
-        $cmds[] = "\x1B\x61\x01";          // center
-        $cmds[] = "\x1B\x45\x01";          // bold on
-        $cmds[] = "\x1B\x21\x30";          // double size
+        $cmds[] = "\ea\x01";  // center
+        $cmds[] = "\eE\x01";  // bold on
+        $cmds[] = "\e!0";  // double size
         $cmds[] = "APOTEK SAHABAT\n";
-        $cmds[] = "\x1B\x21\x00";          // normal size
-        $cmds[] = "\x1B\x45\x00";          // bold off
+        $cmds[] = "\e!\0";  // normal size
+        $cmds[] = "\eE\0";  // bold off
         $cmds[] = "Jl. Palang Merah Ind No.16 A-B-C\n";
         $cmds[] = "Telp: 081257586688\n";
         $cmds[] = "SAMARINDA\n";
 
         $cmds[] = str_repeat('-', $width) . "\n";
 
-        $cmds[] = "\x1B\x61\x00";          // left
+        $cmds[] = "\ea\0";  // left
         $cmds[] = "Bukti Pembayaran\n";
         $cmds[] = $tx->updated_at->format('d/m/Y H:i:s') . "\n";
         $cmds[] = "\n";
-        $cmds[] = "Nama   : " . ($tx->patients->name ?? '-') . "\n";
-        $cmds[] = "Alamat : " . ($tx->patients->address ?? '-') . "\n";
+        $cmds[] = 'Nama   : ' . ($tx->patients->name ?? '-') . "\n";
+        $cmds[] = 'Alamat : ' . ($tx->patients->address ?? '-') . "\n";
 
         $cmds[] = str_repeat('-', $width) . "\n";
-        $cmds[] = "Nama Dokter : " . ($tx->doctors->name ?? '-') . "\n";
+        $cmds[] = 'Nama Dokter : ' . ($tx->doctors->name ?? '-') . "\n";
         $cmds[] = str_repeat('-', $width) . "\n";
 
         // ── Items ────────────────────────────────────────────────────
@@ -1930,8 +1936,8 @@ class SalesController extends Controller
 
         // ── Totals ───────────────────────────────────────────────────
         $row = fn($label, $value) =>
-            str_pad($label, $width - 12) .
-            str_pad(number_format($value, 0, ',', '.'), 12, ' ', STR_PAD_LEFT) . "\n";
+            str_pad($label, $width - 12)
+            . str_pad(number_format($value, 0, ',', '.'), 12, ' ', STR_PAD_LEFT) . "\n";
 
         // Sub Total
         $totalRawTotal = $tx->transactions->sum('raw_total') + $serviceAmount;
@@ -1942,9 +1948,9 @@ class SalesController extends Controller
         $cmds[] = $row('Discount', -$totaldiscount);
 
         // Bold total
-        $cmds[] = "\x1B\x45\x01";
+        $cmds[] = "\eE\x01";
         $cmds[] = $row('Jumlah', $payment);
-        $cmds[] = "\x1B\x45\x00";
+        $cmds[] = "\eE\0";
 
         $cmds[] = $row('Bayar', $tx->paid);
         $cmds[] = $row('Kembalian', $tx->changes);
@@ -1965,17 +1971,17 @@ class SalesController extends Controller
 
         // ── Kasir ────────────────────────────────────────────────────
         $cmds[] = str_repeat('-', $width) . "\n";
-        $cmds[] = "Kasir : " . (auth()->user()?->name ?? ($tx->user?->name ?? '-')) . "\n";
+        $cmds[] = 'Kasir : ' . (auth()->user()?->name ?? ($tx->user?->name ?? '-')) . "\n";
         $cmds[] = str_repeat('-', $width) . "\n";
 
         // ── Footer ───────────────────────────────────────────────────
-        $cmds[] = "\x1B\x61\x01";          // center
+        $cmds[] = "\ea\x01";  // center
         $cmds[] = "Terima Kasih\n";
         $cmds[] = "Semoga Lekas Sembuh\n";
         $cmds[] = "\n\n\n";
 
         // ── Cut ──────────────────────────────────────────────────────
-        $cmds[] = "\x1D\x56\x00";
+        $cmds[] = "\x1dV\0";
 
         return $cmds;
     }
@@ -1992,6 +1998,7 @@ class SalesController extends Controller
 
         return str_pad($label, max(1, $width - mb_strlen($trimmedValue))) . $trimmedValue . "\n";
     }
+
     public function getTransactionItem(Request $request)
     {
         $transactionId = (int) $request->get('transaction_id');
@@ -2021,15 +2028,12 @@ class SalesController extends Controller
         ]);
     }
 
-
-
     /**
      * Display the specified resource.
      *
      * @param  int  $id
      * @return \Illuminate\Http\Response
      */
-
     public function sendEmbalase(Request $request)
     {
         $validated = $request->validate([
@@ -2227,18 +2231,18 @@ class SalesController extends Controller
         ]);
 
         $transaction = $this->findServiceTransactionOrFail((int) $validated['transaction_id']);
-        if (! $transaction instanceof MedicineTransactions) {
+        if (!$transaction instanceof MedicineTransactions) {
             return $transaction;
         }
 
         $hasCustomName = array_key_exists('service_name', $validated) && $validated['service_name'] !== null;
         $hasCustomPrice = array_key_exists('price', $validated) && $validated['price'] !== null;
 
-        $masterService = ! empty($validated['doctor_service_id'])
+        $masterService = !empty($validated['doctor_service_id'])
             ? DoctorService::find((int) $validated['doctor_service_id'])
             : null;
 
-        if (! $hasCustomName && ! $masterService) {
+        if (!$hasCustomName && !$masterService) {
             return response()->json([
                 'success' => false,
                 'message' => 'Jasa tidak ditemukan di Master Jasa.',
@@ -2302,8 +2306,8 @@ class SalesController extends Controller
             $invoiceType = $this->normalizeServiceInvoiceType(
                 $validated['invoice_type'] ?? $transaction->service_invoice_type
             );
-            $invoiceChanged = $transaction->service_invoice_type !== null
-                && strtoupper((string) $transaction->service_invoice_type) !== $invoiceType;
+            $invoiceChanged = $transaction->service_invoice_type !== null &&
+                strtoupper((string) $transaction->service_invoice_type) !== $invoiceType;
 
             $transaction->update(['service_invoice_type' => $invoiceType]);
 
@@ -2348,7 +2352,7 @@ class SalesController extends Controller
         ]);
 
         $transaction = $this->findServiceTransactionOrFail((int) $validated['transaction_id']);
-        if (! $transaction instanceof MedicineTransactions) {
+        if (!$transaction instanceof MedicineTransactions) {
             return $transaction;
         }
 
@@ -2381,7 +2385,7 @@ class SalesController extends Controller
         ]);
 
         $transaction = $this->findServiceTransactionOrFail((int) $validated['transaction_id']);
-        if (! $transaction instanceof MedicineTransactions) {
+        if (!$transaction instanceof MedicineTransactions) {
             return $transaction;
         }
 
@@ -2405,7 +2409,7 @@ class SalesController extends Controller
             ->where('status', 0)
             ->first();
 
-        if (! $transaction) {
+        if (!$transaction) {
             return response()->json([
                 'success' => false,
                 'message' => 'Transaksi tidak ditemukan atau sudah selesai.',
@@ -2445,7 +2449,6 @@ class SalesController extends Controller
         );
     }
 
-
     public function show($id)
     {
         //
@@ -2483,11 +2486,7 @@ class SalesController extends Controller
         $item = Item::findOrFail($id);
 
         try {
-            if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
-            MedicineTransactions::ensureSplitBillColumnsExist();
-        }
-
-        DB::beginTransaction();
+            DB::beginTransaction();
 
             // Handle image upload if a new one is submitted
             if ($request->hasFile('image')) {
@@ -2529,15 +2528,10 @@ class SalesController extends Controller
      */
     public function destroy($id)
     {
-
         $item = Item::findOrFail($id);
 
         try {
-            if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
-            MedicineTransactions::ensureSplitBillColumnsExist();
-        }
-
-        DB::beginTransaction();
+            DB::beginTransaction();
 
             if (is_file(public_path('uploads/items/' . $item->photo))) {
                 unlink(public_path('uploads/items/' . $item->photo));
@@ -2564,7 +2558,8 @@ class SalesController extends Controller
             $search = $request->search;
 
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
+                $q
+                    ->where('name', 'like', "%{$search}%")
                     ->orWhereHas('composition', function ($q2) use ($search) {
                         $q2->where('name', 'like', "%{$search}%");
                     })
@@ -2578,6 +2573,7 @@ class SalesController extends Controller
             $query->orderBy('id', 'desc')->paginate($perPage)
         );
     }
+
     public function verifyPin(Request $request)
     {
         $request->validate([
@@ -2587,7 +2583,6 @@ class SalesController extends Controller
         $user = User::where('secret_pin', $request->pin)->first();
 
         if (!$user) {
-
             return response()->json([
                 'success' => false,
                 'message' => 'PIN salah, silahkan coba lagi'
@@ -2603,6 +2598,7 @@ class SalesController extends Controller
             ]
         ]);
     }
+
     public function openSearch(Request $request)
     {
         $perPage = 30;
@@ -2617,7 +2613,8 @@ class SalesController extends Controller
             $query->where(function ($q) use ($tokens) {
                 foreach ($tokens as $token) {
                     $q->where(function ($tq) use ($token) {
-                        $tq->where('medicines.name', 'like', "%{$token}%")
+                        $tq
+                            ->where('medicines.name', 'like', "%{$token}%")
                             ->orWhere('medicines.code', 'like', "%{$token}%")
                             ->orWhere('medicines.barcode', 'like', "%{$token}%")
                             ->orWhere('medicines.dosage', 'like', "%{$token}%")
@@ -2635,14 +2632,13 @@ class SalesController extends Controller
         );
     }
 
-
     // Transaction Data
     public function openTransactionData(Request $request)
     {
         $perPage = 30;
 
         $restrictedRole = getRestrictedOnlineRole();
-        $pharmacyId     = getActivePharmacyId();
+        $pharmacyId = getActivePharmacyId();
 
         $query = MedicineCart::query()
             ->selectRaw('
@@ -2684,7 +2680,6 @@ class SalesController extends Controller
                 $parsedDate = null;
             }
             $query->where(function ($q) use ($search, $parsedDate) {
-
                 if ($parsedDate) {
                     $q->whereDate('created_at', $parsedDate->format('Y-m-d'));
                 }
@@ -2711,7 +2706,6 @@ class SalesController extends Controller
             'HV/OTC' => 'hv',
         ];
         $result->getCollection()->transform(function ($row) use ($typeMap) {
-
             $transaction = $row->transactions;
             $type = $transaction?->transaction_type;
 
@@ -2728,6 +2722,7 @@ class SalesController extends Controller
         });
         return response()->json($result);
     }
+
     public function getTransactionItems($transactionId)
     {
         $items = MedicineCart::with([
@@ -2794,7 +2789,7 @@ class SalesController extends Controller
 
         $transaction->subtotal = $cartSummary->subtotal ?? 0;
         $transaction->discount = $cartSummary->discount ?? 0;
-        $transaction->status = 0; // Remains pending / visitor
+        $transaction->status = 0;  // Remains pending / visitor
         $transaction->save();
 
         MedicineCart::where('transaction_id', $transaction->id)->update(['updated_at' => now()]);

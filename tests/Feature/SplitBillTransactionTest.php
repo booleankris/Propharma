@@ -542,6 +542,26 @@ class SplitBillTransactionTest extends TestCase
         $this->assertSame(225000.0, (float) $tx->split_bank_amount);
     }
 
+    public function test_opening_penjualan_menu_without_id_creates_transaction_and_opens_page_for_all_types(): void
+    {
+        foreach (['resep', 'upds', 'hv', 'kredit', 'jasa'] as $type) {
+            $res = $this->from('/home')->get(route('transaction', ['type' => $type]));
+            $res->assertRedirect();
+            $location = (string) $res->headers->get('Location');
+            $this->assertMatchesRegularExpression('#/transaction/' . preg_quote($type, '#') . '/\d+$#', $location);
+
+            $pageRes = $this->get($location);
+            $pageRes->assertOk();
+            $pageRes->assertSessionMissing('message');
+        }
+
+        $createNewRes = $this->from('/transaction/resep')->post(route('transaction.createnew'), [
+            'type' => 'upds',
+        ]);
+        $createNewRes->assertRedirect();
+        $this->assertMatchesRegularExpression('#/transaction/upds/\d+#', (string) $createNewRes->headers->get('Location'));
+    }
+
     private function createPendingMedicineTransaction(string $type, float $medicineSubtotal, ?int $debtorId = null): MedicineTransactions
     {
         $tx = MedicineTransactions::create([
@@ -760,10 +780,10 @@ class SplitBillTransactionTest extends TestCase
             $table->string('transaction_type');
             $table->string('service_invoice_type')->nullable();
             $table->string('transaction_code')->nullable();
-            $table->decimal('paid', 15, 2)->default(0);
-            $table->decimal('discount', 15, 2)->default(0);
-            $table->decimal('subtotal', 15, 2)->default(0);
-            $table->decimal('changes', 15, 2)->default(0);
+            $table->decimal('paid', 15, 2)->nullable()->default(0);
+            $table->decimal('discount', 15, 2)->nullable()->default(0);
+            $table->decimal('subtotal', 15, 2)->nullable()->default(0);
+            $table->decimal('changes', 15, 2)->nullable()->default(0);
             $table->string('payment_method')->nullable();
             $table->string('transfer_bank_name')->nullable();
             $table->boolean('is_split_bill')->default(false);
