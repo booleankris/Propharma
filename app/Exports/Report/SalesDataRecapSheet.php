@@ -278,9 +278,11 @@ class SalesDataRecapSheet implements FromArray, WithStyles, WithColumnWidths, Wi
                     : max(0, $subtotal - $cartDiscount);
             }
 
+            $isSplit = !empty($trx->is_split_bill) && (float) ($trx->split_cash_amount ?? 0) > 0;
             $payMethod = \App\Support\PaymentMethod::label(
                 $trx->payment_method,
-                $trx->transfer_bank_name
+                $trx->transfer_bank_name,
+                $isSplit
             );
 
             $shippingFee = (float) ($trx->doctor_shipping_fee ?? 0);

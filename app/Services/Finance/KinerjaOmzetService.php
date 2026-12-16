@@ -137,7 +137,14 @@ class KinerjaOmzetService
                 if (in_array($catUpper, ['CASH', 'TUNAI'], true)) {
                     $days[$date]['sales']['cash'][$shift] += $amount;
                 } elseif ($catUpper !== 'BELUM BAYAR' && $catUpper !== 'KREDIT') {
-                    $days[$date]['sales']['bank'][$shift] += $amount;
+                    if (!empty($transaction->is_split_bill) && $amount > 0 && (float) ($transaction->split_cash_amount ?? 0) > 0) {
+                        $cashPart = round(min($amount, max(0.0, (float) ($transaction->split_cash_amount ?? 0))), 2);
+                        $bankPart = round(max(0.0, $amount - $cashPart), 2);
+                        $days[$date]['sales']['cash'][$shift] += $cashPart;
+                        $days[$date]['sales']['bank'][$shift] += $bankPart;
+                    } else {
+                        $days[$date]['sales']['bank'][$shift] += $amount;
+                    }
                 }
                 if ($amount < 0) {
                     $days[$date]['sales']['returns'][$shift] += $amount;

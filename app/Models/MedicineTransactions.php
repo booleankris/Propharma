@@ -2,8 +2,11 @@
 
 namespace App\Models;
 
+use App\Support\PaymentMethod;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
 
 class MedicineTransactions extends Model
 {
@@ -25,6 +28,9 @@ class MedicineTransactions extends Model
         'payment_method',
         'shift_logs_id',
         'transfer_bank_name',
+        'is_split_bill',
+        'split_cash_amount',
+        'split_bank_amount',
         'has_doctor_shipping_fee',
         'doctor_shipping_fee',
         'doctor_shipping_payment_method',
@@ -35,6 +41,9 @@ class MedicineTransactions extends Model
 
     protected $casts = [
         'is_submitted' => 'boolean',
+        'is_split_bill' => 'boolean',
+        'split_cash_amount' => 'decimal:2',
+        'split_bank_amount' => 'decimal:2',
         'has_doctor_shipping_fee' => 'boolean',
         'doctor_shipping_fee' => 'decimal:2',
     ];
@@ -85,6 +94,88 @@ class MedicineTransactions extends Model
     public function returs()
     {
         return $this->hasMany(Retur::class, 'transaction_id');
+    }
+
+    /**
+     * Pastikan kolom Split Bill tersedia meski migrasi belum sempat dijalankan di server.
+     * Harus dipanggil di luar transaksi database aktif.
+     */
+    public static function ensureSplitBillColumnsExist(): void
+    {
+        try {
+            if (!Schema::hasTable('medicine_transactions')) {
+                return;
+            }
+
+            if (
+                Schema::hasColumn('medicine_transactions', 'is_split_bill')
+                && Schema::hasColumn('medicine_transactions', 'split_cash_amount')
+                && Schema::hasColumn('medicine_transactions', 'split_bank_amount')
+            ) {
+                return;
+            }
+
+            Schema::table('medicine_transactions', function (Blueprint $table) {
+                if (!Schema::hasColumn('medicine_transactions', 'is_split_bill')) {
+                    $afterCol = Schema::hasColumn('medicine_transactions', 'transfer_bank_name')
+                        ? 'transfer_bank_name'
+                        : 'payment_method';
+                    $table->boolean('is_split_bill')->default(false)->after($afterCol);
+                }
+
+                if (!Schema::hasColumn('medicine_transactions', 'split_cash_amount')) {
+                    $table->decimal('split_cash_amount', 15, 2)->default(0)->after('is_split_bill');
+                }
+
+                if (!Schema::hasColumn('medicine_transactions', 'split_bank_amount')) {
+                    $table->decimal('split_bank_amount', 15, 2)->default(0)->after('split_cash_amount');
+                }
+            });
+        } catch (\Throwable $e) {
+            // Biarkan fallback finance_payments tetap bekerja jika user DB tidak punya hak ALTER TABLE.
+        }
+    }
+
+    /**
+     * Ambil ringkasan Split Bill transaksi (dengan fallback ke finance_payments bila kolom belum termigrasi).
+     *
+     * @return array{is_split_bill: bool, cash_amount: float, bank_amount: float, bank_label: string}
+     */
+    public static function resolveSplitBillSummary(self $transaction, ?float $fallbackNetTotal = null): array
+    {
+        $isSplitBill = !empty($transaction->is_split_bill) && (float) ($transaction->split_cash_amount ?? 0) > 0;
+        $cashAmount = $isSplitBill ? round((float) ($transaction->split_cash_amount ?? 0), 2) : 0.0;
+        $bankAmount = $isSplitBill ? round((float) ($transaction->split_bank_amount ?? 0), 2) : 0.0;
+
+        $method = strtoupper(trim((string) $transaction->payment_method));
+        if (!$isSplitBill && $transaction->id && in_array($method, ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'], true) && Schema::hasTable('finance_payments')) {
+            $splitPayments = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
+                ->where('notes', 'like', 'Penerimaan penjualan split bill%')
+                ->get(['payment_type', 'amount']);
+
+            $cashSum = round((float) $splitPayments->where('payment_type', 'PENJUALAN TUNAI')->sum('amount'), 2);
+            $bankSum = round((float) $splitPayments->where('payment_type', 'PENJUALAN NON TUNAI')->sum('amount'), 2);
+            if ($cashSum > 0 && $bankSum > 0) {
+                $isSplitBill = true;
+                $cashAmount = $cashSum;
+                $bankAmount = $bankSum;
+            }
+        }
+
+        if ($isSplitBill && $bankAmount <= 0 && $fallbackNetTotal !== null) {
+            $bankAmount = round(max(0.0, $fallbackNetTotal - $cashAmount), 2);
+        }
+
+        $bankLabel = PaymentMethod::cleanBankName($transaction->transfer_bank_name)
+            ?: ($method !== '' ? $method : 'BANK');
+
+        return [
+            'is_split_bill' => $isSplitBill,
+            'cash_amount' => $cashAmount,
+            'bank_amount' => $bankAmount,
+            'bank_label' => $bankLabel,
+        ];
     }
 
     public function getChannelInfoAttribute()

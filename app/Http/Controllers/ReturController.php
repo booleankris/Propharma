@@ -155,9 +155,18 @@ class ReturController extends Controller
             $defaultAccountId = 'credit_only';
             $defaultAccountName = 'Potong Piutang (Tanpa Pengeluaran Kas/Bank)';
         } else {
-            $paymentMethodDesc = $bankName !== ''
-                ? strtoupper($payMethod ?: 'TRANSFER') . ' - ' . $bankName
-                : strtoupper($payMethod ?: 'TUNAI');
+            $isSplitBill = !empty($transaction->is_split_bill) && (float) ($transaction->split_cash_amount ?? 0) > 0;
+            if ($isSplitBill) {
+                $bankShort = \App\Support\PaymentMethod::cleanBankName($bankName) ?: strtoupper($payMethod ?: 'BANK');
+                $paymentMethodDesc = "{$bankShort} + TUNAI ("
+                    . 'Bank Rp ' . number_format((float) ($transaction->split_bank_amount ?? 0), 0, ',', '.')
+                    . ' • Tunai Rp ' . number_format((float) ($transaction->split_cash_amount ?? 0), 0, ',', '.')
+                    . ')';
+            } else {
+                $paymentMethodDesc = $bankName !== ''
+                    ? strtoupper($payMethod ?: 'TRANSFER') . ' - ' . $bankName
+                    : strtoupper($payMethod ?: 'TUNAI');
+            }
 
             // Prioritaskan akun persis seperti tercatat di FinancePayment saat penjualan
             $loggedAccountId = FinancePayment::where('medicine_transaction_id', $transaction->id)

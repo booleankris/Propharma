@@ -2291,6 +2291,87 @@
                 </div>
             </div>
 
+            {{-- Split Bill (Sebagian Tunai + Sebagian Bank Non-Tunai; bukan untuk Resep Kredit) --}}
+            @if ($transaction->transaction_type != 'KREDIT')
+                <div class="mt-3 pt-3 border-t border-slate-100" id="splitBillSection">
+                    <div
+                        class="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100/70 transition select-none">
+                        <div class="flex items-center gap-3">
+                            <input type="checkbox" id="toggleSplitBill"
+                                aria-expanded="false" aria-controls="splitBillContainer"
+                                class="w-4 h-4 rounded text-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500 border-gray-300 transition cursor-pointer">
+                            <label for="toggleSplitBill" class="cursor-pointer">
+                                <span class="text-[13px] font-bold text-slate-800 block">Split Bill</span>
+                                <span class="block text-[11px] text-slate-500 font-normal">Sebagian tunai (Kas/Drawer)
+                                    &amp; sebagian non-tunai (Bank)</span>
+                            </label>
+                        </div>
+                        <span id="splitBadgeStatus"
+                            class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Nonaktif</span>
+                    </div>
+
+                    <div id="splitBillContainer"
+                        class="hidden mt-2 p-3 bg-emerald-50/40 border border-emerald-200/80 rounded-2xl space-y-3 transition-all duration-200">
+                        <div id="splitNonCashRequiredNotice" role="alert"
+                            class="hidden p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-medium text-amber-900 flex items-start gap-2">
+                            <span aria-hidden="true" class="font-bold text-amber-600">!</span>
+                            <span>Wajib pilih metode pembayaran <strong>non-tunai (QRIS, Debit, atau Transfer)</strong>
+                                dan <strong>rekening bank</strong> di atas untuk Split Bill.</span>
+                        </div>
+
+                        <div>
+                            <label for="split_cash_amount_input"
+                                class="block text-[11px] font-bold text-slate-700 mb-1">
+                                Jumlah Tunai Masuk Kas/Drawer (Rp) <span class="text-red-600" aria-hidden="true">*</span>
+                            </label>
+                            <p id="split-cash-hint" class="text-[10px] text-slate-500 mb-1">
+                                Wajib diisi (&gt; Rp 0 dan &lt; Total transaksi). Porsi Bank otomatis dikurangi sebesar
+                                nominal tunai ini.
+                            </p>
+                            <input type="text" id="split_cash_amount_input" name="split_cash_amount"
+                                inputmode="numeric" autocomplete="off" enterkeyhint="done" placeholder="Rp 0"
+                                aria-invalid="false" aria-describedby="split-cash-hint" data-error="split-cash-error"
+                                class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shadow-sm transition" />
+                            <div id="split-cash-error" class="hidden mt-1 text-[11px] font-medium text-red-600">
+                                <span role="img" aria-label="Error">!</span>
+                                <span id="split-cash-error-text">Nominal tunai Split Bill wajib diisi dan lebih dari Rp 0.</span>
+                            </div>
+                        </div>
+
+                        <div class="mt-1 pt-3 border-t border-emerald-200/80 space-y-1.5">
+                            <div class="flex items-center justify-between gap-3 text-[11px]">
+                                <span class="text-slate-600">Total transaksi</span>
+                                <span id="splitTotalTransactionDisplay"
+                                    class="font-semibold text-slate-800 tabular-nums">Rp 0</span>
+                            </div>
+                            <div class="flex items-center justify-between gap-3 text-[11px]">
+                                <span class="text-slate-600">Masuk Kas / Drawer (Tunai)</span>
+                                <span id="splitCashPortionDisplay"
+                                    class="font-semibold text-emerald-700 tabular-nums">Rp 0</span>
+                            </div>
+                            <div class="flex items-center justify-between gap-3 text-[11px]">
+                                <span class="text-slate-600">Masuk Bank (<span id="splitBankLabelDisplay">Belum
+                                        dipilih</span>)</span>
+                                <span id="splitBankPortionDisplay"
+                                    class="font-semibold text-blue-700 tabular-nums">Rp 0</span>
+                            </div>
+                            <div
+                                class="flex items-center justify-between gap-3 rounded-xl bg-white border border-emerald-300 px-3 py-2">
+                                <div>
+                                    <span class="block text-[10px] text-slate-500 uppercase font-semibold">Metode
+                                        Struk</span>
+                                    <span id="splitReceiptMethodPreview"
+                                        class="text-[12px] font-bold text-slate-800">-</span>
+                                </div>
+                                <span id="splitBalanceStatusBadge" class="hidden"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="splitBillLiveRegion" class="sr-only" aria-live="polite"></div>
+                </div>
+            @endif
+
             <div class="mt-5">
                 <form id="checkoutForm">
                     @csrf
@@ -3937,6 +4018,9 @@
             if (typeof syncShippingBankWithMain === 'function') {
                 syncShippingBankWithMain(bankName);
             }
+            if (typeof window.syncSplitBillPreview === 'function') {
+                window.syncSplitBillPreview();
+            }
 
             // Focus nextInput (Bayar) without scrolling
             const nextInput = document.getElementById('pay');
@@ -3953,6 +4037,9 @@
             autoFillCashlessAmount();
             if (typeof syncShippingBankWithMain === 'function') {
                 syncShippingBankWithMain(val);
+            }
+            if (typeof window.syncSplitBillPreview === 'function') {
+                window.syncSplitBillPreview();
             }
         }
 
@@ -4014,6 +4101,10 @@
 
             if (typeof syncShippingPaymentWithMain === 'function') {
                 syncShippingPaymentWithMain();
+            }
+
+            if (typeof window.syncSplitBillPreview === 'function') {
+                window.syncSplitBillPreview();
             }
 
             return paymentType;
@@ -4469,6 +4560,325 @@
                 }
             });
         }
+
+        // ==========================================
+        // Split Bill (Sebagian Tunai Kas/Drawer + Sebagian Bank Non-Tunai)
+        // Mandiri terhadap Resep KREDIT; memvalidasi setelah interaksi/submit.
+        // ==========================================
+        (function initSplitBillControl() {
+            const toggleEl = document.getElementById('toggleSplitBill');
+            const containerEl = document.getElementById('splitBillContainer');
+            const badgeEl = document.getElementById('splitBadgeStatus');
+            const noticeEl = document.getElementById('splitNonCashRequiredNotice');
+            const cashInputEl = document.getElementById('split_cash_amount_input');
+            const cashErrorEl = document.getElementById('split-cash-error');
+            const cashErrorTextEl = document.getElementById('split-cash-error-text');
+            const totalDisplayEl = document.getElementById('splitTotalTransactionDisplay');
+            const cashDisplayEl = document.getElementById('splitCashPortionDisplay');
+            const bankLabelEl = document.getElementById('splitBankLabelDisplay');
+            const bankDisplayEl = document.getElementById('splitBankPortionDisplay');
+            const receiptPreviewEl = document.getElementById('splitReceiptMethodPreview');
+            const statusBadgeEl = document.getElementById('splitBalanceStatusBadge');
+            const liveRegionEl = document.getElementById('splitBillLiveRegion');
+
+            if (!toggleEl || !cashInputEl || currenttransaction === 'KREDIT') {
+                return;
+            }
+
+            let hasBlurredCashInput = false;
+            let announceTimer = null;
+
+            const digitsOnly = (value) => String(value || '').replace(/\D/g, '');
+            const fmtRp = (value) => 'Rp ' + Number(Math.max(0, Math.round(Number(value) || 0))).toLocaleString('id-ID');
+
+            const getPayableTotal = () => {
+                const base = Number(typeof totaltransaction !== 'undefined' ? totaltransaction : 0) || 0;
+                const disc = Number(typeof subtotal_discount !== 'undefined' ? subtotal_discount : 0) || 0;
+                return Math.max(0, Math.round(base - disc));
+            };
+
+            const getSelectedBankRaw = () => (document.getElementById('bank_name')?.value || '').trim();
+            const getCleanBankLabel = (raw) => String(raw || '')
+                .replace(/^(?:(?:TRANSFER|DEBIT|QRIS|EDC|REKENING|BANK)\s+)+/i, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toUpperCase();
+
+            const linkCashError = (shown) => {
+                const errId = cashInputEl.dataset.error;
+                if (!errId) return;
+                const baseIds = (cashInputEl.getAttribute('aria-describedby') || '')
+                    .split(/\s+/)
+                    .filter((id) => id && id !== errId);
+                if (shown) baseIds.push(errId);
+                if (baseIds.length) {
+                    cashInputEl.setAttribute('aria-describedby', baseIds.join(' '));
+                } else {
+                    cashInputEl.removeAttribute('aria-describedby');
+                }
+            };
+
+            const setCashValidationState = (errorMessage, announce = false) => {
+                const isInvalid = Boolean(errorMessage);
+                cashInputEl.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
+                linkCashError(isInvalid);
+                if (isInvalid) {
+                    cashInputEl.classList.add('border-red-500', 'bg-red-50/40');
+                    cashInputEl.classList.remove('border-slate-300', 'bg-white');
+                    if (cashErrorTextEl) cashErrorTextEl.textContent = errorMessage;
+                    if (cashErrorEl) cashErrorEl.classList.remove('hidden');
+                    if (announce && liveRegionEl) {
+                        clearTimeout(announceTimer);
+                        liveRegionEl.textContent = '';
+                        announceTimer = setTimeout(() => {
+                            liveRegionEl.textContent = errorMessage;
+                        }, 250);
+                    }
+                } else {
+                    cashInputEl.classList.remove('border-red-500', 'bg-red-50/40');
+                    cashInputEl.classList.add('border-slate-300', 'bg-white');
+                    if (cashErrorEl) cashErrorEl.classList.add('hidden');
+                    if (liveRegionEl) {
+                        clearTimeout(announceTimer);
+                        liveRegionEl.textContent = '';
+                    }
+                }
+            };
+
+            const computeState = () => {
+                const active = Boolean(toggleEl.checked);
+                const payable = getPayableTotal();
+                const rawDigits = digitsOnly(cashInputEl.value);
+                const cashAmount = active && rawDigits !== '' ? parseInt(rawDigits, 10) : 0;
+                const bankAmount = active ? Math.max(0, payable - cashAmount) : 0;
+                const nonCashMethod = ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'].includes(String(paymentType || '').toUpperCase());
+                const bankRaw = getSelectedBankRaw();
+                const bankShort = getCleanBankLabel(bankRaw);
+
+                return {
+                    active,
+                    payable,
+                    cashAmount,
+                    bankAmount,
+                    nonCashMethod,
+                    bankRaw,
+                    bankShort,
+                    method: String(paymentType || '').toUpperCase(),
+                };
+            };
+
+            const validateCashValue = (state) => {
+                if (!state.active) return '';
+                if (state.cashAmount <= 0) {
+                    return 'Nominal tunai Split Bill wajib diisi dan tidak boleh Rp 0.';
+                }
+                if (state.payable <= 0 || state.cashAmount >= state.payable) {
+                    return `Nominal tunai harus lebih kecil dari total transaksi (${fmtRp(state.payable)}).`;
+                }
+                return '';
+            };
+
+            const render = (showBlurError = false) => {
+                const state = computeState();
+
+                toggleEl.setAttribute('aria-expanded', state.active ? 'true' : 'false');
+                if (containerEl) {
+                    containerEl.classList.toggle('hidden', !state.active);
+                }
+                if (badgeEl) {
+                    badgeEl.textContent = state.active ? 'Aktif' : 'Nonaktif';
+                    badgeEl.className = state.active
+                        ? 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 uppercase'
+                        : 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase';
+                }
+
+                if (!state.active) {
+                    setCashValidationState('', false);
+                    return state;
+                }
+
+                const needsNonCashOrBank = !state.nonCashMethod || state.bankRaw === '';
+                if (noticeEl) {
+                    noticeEl.classList.toggle('hidden', !needsNonCashOrBank);
+                }
+
+                if (totalDisplayEl) totalDisplayEl.textContent = fmtRp(state.payable);
+                if (cashDisplayEl) cashDisplayEl.textContent = fmtRp(state.cashAmount);
+
+                const bankDisplayName = state.nonCashMethod
+                    ? (state.bankShort ? `${state.method} ${state.bankShort}` : `${state.method} (Pilih Bank)`)
+                    : 'Wajib Non-Tunai';
+                if (bankLabelEl) bankLabelEl.textContent = bankDisplayName;
+
+                const isSplitValid = !needsNonCashOrBank && state.cashAmount > 0 && state.cashAmount < state.payable;
+                if (bankDisplayEl) {
+                    bankDisplayEl.textContent = state.cashAmount < state.payable
+                        ? fmtRp(state.bankAmount)
+                        : fmtRp(0);
+                }
+
+                if (receiptPreviewEl) {
+                    receiptPreviewEl.textContent = state.bankShort
+                        ? `${state.bankShort} + TUNAI`
+                        : (state.nonCashMethod ? `${state.method} + TUNAI` : '-');
+                }
+
+                if (statusBadgeEl) {
+                    if (isSplitValid) {
+                        statusBadgeEl.textContent = '';
+                        statusBadgeEl.className = 'hidden';
+                    } else {
+                        statusBadgeEl.textContent = 'Belum Lengkap';
+                        statusBadgeEl.className =
+                            'text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 uppercase';
+                    }
+                }
+
+                if (showBlurError && hasBlurredCashInput) {
+                    setCashValidationState(validateCashValue(state), true);
+                }
+
+                return state;
+            };
+
+            toggleEl.addEventListener('change', function() {
+                if (this.checked) {
+                    hasBlurredCashInput = false;
+                    setCashValidationState('', false);
+                    render(false);
+                    cashInputEl.focus({ preventScroll: true });
+                    if (typeof cashInputEl.select === 'function') cashInputEl.select();
+                } else {
+                    hasBlurredCashInput = false;
+                    cashInputEl.value = '';
+                    setCashValidationState('', false);
+                    render(false);
+                }
+            });
+
+            toggleEl.addEventListener('keydown', function(e) {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                if (!this.checked) {
+                    this.checked = true;
+                    this.dispatchEvent(new Event('change'));
+                } else {
+                    cashInputEl.focus({ preventScroll: true });
+                }
+            });
+
+            cashInputEl.addEventListener('input', function() {
+                const raw = digitsOnly(this.value);
+                this.value = raw ? 'Rp. ' + parseInt(raw, 10).toLocaleString('id-ID') : '';
+                const state = computeState();
+                // Clear error promptly during typing; never surface new error mid-typing.
+                if (validateCashValue(state) === '') {
+                    setCashValidationState('', false);
+                }
+                render(false);
+            });
+
+            cashInputEl.addEventListener('blur', function() {
+                if (!toggleEl.checked) return;
+                hasBlurredCashInput = true;
+                render(true);
+            });
+
+            cashInputEl.addEventListener('keydown', function(e) {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                hasBlurredCashInput = true;
+                const state = render(true);
+                if (validateCashValue(state) !== '') {
+                    cashInputEl.focus({ preventScroll: true });
+                    return;
+                }
+                if (!state.nonCashMethod) {
+                    const firstNonCashRadio = paymentRadios.find(r => ['QRIS', 'DEBIT', 'TRANSFER'].includes(r.value));
+                    if (firstNonCashRadio) firstNonCashRadio.focus({ preventScroll: true });
+                    return;
+                }
+                if (state.bankRaw === '') {
+                    const firstChip = document.querySelector('.bank-chip-btn');
+                    if (firstChip) firstChip.focus({ preventScroll: true });
+                    else if (bank_name_input) bank_name_input.focus({ preventScroll: true });
+                    return;
+                }
+                const currentPay = Number(digitsOnly(document.getElementById('pay')?.value)) || 0;
+                if (currentPay < state.payable) {
+                    const payEl = document.getElementById('pay');
+                    if (payEl) payEl.focus({ preventScroll: true });
+                    return;
+                }
+                if (typeof checkoutItem === 'function') {
+                    checkoutItem();
+                }
+            });
+
+            window.syncSplitBillPreview = () => render(false);
+            window.getSplitBillState = computeState;
+            window.validateSplitBillOnCheckout = () => {
+                const state = computeState();
+                if (!state.active) {
+                    return { valid: true, state };
+                }
+
+                if (!state.nonCashMethod) {
+                    render(false);
+                    const group = document.getElementById('paymentTypeGroup');
+                    if (group) {
+                        group.classList.add('ring-2', 'ring-red-400', 'rounded-xl', 'p-1');
+                        setTimeout(() => group.classList.remove('ring-2', 'ring-red-400', 'rounded-xl', 'p-1'), 2200);
+                    }
+                    const firstNonCash = paymentRadios.find(r => ['QRIS', 'DEBIT', 'TRANSFER'].includes(r.value));
+                    if (firstNonCash) firstNonCash.focus({ preventScroll: true });
+                    return {
+                        valid: false,
+                        state,
+                        message: 'Split Bill mewajibkan memilih metode pembayaran non-tunai (QRIS, Debit, atau Transfer).',
+                    };
+                }
+
+                if (state.bankRaw === '') {
+                    render(false);
+                    const bankWrapper = document.getElementById('bankNameWrapper');
+                    if (bankWrapper) {
+                        bankWrapper.classList.remove('hidden');
+                        bankWrapper.classList.add('ring-2', 'ring-red-400');
+                        setTimeout(() => bankWrapper.classList.remove('ring-2', 'ring-red-400'), 2200);
+                    }
+                    if (bank_name_input) bank_name_input.focus({ preventScroll: true });
+                    return {
+                        valid: false,
+                        state,
+                        message: 'Silakan pilih bank / merchant terlebih dahulu untuk Split Bill ' + state.method + '.',
+                    };
+                }
+
+                const cashErr = validateCashValue(state);
+                if (cashErr !== '') {
+                    hasBlurredCashInput = true;
+                    setCashValidationState(cashErr, true);
+                    render(false);
+                    cashInputEl.focus({ preventScroll: true });
+                    if (typeof cashInputEl.select === 'function') cashInputEl.select();
+                    return {
+                        valid: false,
+                        state,
+                        message: cashErr,
+                    };
+                }
+
+                setCashValidationState('', false);
+                return { valid: true, state };
+            };
+
+            setInterval(() => {
+                if (toggleEl.checked) {
+                    render(false);
+                }
+            }, 500);
+        })();
     }
 
     function selectPatient(it) {
@@ -4865,6 +5275,12 @@
         final_price = Math.ceil(final_price / 1000) * 1000;
         subtotal_discount = discount;
         cartTotalInput.value = formatRupiah(final_price);
+        if (typeof autoFillCashlessAmount === 'function') {
+            autoFillCashlessAmount();
+        }
+        if (typeof window.syncSplitBillPreview === 'function') {
+            window.syncSplitBillPreview();
+        }
     }
 
     // ===============================
@@ -5696,6 +6112,21 @@
             }
         }
 
+        // Check Split Bill validation (bukan untuk transaksi KREDIT)
+        let splitState = { active: false, cashAmount: 0, bankAmount: 0, method: '', bankShort: '' };
+        if (currenttransaction !== 'KREDIT' && typeof window.validateSplitBillOnCheckout === 'function') {
+            const splitValidation = window.validateSplitBillOnCheckout();
+            splitState = splitValidation.state || splitState;
+            if (!splitValidation.valid) {
+                iziToast.warning({
+                    title: 'Peringatan',
+                    message: splitValidation.message || 'Lengkapi data Split Bill terlebih dahulu.',
+                    position: 'topRight'
+                });
+                return;
+            }
+        }
+
         // Check Doctor Shipping Fee validation
         const toggleDoctorShipping = document.getElementById('toggleDoctorShipping');
         const isShippingActive = toggleDoctorShipping && toggleDoctorShipping.checked;
@@ -5744,6 +6175,10 @@
             debtor_id,
             patient_id,
             changes,
+            is_split_bill: splitState.active ? 1 : 0,
+            split_cash_amount: splitState.active ? splitState.cashAmount : 0,
+            split_bank_amount: splitState.active ? splitState.bankAmount : 0,
+            split_bank_short: splitState.active ? (splitState.bankShort || splitState.method || 'BANK') : '',
             has_doctor_shipping_fee: isShippingActive && doctor_shipping_fee > 0 ? 1 : 0,
             doctor_shipping_fee,
             doctor_shipping_payment_method,
@@ -5827,13 +6262,32 @@
             }
 
             // TOTAL
+            const splitSummaryRows = checkoutPayload.is_split_bill
+                ? `
+            <tr>
+                <td>Metode Split</td>
+                <td></td>
+                <td>${checkoutPayload.split_bank_short} + TUNAI</td>
+            </tr>
+            <tr>
+                <td>- ${checkoutPayload.split_bank_short}</td>
+                <td></td>
+                <td>${formatRupiah(checkoutPayload.split_bank_amount)}</td>
+            </tr>
+            <tr>
+                <td>- Tunai</td>
+                <td></td>
+                <td>${formatRupiah(checkoutPayload.split_cash_amount)}</td>
+            </tr>`
+                : '';
+
             document.getElementById('invoiceTotal').innerHTML = `
             <tr>
                 <td>Total</td>
                 <td></td>
                 <td>${formatRupiah(totaltransaction)}</td>
             </tr>
-
+            ${splitSummaryRows}
             <tr>
                 <td>Tunai</td>
                 <td></td>
@@ -6904,6 +7358,8 @@
                         bank_name,
                         user_id: userbypin,
                         shift_logs_id,
+                        is_split_bill: checkoutPayload.is_split_bill || 0,
+                        split_cash_amount: checkoutPayload.split_cash_amount || 0,
                         has_doctor_shipping_fee: checkoutPayload.has_doctor_shipping_fee || 0,
                         doctor_shipping_fee: checkoutPayload.doctor_shipping_fee || 0,
                         doctor_shipping_payment_method: checkoutPayload.doctor_shipping_payment_method || null,

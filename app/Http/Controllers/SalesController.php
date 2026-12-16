@@ -39,6 +39,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 
 class SalesController extends Controller
@@ -116,7 +117,11 @@ class SalesController extends Controller
             // No ID supplied — DO NOT look for ANY pending transaction.
             // Create a NEW transaction unconditionally to isolate tabs.
             try {
-                DB::beginTransaction();
+                if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
+            MedicineTransactions::ensureSplitBillColumnsExist();
+        }
+
+        DB::beginTransaction();
 
                 $transaction = MedicineTransactions::create([
                     'pharmacy_id' => $pharmacy_id,
@@ -756,7 +761,11 @@ class SalesController extends Controller
         }
 
         try {
-            DB::beginTransaction();
+            if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
+            MedicineTransactions::ensureSplitBillColumnsExist();
+        }
+
+        DB::beginTransaction();
 
             $pharmacyId = (int) (getActivePharmacyId() ?: Auth::user()->pharmacy_id);
             $transaction = MedicineTransactions::create([
@@ -1278,11 +1287,17 @@ class SalesController extends Controller
             'bank_name' => 'nullable|string',
             'user_id' => 'nullable|integer|exists:users,id',
             'shift_logs_id' => 'nullable|integer|exists:shift_logs,id',
+            'is_split_bill' => 'nullable',
+            'split_cash_amount' => 'nullable|numeric|min:0',
             'has_doctor_shipping_fee' => 'nullable',
             'doctor_shipping_fee' => 'nullable|numeric|min:0',
             'doctor_shipping_payment_method' => 'nullable|string',
             'doctor_shipping_bank_name' => 'nullable|string',
         ]);
+
+        if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
+            MedicineTransactions::ensureSplitBillColumnsExist();
+        }
 
         DB::beginTransaction();
         try {
@@ -1397,6 +1412,52 @@ class SalesController extends Controller
                 }
             }
 
+            $netTransactionAmount = round(
+                max(0, (float) $validated['totaltransaction'] - (float) ($validated['discounsubtotalvalue'] ?? 0)),
+                2
+            );
+
+            $isSplitBill = filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN);
+            $splitCashAmount = 0.0;
+            $splitBankAmount = 0.0;
+
+            if ($isSplitBill) {
+                if ($isCreditTransaction || $isUnpaid) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Split Bill tidak dapat digunakan untuk transaksi Kredit atau Belum Bayar.',
+                    ], 422);
+                }
+
+                if (!in_array($paymentMethod, $nonCashPaymentMethods, true) || !$bankAccount) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Untuk Split Bill, silakan pilih metode pembayaran non-tunai (QRIS, Debit, atau Transfer) dan rekening bank terlebih dahulu.',
+                    ], 422);
+                }
+
+                $splitCashAmount = round((float) ($validated['split_cash_amount'] ?? 0), 2);
+                if ($splitCashAmount <= 0) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Nominal tunai Split Bill wajib diisi dan tidak boleh Rp 0.',
+                    ], 422);
+                }
+
+                if ($netTransactionAmount <= 0 || $splitCashAmount >= $netTransactionAmount) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Nominal tunai Split Bill harus lebih kecil dari total transaksi (Rp ' . number_format($netTransactionAmount, 0, ',', '.') . ') agar terdapat sisa pembayaran bank.',
+                    ], 422);
+                }
+
+                $splitBankAmount = round($netTransactionAmount - $splitCashAmount, 2);
+            }
+
             $hasDoctorShippingFee = filter_var($request->input('has_doctor_shipping_fee', false), FILTER_VALIDATE_BOOLEAN);
             $doctorShippingFee = $hasDoctorShippingFee ? round((float) ($request->input('doctor_shipping_fee', 0)), 2) : 0;
             $doctorShippingPaymentMethod = ($hasDoctorShippingFee && $doctorShippingFee > 0)
@@ -1432,8 +1493,7 @@ class SalesController extends Controller
             $checkoutAt = Carbon::now();
             $operationalPaymentDate = FinanceShift::operationalDate($checkoutAt) ?? $checkoutAt->toDateString();
 
-            $transaction->forceFill(['created_at' => $checkoutAt]);
-            $transaction->update([
+            $transactionUpdateData = [
                 'status' => 1,
                 'paid' => $validated['paid'],
                 'transaction_code' => $this->generateTransactionCode($meta['code'], $txPharmacyId),
@@ -1451,50 +1511,93 @@ class SalesController extends Controller
                 'doctor_shipping_bank_name' => $doctorShippingBankName,
                 'user_id' => $validated['user_id'] ?? null,
                 'shift_logs_id' => $validated['shift_logs_id'] ?? null,
-            ]);
+            ];
+            if (Schema::hasColumn('medicine_transactions', 'is_split_bill')) {
+                $transactionUpdateData['is_split_bill'] = $isSplitBill;
+                $transactionUpdateData['split_cash_amount'] = $splitCashAmount;
+                $transactionUpdateData['split_bank_amount'] = $splitBankAmount;
+            }
 
-            $netTransactionAmount = round(
-                max(0, (float) $validated['totaltransaction'] - (float) ($validated['discounsubtotalvalue'] ?? 0)),
-                2
-            );
+            $transaction->forceFill(['created_at' => $checkoutAt]);
+            $transaction->update($transactionUpdateData);
 
-            // Penjualan tunai masuk otomatis ke akun Kas Apotek cabang transaksi (tanggal operasional 07:30 LIPH).
-            if ($paymentMethod === 'CASH' && !$isCreditTransaction && $netTransactionAmount > 0) {
-                $cashAccount = FinanceAccount::resolveBranchCashAccount($txPharmacyId, true);
-
-                if ($cashAccount) {
+            // Pencatatan otomatis ke Kas & Bank (normal vs split bill) sesuai tanggal operasional 07:30 LIPH.
+            if (!$isCreditTransaction && $netTransactionAmount > 0) {
+                if ($isSplitBill && $bankAccount) {
+                    $bankShort = FinanceAccount::extractShortBankName($validated['bank_name'] ?? $bankAccount->name);
                     FinancePayment::create([
                         'pharmacy_id' => $txPharmacyId,
                         'medicine_transaction_id' => $transaction->id,
-                        'account_id' => $cashAccount->id,
-                        'payment_type' => 'PENJUALAN TUNAI',
+                        'account_id' => $bankAccount->id,
+                        'payment_type' => 'PENJUALAN NON TUNAI',
                         'payment_date' => $operationalPaymentDate,
-                        'amount' => $netTransactionAmount,
+                        'amount' => $splitBankAmount,
                         'reference_number' => $transaction->transaction_code,
-                        'notes' => 'Penerimaan penjualan tunai kasir',
+                        'notes' => "Penerimaan penjualan split bill ({$paymentMethod} melalui {$bankShort})",
                         'created_by' => Auth::id(),
                     ]);
-                    $cashAccount->increment('balance', $netTransactionAmount);
-                    Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
-                }
-            }
+                    $bankAccount->increment('balance', $splitBankAmount);
 
-            // Pembayaran non-tunai (QRIS, Debit, Transfer, dll.) masuk ke rekening bank sesuai nama bank & cabang transaksi.
-            if ($bankAccount && !$isCreditTransaction && $netTransactionAmount > 0) {
-                $bankShort = FinanceAccount::extractShortBankName($validated['bank_name'] ?? $bankAccount->name);
-                FinancePayment::create([
-                    'pharmacy_id' => $txPharmacyId,
-                    'medicine_transaction_id' => $transaction->id,
-                    'account_id' => $bankAccount->id,
-                    'payment_type' => 'PENJUALAN NON TUNAI',
-                    'payment_date' => $operationalPaymentDate,
-                    'amount' => $netTransactionAmount,
-                    'reference_number' => $transaction->transaction_code,
-                    'notes' => "Penerimaan penjualan {$paymentMethod} melalui {$bankShort}",
-                    'created_by' => Auth::id(),
-                ]);
-                $bankAccount->increment('balance', $netTransactionAmount);
-                Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
+                    $cashAccount = FinanceAccount::resolveBranchCashAccount($txPharmacyId, true);
+                    if ($cashAccount) {
+                        FinancePayment::create([
+                            'pharmacy_id' => $txPharmacyId,
+                            'medicine_transaction_id' => $transaction->id,
+                            'account_id' => $cashAccount->id,
+                            'payment_type' => 'PENJUALAN TUNAI',
+                            'payment_date' => $operationalPaymentDate,
+                            'amount' => $splitCashAmount,
+                            'reference_number' => $transaction->transaction_code,
+                            'notes' => "Penerimaan penjualan split bill (Tunai, pendamping {$paymentMethod} {$bankShort})",
+                            'created_by' => Auth::id(),
+                        ]);
+                        $cashAccount->increment('balance', $splitCashAmount);
+                    }
+
+                    Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
+                    Cache::forget('finance_stats_summary_branch_v3_' . $txPharmacyId . '_' . $txPharmacyId);
+                } else {
+                    // Penjualan tunai masuk otomatis ke akun Kas Apotek cabang transaksi (tanggal operasional 07:30 LIPH).
+                    if ($paymentMethod === 'CASH') {
+                        $cashAccount = FinanceAccount::resolveBranchCashAccount($txPharmacyId, true);
+
+                        if ($cashAccount) {
+                            FinancePayment::create([
+                                'pharmacy_id' => $txPharmacyId,
+                                'medicine_transaction_id' => $transaction->id,
+                                'account_id' => $cashAccount->id,
+                                'payment_type' => 'PENJUALAN TUNAI',
+                                'payment_date' => $operationalPaymentDate,
+                                'amount' => $netTransactionAmount,
+                                'reference_number' => $transaction->transaction_code,
+                                'notes' => 'Penerimaan penjualan tunai kasir',
+                                'created_by' => Auth::id(),
+                            ]);
+                            $cashAccount->increment('balance', $netTransactionAmount);
+                            Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
+                            Cache::forget('finance_stats_summary_branch_v3_' . $txPharmacyId . '_' . $txPharmacyId);
+                        }
+                    }
+
+                    // Pembayaran non-tunai (QRIS, Debit, Transfer, dll.) masuk ke rekening bank sesuai nama bank & cabang transaksi.
+                    if ($bankAccount) {
+                        $bankShort = FinanceAccount::extractShortBankName($validated['bank_name'] ?? $bankAccount->name);
+                        FinancePayment::create([
+                            'pharmacy_id' => $txPharmacyId,
+                            'medicine_transaction_id' => $transaction->id,
+                            'account_id' => $bankAccount->id,
+                            'payment_type' => 'PENJUALAN NON TUNAI',
+                            'payment_date' => $operationalPaymentDate,
+                            'amount' => $netTransactionAmount,
+                            'reference_number' => $transaction->transaction_code,
+                            'notes' => "Penerimaan penjualan {$paymentMethod} melalui {$bankShort}",
+                            'created_by' => Auth::id(),
+                        ]);
+                        $bankAccount->increment('balance', $netTransactionAmount);
+                        Cache::forget('finance_stats_summary_branch_' . $txPharmacyId . '_' . $txPharmacyId);
+                        Cache::forget('finance_stats_summary_branch_v3_' . $txPharmacyId . '_' . $txPharmacyId);
+                    }
+                }
             }
 
             // Penerimaan talangan Jasa Dokter & Ongkir ke kas / rekening bank apotek cabang transaksi
@@ -1571,9 +1674,16 @@ class SalesController extends Controller
             if ($serviceFeeAmount > 0 && !$isCreditTransaction && !$isUnpaid) {
                 $serviceDrawerAccount = FinanceAccount::resolveBranchCashAccount($txPharmacyId, true);
                 if ($serviceDrawerAccount) {
-                    $servicePayMethodLabel = $paymentMethod === 'CASH'
-                        ? 'CASH'
-                        : trim($paymentMethod . ($bankAccount ? ' melalui ' . FinanceAccount::extractShortBankName($validated['bank_name'] ?? $bankAccount->name) : ''));
+                    $bankShortLabel = $bankAccount
+                        ? FinanceAccount::extractShortBankName($validated['bank_name'] ?? $bankAccount->name)
+                        : '';
+                    if ($isSplitBill) {
+                        $servicePayMethodLabel = trim("Split Bill {$paymentMethod} {$bankShortLabel} + Tunai");
+                    } else {
+                        $servicePayMethodLabel = $paymentMethod === 'CASH'
+                            ? 'CASH'
+                            : trim($paymentMethod . ($bankShortLabel !== '' ? ' melalui ' . $bankShortLabel : ''));
+                    }
 
                     FinancePayment::create([
                         'pharmacy_id' => $txPharmacyId,
@@ -1839,12 +1949,19 @@ class SalesController extends Controller
         $cmds[] = $row('Bayar', $tx->paid);
         $cmds[] = $row('Kembalian', $tx->changes);
 
+        $splitSummary = MedicineTransactions::resolveSplitBillSummary($tx, $payment);
+        $isSplitBill = $splitSummary['is_split_bill'];
         $paymentLabel = PaymentMethod::receiptLabel(
             $tx->payment_method,
             $tx->transfer_bank_name,
-            $tx->transaction_type
+            $tx->transaction_type,
+            $isSplitBill
         );
         $cmds[] = $this->formatEscPosTextRow('Metode', $paymentLabel, $width);
+        if ($isSplitBill) {
+            $cmds[] = $row(mb_substr('  ' . $splitSummary['bank_label'], 0, $width - 13), $splitSummary['bank_amount']);
+            $cmds[] = $row('  TUNAI', $splitSummary['cash_amount']);
+        }
 
         // ── Kasir ────────────────────────────────────────────────────
         $cmds[] = str_repeat('-', $width) . "\n";
@@ -2366,7 +2483,11 @@ class SalesController extends Controller
         $item = Item::findOrFail($id);
 
         try {
-            DB::beginTransaction();
+            if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
+            MedicineTransactions::ensureSplitBillColumnsExist();
+        }
+
+        DB::beginTransaction();
 
             // Handle image upload if a new one is submitted
             if ($request->hasFile('image')) {
@@ -2412,7 +2533,11 @@ class SalesController extends Controller
         $item = Item::findOrFail($id);
 
         try {
-            DB::beginTransaction();
+            if (filter_var($request->input('is_split_bill', false), FILTER_VALIDATE_BOOLEAN)) {
+            MedicineTransactions::ensureSplitBillColumnsExist();
+        }
+
+        DB::beginTransaction();
 
             if (is_file(public_path('uploads/items/' . $item->photo))) {
                 unlink(public_path('uploads/items/' . $item->photo));

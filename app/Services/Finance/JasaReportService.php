@@ -425,13 +425,14 @@ class JasaReportService
         $method = strtoupper(trim((string) ($tx->payment_method ?: 'CASH')));
         $payments = $tx->relationLoaded('payments') ? $tx->payments : collect();
 
-        $salesInflow = $payments->first(function (FinancePayment $p) {
+        $salesInflows = $payments->filter(function (FinancePayment $p) {
             if (!in_array($p->payment_type, ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'], true)) {
                 return false;
             }
             $notes = mb_strtolower((string) ($p->notes ?? ''));
             return !str_contains($notes, 'talangan ongkir');
-        });
+        })->values();
+        $salesInflow = $salesInflows->first();
         $piutangPayments = $payments->where('payment_type', 'PIUTANG');
         $piutangPaid = round((float) $piutangPayments->sum('amount'), 2);
         $jasaOutflow = $payments->firstWhere('payment_type', 'JASA');
@@ -457,6 +458,16 @@ class JasaReportService
             $methodLabel = 'Tunai';
             $accountName = $salesInflow?->account?->name ?: 'Kas Apotek (Tunai)';
             $paymentStatusLabel = 'Lunas';
+        } elseif (!empty($tx->is_split_bill) && (float) ($tx->split_cash_amount ?? 0) > 0) {
+            $paymentChannel = 'NON_CASH';
+            $methodLabel = \App\Support\PaymentMethod::receiptLabel($method, $tx->transfer_bank_name, null, true);
+            $shortBank = $tx->transfer_bank_name
+                ? FinanceAccount::extractShortBankName($tx->transfer_bank_name)
+                : '';
+            $bankAccName = $salesInflows->firstWhere('payment_type', 'PENJUALAN NON TUNAI')?->account?->name
+                ?: ($shortBank !== '' ? "Bank {$shortBank}" : 'Rekening Bank');
+            $accountName = "Kas Apotek + {$bankAccName}";
+            $paymentStatusLabel = 'Lunas (Split Bill)';
         } else {
             $paymentChannel = 'NON_CASH';
             $methodLabel = $method;

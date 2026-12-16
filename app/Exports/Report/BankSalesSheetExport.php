@@ -5,6 +5,7 @@ namespace App\Exports\Report;
 use App\Models\MedicineTransactions;
 use App\Models\Pharmacies;
 use App\Support\LiphTransactionScope;
+use App\Support\PaymentMethod;
 use Illuminate\Support\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
@@ -369,6 +370,34 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
             $items = $trx->transactions;
 
             $isServiceTrx = strtoupper(trim((string) ($trx->transaction_type ?? ''))) === 'JASA';
+            $splitPortion = $trx->_split_portion ?? null;
+
+            if ($splitPortion === 'CASH' && !$isReturnTrx && !($isServiceTrx && $items->isEmpty())) {
+                $txNet = (int) round(BankSalesExport::calculateTransactionAmount($trx));
+                $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                if ($splitCashInt > 0) {
+                    $bankShortLabel = PaymentMethod::cleanBankName($trx->transfer_bank_name)
+                        ?: strtoupper(trim((string) ($trx->payment_method ?: 'BANK')));
+                    $totalItemAmount += $splitCashInt;
+                    $rows[] = [
+                        $no++,
+                        $tgl,
+                        $code,
+                        $type,
+                        '-',
+                        "[SPLIT BILL TUNAI - {$bankShortLabel}]",
+                        0,
+                        $splitCashInt,
+                        0,
+                        $splitCashInt,
+                        $pasien,
+                        $dokter,
+                        $kasir,
+                        $shift,
+                    ];
+                }
+                continue;
+            }
 
             if ($items->isEmpty()) {
                 if ($isServiceTrx && !$isReturnTrx) {
@@ -443,9 +472,34 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
                         $shift,
                     ];
                 }
+
+                if ($splitPortion === 'BANK' && !$isReturnTrx) {
+                    $txNet = $signedSubtotal - $trxDiscount;
+                    $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                    if ($splitCashInt > 0) {
+                        $totalItemAmount -= $splitCashInt;
+                        $rows[] = [
+                            $no++,
+                            $tgl,
+                            $code,
+                            $type,
+                            '-',
+                            '[SPLIT BILL - POTONG TUNAI KE KAS]',
+                            0,
+                            -$splitCashInt,
+                            0,
+                            -$splitCashInt,
+                            $pasien,
+                            $dokter,
+                            $kasir,
+                            $shift,
+                        ];
+                    }
+                }
                 continue;
             }
 
+            $trxItemsTotal = 0;
             foreach ($items as $item) {
                 $medicine = $item->medicine;
                 $medCode  = $medicine->code ?? '-';
@@ -475,6 +529,7 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
                 $totalQty += $qty;
                 $totalItemDiscount += $itemDiscount;
                 $totalItemAmount += $final;
+                $trxItemsTotal += $final;
 
                 $rows[] = [
                     $no++,
@@ -540,6 +595,30 @@ class BankSalesSheetExport implements FromArray, WithStyles, WithColumnWidths, W
                     $kasir,
                     $shift,
                 ];
+            }
+
+            if ($splitPortion === 'BANK' && !$isReturnTrx) {
+                $txNet = $trxItemsTotal - $trxDiscount;
+                $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                if ($splitCashInt > 0) {
+                    $totalItemAmount -= $splitCashInt;
+                    $rows[] = [
+                        $no++,
+                        $tgl,
+                        $code,
+                        $type,
+                        '-',
+                        '[SPLIT BILL - POTONG TUNAI KE KAS]',
+                        0,
+                        -$splitCashInt,
+                        0,
+                        -$splitCashInt,
+                        $pasien,
+                        $dokter,
+                        $kasir,
+                        $shift,
+                    ];
+                }
             }
         }
 

@@ -242,10 +242,15 @@
     <hr>
 
     @php
+        $resolvedIsSplitBill = $isSplitBill ?? (!empty($transaction->is_split_bill) && (float) ($transaction->split_cash_amount ?? 0) > 0);
+        $resolvedSplitBankLabel = $splitBankLabel ?? (\App\Support\PaymentMethod::cleanBankName($transaction->transfer_bank_name) ?: strtoupper(trim((string) ($transaction->payment_method ?: 'BANK'))));
+        $resolvedSplitBankAmount = $splitBankAmount ?? (float) ($transaction->split_bank_amount ?? 0);
+        $resolvedSplitCashAmount = $splitCashAmount ?? (float) ($transaction->split_cash_amount ?? 0);
         $resolvedPaymentMethod = $paymentMethodLabel ?? \App\Support\PaymentMethod::receiptLabel(
             $transaction->payment_method,
             $transaction->transfer_bank_name,
-            $transaction->transaction_type
+            $transaction->transaction_type,
+            $resolvedIsSplitBill
         );
     @endphp
 
@@ -284,6 +289,16 @@
             <td class="summary-label nowrap">Metode</td>
             <td class="summary-value-text">{{ $resolvedPaymentMethod }}</td>
         </tr>
+        @if ($resolvedIsSplitBill)
+            <tr>
+                <td class="summary-label nowrap">- {{ $resolvedSplitBankLabel }}</td>
+                <td class="summary-value">{{ number_format($resolvedSplitBankAmount) }}</td>
+            </tr>
+            <tr>
+                <td class="summary-label nowrap">- TUNAI</td>
+                <td class="summary-value">{{ number_format($resolvedSplitCashAmount) }}</td>
+            </tr>
+        @endif
     </table>
 
     <hr>

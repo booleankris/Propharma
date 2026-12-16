@@ -5,6 +5,7 @@ namespace App\Exports\Report;
 use App\Models\MedicineTransactions;
 use App\Support\LiphTransactionScope;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Schema;
 use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 
 class BankSalesExport implements WithMultipleSheets
@@ -120,7 +121,7 @@ class BankSalesExport implements WithMultipleSheets
         @ini_set('memory_limit', '512M');
 
         // 1. Fetch all transactions within date range (including CASH and Banks) with light column selection
-        $query = MedicineTransactions::select(
+        $selectCols = [
             'id',
             'pharmacy_id',
             'status',
@@ -141,8 +142,15 @@ class BankSalesExport implements WithMultipleSheets
             'patient_id',
             'doctor_id',
             'user_id',
-            'shift_logs_id'
-        )
+            'shift_logs_id',
+        ];
+        if (Schema::hasColumn('medicine_transactions', 'is_split_bill')) {
+            $selectCols[] = 'is_split_bill';
+            $selectCols[] = 'split_cash_amount';
+            $selectCols[] = 'split_bank_amount';
+        }
+
+        $query = MedicineTransactions::select($selectCols)
             ->with([
                 'transactions' => function ($q) {
                     $q->select('id', 'transaction_id', 'medicine_id', 'quantity', 'item_price', 'discount', 'total_price', 'final_price', 'status', 'cart_type')
@@ -191,8 +199,25 @@ class BankSalesExport implements WithMultipleSheets
             $effectiveType = LiphTransactionScope::resolveEffectiveTransactionType($trx);
             $typeGroup = LiphExport::TYPE_MAP[$effectiveType][0] ?? 'tunai';
             $paymentClass = $typeGroup === 'kredit' ? 'KREDIT' : 'CASH';
+            $isServiceWithoutItems = strtoupper(trim((string) ($trx->transaction_type ?? ''))) === 'JASA'
+                && collect($trx->transactions ?? [])->isEmpty();
+            $methodRaw = strtoupper(trim((string) ($trx->payment_method ?? '')));
+            $isSplit = $paymentClass !== 'KREDIT'
+                && !$isServiceWithoutItems
+                && !empty($trx->is_split_bill)
+                && (float) ($trx->split_cash_amount ?? 0) > 0
+                && !in_array($methodRaw, ['CASH', 'TUNAI', 'BELUM BAYAR', 'KREDIT'], true);
+
             // Kredit transactions are excluded from the payment recap and detail sheets.
-            if ($paymentClass !== 'KREDIT') {
+            if ($isSplit) {
+                $cashTrx = clone $trx;
+                $cashTrx->_split_portion = 'CASH';
+                $grouped['CASH'][] = $cashTrx;
+
+                $bankTrx = clone $trx;
+                $bankTrx->_split_portion = 'BANK';
+                $grouped[$cat][] = $bankTrx;
+            } elseif ($paymentClass !== 'KREDIT') {
                 $grouped[$cat][] = $trx;
             }
 
@@ -285,6 +310,7 @@ class BankSalesExport implements WithMultipleSheets
         ];
 
         foreach ($transactions as $trx) {
+            $portion = $trx->_split_portion ?? null;
             $items = collect($trx->transactions ?? []);
             // Nilai jasa dicatat sebagai note terpisah (tidak diakumulasikan ke omzet penjualan).
             $serviceAmount = (float) ($trx->service->price ?? 0);
@@ -297,7 +323,7 @@ class BankSalesExport implements WithMultipleSheets
                 || in_array($rawType, ['RETUR JUAL', 'RETUR KREDIT'], true)
                 || str_starts_with(strtoupper(trim((string) ($trx->transaction_code ?? ''))), 'RT');
 
-            if (!$isReturnTrx) {
+            if (!$isReturnTrx && $portion !== 'CASH') {
                 if ($serviceAmount > 0) {
                     $summary['jasa_note_sum'] += (int) round($serviceAmount);
                 } elseif ($isServiceTrx && $items->isEmpty() && is_numeric($trx->subtotal)) {
@@ -313,7 +339,6 @@ class BankSalesExport implements WithMultipleSheets
             $summary['struk_count'] += 1;
 
             $trxDiscount = (!$isReturnTrx && is_numeric($trx->discount)) ? (int) round((float) $trx->discount) : 0;
-            $summary['discount_sum'] += $trxDiscount;
 
             if ($items->isEmpty() || $isReturnTrx) {
                 $subtotal = is_numeric($trx->subtotal) ? (int) round((float) $trx->subtotal) : 0;
@@ -326,13 +351,30 @@ class BankSalesExport implements WithMultipleSheets
                     });
                 }
                 $signedSubtotal = $isReturnTrx ? -abs($subtotal) : $subtotal;
-                $summary['gross_sum'] += $signedSubtotal;
-                $summary['net_sum'] += $signedSubtotal - $trxDiscount;
-                $summary['qty_sum'] += ($isReturnTrx ? -max(1, (float) $items->sum('quantity')) : 1);
+                $txNet = $signedSubtotal - $trxDiscount;
+                $txQty = ($isReturnTrx ? -max(1, (float) $items->sum('quantity')) : 1);
+
+                if ($portion === 'CASH' && !$isReturnTrx) {
+                    $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                    $summary['gross_sum'] += $splitCashInt;
+                    $summary['net_sum'] += $splitCashInt;
+                } elseif ($portion === 'BANK' && !$isReturnTrx) {
+                    $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                    $summary['discount_sum'] += $trxDiscount;
+                    $summary['qty_sum'] += $txQty;
+                    $summary['gross_sum'] += ($signedSubtotal - $splitCashInt);
+                    $summary['net_sum'] += ($txNet - $splitCashInt);
+                } else {
+                    $summary['discount_sum'] += $trxDiscount;
+                    $summary['gross_sum'] += $signedSubtotal;
+                    $summary['net_sum'] += $txNet;
+                    $summary['qty_sum'] += $txQty;
+                }
                 continue;
             }
 
             $trxGross = 0;
+            $trxQty = 0;
             foreach ($items as $item) {
                 $qty = (float) ($item->quantity ?? 0);
                 $price = (int) round((float) ($item->item_price ?? 0));
@@ -347,13 +389,29 @@ class BankSalesExport implements WithMultipleSheets
                 $signedQty = $isReturn ? -abs($qty) : $qty;
                 $signedFinal = $isReturn ? -abs($final) : $final;
 
-                $summary['qty_sum'] += $signedQty;
+                $trxQty += $signedQty;
                 $trxGross += $signedFinal;
             }
 
             $roundedGross = (int) $trxGross;
-            $summary['gross_sum'] += $roundedGross;
-            $summary['net_sum'] += $roundedGross - $trxDiscount;
+            $txNet = $roundedGross - $trxDiscount;
+
+            if ($portion === 'CASH') {
+                $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                $summary['gross_sum'] += $splitCashInt;
+                $summary['net_sum'] += $splitCashInt;
+            } elseif ($portion === 'BANK') {
+                $splitCashInt = (int) round(min(max(0, $txNet), max(0, (float) ($trx->split_cash_amount ?? 0))));
+                $summary['qty_sum'] += $trxQty;
+                $summary['discount_sum'] += $trxDiscount;
+                $summary['gross_sum'] += ($roundedGross - $splitCashInt);
+                $summary['net_sum'] += ($txNet - $splitCashInt);
+            } else {
+                $summary['qty_sum'] += $trxQty;
+                $summary['discount_sum'] += $trxDiscount;
+                $summary['gross_sum'] += $roundedGross;
+                $summary['net_sum'] += $txNet;
+            }
         }
 
         return $summary;

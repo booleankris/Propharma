@@ -4,33 +4,51 @@ namespace App\Support;
 
 class PaymentMethod
 {
-    public static function label(?string $method, ?string $bank = null): string
+    public static function cleanBankName(?string $bank): string
+    {
+        $cleanBank = preg_replace('/^(?:(?:TRANSFER|DEBIT|QRIS|EDC|REKENING|BANK)\s+)+/i', '', trim((string) $bank));
+        $cleanBank = preg_replace('/\s+/', ' ', strtoupper(trim((string) $cleanBank)));
+
+        return ($cleanBank !== '' && !is_numeric($cleanBank)) ? $cleanBank : '';
+    }
+
+    public static function label(?string $method, ?string $bank = null, bool $isSplitBill = false): string
     {
         $method = strtoupper(trim($method ?? ''));
         $bank = strtoupper(trim($bank ?? ''));
 
-        if (in_array($method, ['CASH', 'BELUM BAYAR'], true)) {
+        if (in_array($method, ['CASH', 'BELUM BAYAR', 'KREDIT'], true)) {
             return $method;
         }
 
-        if (in_array($method, ['TRANSFER', 'DEBIT', 'QRIS'], true)) {
+        if (in_array($method, ['TRANSFER', 'DEBIT', 'QRIS', 'EDC'], true)) {
             // Some historical bank values already include the payment method.
-            $bank = preg_replace('/^(TRANSFER|DEBIT|QRIS)\s+/', '', $bank);
-            return $method.' '.($bank !== '' && !is_numeric($bank) ? $bank : 'LAINNYA');
+            $bank = preg_replace('/^(TRANSFER|DEBIT|QRIS|EDC)\s+/', '', $bank);
+            $base = $method.' '.($bank !== '' && !is_numeric($bank) ? $bank : 'LAINNYA');
+
+            return $isSplitBill ? $base.' + TUNAI' : $base;
         }
 
         if ($bank !== '' && !is_numeric($bank)) {
-            return ($method !== '' ? $method : 'METODE TIDAK TERCATAT').' '.$bank;
+            $base = ($method !== '' ? $method : 'METODE TIDAK TERCATAT').' '.$bank;
+
+            return $isSplitBill ? $base.' + TUNAI' : $base;
         }
 
-        return $method !== '' ? $method : 'CASH';
+        $base = $method !== '' ? $method : 'CASH';
+
+        return ($isSplitBill && $base !== 'CASH') ? $base.' + TUNAI' : $base;
     }
 
     /**
      * Format label metode bayar secara ringkas dan rapi untuk struk penjualan (58mm).
      */
-    public static function receiptLabel(?string $method, ?string $bank = null, ?string $transactionType = null): string
-    {
+    public static function receiptLabel(
+        ?string $method,
+        ?string $bank = null,
+        ?string $transactionType = null,
+        bool $isSplitBill = false
+    ): string {
         $method = strtoupper(trim((string) $method));
         $txType = strtoupper(trim((string) $transactionType));
 
@@ -46,10 +64,16 @@ class PaymentMethod
             return 'KREDIT';
         }
 
-        // Hapus prefix berulang seperti "Transfer ", "Bank ", "Rekening " agar tidak kepanjangan di struk.
-        $cleanBank = preg_replace('/^(?:(?:TRANSFER|DEBIT|QRIS|EDC|REKENING|BANK)\s+)+/i', '', trim((string) $bank));
-        $cleanBank = preg_replace('/\s+/', ' ', strtoupper(trim((string) $cleanBank)));
-        $hasBank = $cleanBank !== '' && !is_numeric($cleanBank);
+        $cleanBank = self::cleanBankName($bank);
+        $hasBank = $cleanBank !== '';
+
+        if ($isSplitBill) {
+            if ($hasBank) {
+                return $cleanBank . ' + TUNAI';
+            }
+
+            return ($method !== '' ? $method : 'NON-TUNAI') . ' + TUNAI';
+        }
 
         if ($method === '') {
             return $hasBank ? $cleanBank : 'CASH';

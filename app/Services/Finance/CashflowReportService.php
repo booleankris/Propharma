@@ -5,6 +5,7 @@ namespace App\Services\Finance;
 use Carbon\CarbonPeriod;
 use App\Support\FinanceShift;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class CashflowReportService
 {
@@ -27,6 +28,12 @@ class CashflowReportService
         $operationalDate = FinanceShift::sqlOperationalDate($effectiveAt);
         $shiftExpression = "CASE WHEN TIME({$effectiveAt}) BETWEEN '".FinanceShift::MORNING_START."' AND '".FinanceShift::MORNING_END."' THEN 'PAGI' ELSE 'SORE' END";
         $isJasaExpr = "UPPER(TRIM(COALESCE(mt.transaction_type, ''))) = 'JASA'";
+
+        $hasSplitBillCols = Schema::hasColumn('medicine_transactions', 'is_split_bill')
+            && Schema::hasColumn('medicine_transactions', 'split_cash_amount');
+        $splitSelect = $hasSplitBillCols
+            ? 'COALESCE(mt.is_split_bill, 0) as is_split_bill, CAST(COALESCE(NULLIF(mt.split_cash_amount, \'\'), \'0\') AS DECIMAL(15,2)) as split_cash_amount'
+            : '0 as is_split_bill, 0 as split_cash_amount';
 
         $salesByTransaction = DB::table('medicine_transactions as mt')
             ->leftJoinSub($cartSummary, 'cart_discounts', fn ($join) => $join->on('cart_discounts.transaction_id', '=', 'mt.id'))
@@ -52,14 +59,14 @@ class CashflowReportService
             })
             ->whereIn('mt.pharmacy_id', $pharmacyIds)
             ->whereRaw("{$effectiveAt} >= ? AND {$effectiveAt} < ?", [$start, $until])
-            ->selectRaw("{$operationalDate} as sale_date, {$shiftExpression} as shift_name, UPPER(TRIM(COALESCE(mt.payment_method, ''))) as payment_method, TRIM(COALESCE(mt.transfer_bank_name, '')) as bank_name, mt.transaction_type, (CASE WHEN {$isJasaExpr} THEN COALESCE(cart_discounts.items_netto, 0) ELSE CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) END) - CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as amount, (CASE WHEN {$isJasaExpr} THEN COALESCE(cart_discounts.items_netto, 0) ELSE CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) END) + COALESCE(cart_discounts.item_discount, 0) as gross_amount, CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as transaction_discount, COALESCE(cart_discounts.item_discount, 0) as item_discount");
+            ->selectRaw("{$operationalDate} as sale_date, {$shiftExpression} as shift_name, UPPER(TRIM(COALESCE(mt.payment_method, ''))) as payment_method, TRIM(COALESCE(mt.transfer_bank_name, '')) as bank_name, mt.transaction_type, {$splitSelect}, (CASE WHEN {$isJasaExpr} THEN COALESCE(cart_discounts.items_netto, 0) ELSE CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) END) - CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as amount, (CASE WHEN {$isJasaExpr} THEN COALESCE(cart_discounts.items_netto, 0) ELSE CAST(COALESCE(NULLIF(mt.subtotal, ''), '0') AS DECIMAL(15,2)) END) + COALESCE(cart_discounts.item_discount, 0) as gross_amount, CAST(COALESCE(NULLIF(mt.discount, ''), '0') AS DECIMAL(15,2)) as transaction_discount, COALESCE(cart_discounts.item_discount, 0) as item_discount");
 
         // Aggregate only the derived columns. Grouping by the same CASE expressions
         // directly can still fail with MySQL ONLY_FULL_GROUP_BY on production.
         $records = DB::query()
             ->fromSub($salesByTransaction, 'sales')
-            ->selectRaw('sale_date, shift_name, payment_method, bank_name, transaction_type, COUNT(*) as transaction_count, SUM(amount) as amount, SUM(gross_amount) as gross_amount, SUM(transaction_discount) as transaction_discount, SUM(item_discount) as item_discount')
-            ->groupBy('sale_date', 'shift_name', 'payment_method', 'bank_name', 'transaction_type')
+            ->selectRaw('sale_date, shift_name, payment_method, bank_name, transaction_type, is_split_bill, COUNT(*) as transaction_count, SUM(amount) as amount, SUM(gross_amount) as gross_amount, SUM(transaction_discount) as transaction_discount, SUM(item_discount) as item_discount, SUM(CASE WHEN is_split_bill = 1 AND split_cash_amount > 0 THEN (CASE WHEN amount <= 0 THEN 0 WHEN split_cash_amount < amount THEN split_cash_amount ELSE amount END) ELSE 0 END) as split_cash_amount')
+            ->groupBy('sale_date', 'shift_name', 'payment_method', 'bank_name', 'transaction_type', 'is_split_bill')
             ->orderBy('sale_date')
             ->get();
 
@@ -109,7 +116,42 @@ class CashflowReportService
             $shift['total'] += $amount;
             $shift['grossTotal'] += $grossAmount;
 
-            if (in_array($method, ['CASH', 'TUNAI'], true)) {
+            $isSplitBillRow = (int) ($record->is_split_bill ?? 0) === 1
+                && (float) ($record->split_cash_amount ?? 0) > 0
+                && !in_array($record->transaction_type, ['RETUR JUAL', 'RETUR KREDIT'], true)
+                && in_array($method, ['DEBIT', 'EDC', 'QRIS', 'TRANSFER'], true);
+
+            if ($isSplitBillRow) {
+                $cashPart = round(min(max(0.0, $amount), (float) $record->split_cash_amount), 2);
+                $bankPart = round(max(0.0, $amount - $cashPart), 2);
+
+                if ($cashPart > 0) {
+                    $shift['cash'] += $cashPart;
+                    $shift['cashCount'] += $count;
+                    $shift['directDeposit'] += $cashPart;
+                }
+                if (in_array($method, ['DEBIT', 'EDC'], true)) {
+                    $shift['banks'][$bankKey]['edc'] += $bankPart;
+                    if ($bankPart > 0) {
+                        $shift['banks'][$bankKey]['edcCount'] += $count;
+                    }
+                    $shift['edcPending'] += $bankPart;
+                } elseif ($method === 'QRIS') {
+                    $shift['banks'][$bankKey]['transfer'] += $bankPart;
+                    $shift['banks'][$bankKey]['qris'] += $bankPart;
+                    if ($bankPart > 0) {
+                        $shift['banks'][$bankKey]['transferCount'] += $count;
+                        $shift['banks'][$bankKey]['qrisCount'] += $count;
+                    }
+                    $shift['directDeposit'] += $bankPart;
+                } elseif ($method === 'TRANSFER') {
+                    $shift['banks'][$bankKey]['transfer'] += $bankPart;
+                    if ($bankPart > 0) {
+                        $shift['banks'][$bankKey]['transferCount'] += $count;
+                    }
+                    $shift['directDeposit'] += $bankPart;
+                }
+            } elseif (in_array($method, ['CASH', 'TUNAI'], true)) {
                 $shift['cash'] += $amount;
                 $shift['cashCount'] += $count;
                 $shift['directDeposit'] += $amount;

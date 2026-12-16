@@ -252,9 +252,11 @@ class SalesDataDetailSheet implements FromArray, WithStyles, WithColumnWidths, W
             $cartDiscount = is_numeric($trx->discount) ? (int) round((float) $trx->discount) : 0;
             $items = $trx->transactions->where('status', 1);
 
+            $isSplit = !empty($trx->is_split_bill) && (float) ($trx->split_cash_amount ?? 0) > 0;
             $payMethod = \App\Support\PaymentMethod::label(
                 $trx->payment_method,
-                $trx->transfer_bank_name
+                $trx->transfer_bank_name,
+                $isSplit
             );
 
             if ($items->isEmpty()) {

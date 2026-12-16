@@ -5,6 +5,7 @@ namespace App\Services\Finance;
 use App\Models\FinancePayment;
 use Carbon\CarbonPeriod;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class KeuanganReportService
 {
@@ -40,7 +41,12 @@ class KeuanganReportService
             $days[$key]['sore'] = (float) ($saleDay['evening']['cash'] ?? 0);
         }
 
-        $payments = FinancePayment::with(['expenseAccount:id,name,category', 'transferAccount:id,name', 'transaction:id,payment_method'])
+        $txColumns = Schema::hasColumn('medicine_transactions', 'is_split_bill')
+            && Schema::hasColumn('medicine_transactions', 'split_bank_amount')
+            ? 'transaction:id,payment_method,is_split_bill,split_cash_amount,split_bank_amount'
+            : 'transaction:id,payment_method';
+
+        $payments = FinancePayment::with(['expenseAccount:id,name,category', 'transferAccount:id,name', $txColumns])
             ->where(function ($q) use ($pharmacyIds) {
                 $q->whereIn('pharmacy_id', $pharmacyIds)->orWhereNull('pharmacy_id');
             })
@@ -90,9 +96,13 @@ class KeuanganReportService
                     break;
                 case 'JASA':
                     // Pemasukan pagi/sore sudah mengecualikan jasa (bersih obat saja).
-                    // Karena itu pengeluaran jasa dari laci hanya mengurangi kas harian bila pembayarannya non-tunai.
-                    $trxMethod = strtoupper(trim((string) ($payment->transaction?->payment_method ?? '')));
-                    if (!in_array($trxMethod, ['CASH', 'TUNAI'], true)) {
+                    // Karena itu pengeluaran jasa dari laci hanya mengurangi kas harian sebesar porsi non-tunai.
+                    $trx = $payment->transaction;
+                    $trxMethod = strtoupper(trim((string) ($trx?->payment_method ?? '')));
+                    if ($trx && !empty($trx->is_split_bill)) {
+                        $bankCovered = max(0.0, (float) ($trx->split_bank_amount ?? 0));
+                        $days[$date]['jasa'] += min($amount, $bankCovered);
+                    } elseif (!in_array($trxMethod, ['CASH', 'TUNAI'], true)) {
                         $days[$date]['jasa'] += $amount;
                     }
                     break;

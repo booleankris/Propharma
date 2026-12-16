@@ -60,10 +60,17 @@ class PrintController extends Controller
             ? PaymentMethod::receiptLabel($shippingMethod, $shippingBank)
             : '';
 
+        $splitSummary = MedicineTransactions::resolveSplitBillSummary($transaction, $totalFinalPrice);
+        $isSplitBill = $splitSummary['is_split_bill'];
+        $splitCashAmount = $splitSummary['cash_amount'];
+        $splitBankAmount = $splitSummary['bank_amount'];
+        $splitBankLabel = $splitSummary['bank_label'];
+
         $paymentMethodLabel = PaymentMethod::receiptLabel(
             $transaction->payment_method,
             $transaction->transfer_bank_name,
-            $transaction->transaction_type
+            $transaction->transaction_type,
+            $isSplitBill
         );
 
         return compact(
@@ -82,7 +89,11 @@ class PrintController extends Controller
             'serviceAmount',
             'shippingFee',
             'shippingLabel',
-            'paymentMethodLabel'
+            'paymentMethodLabel',
+            'isSplitBill',
+            'splitCashAmount',
+            'splitBankAmount',
+            'splitBankLabel'
         );
     }
 

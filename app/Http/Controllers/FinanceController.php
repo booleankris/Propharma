@@ -1706,10 +1706,20 @@ class FinanceController extends Controller
                 ->where('account_id', $lockedAccount->id)
                 ->first();
 
+            $hasSplitBillCol = Schema::hasColumn('medicine_transactions', 'is_split_bill');
+
             $tunaiQuery = MedicineTransactions::query()
                 ->where('pharmacy_id', $pharmacyId)
                 ->where('status', 1)
-                ->where('payment_method', 'CASH')
+                ->where(function ($q) use ($hasSplitBillCol) {
+                    $q->where('payment_method', 'CASH');
+                    if ($hasSplitBillCol) {
+                        $q->orWhere(function ($split) {
+                            $split->where('is_split_bill', 1)
+                                ->where('split_cash_amount', '>', 0);
+                        });
+                    }
+                })
                 ->whereNotIn('transaction_type', ['KREDIT'])
                 ->whereRaw("UPPER(COALESCE(transaction_type, '')) NOT LIKE 'RETUR%'")
                 ->whereDoesntHave('payments', fn($query) => $query->where('payment_type', 'PENJUALAN TUNAI'))
@@ -1717,7 +1727,10 @@ class FinanceController extends Controller
             $this->applyOperationalSaleDateRange($tunaiQuery, $validated['from_date'], $validated['to_date']);
             $tunaiQuery->chunkById(500, function ($transactions) use ($lockedAccount, $pharmacyId, $opening, &$createdCount, &$createdTotal, &$createdGrossTotal) {
                 foreach ($transactions as $transaction) {
-                    $amount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
+                    $netAmount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
+                    $amount = !empty($transaction->is_split_bill)
+                        ? round(min($netAmount, max(0.0, (float) ($transaction->split_cash_amount ?? 0))), 2)
+                        : $netAmount;
                     if ($amount <= 0)
                         continue;
 
@@ -1842,9 +1855,14 @@ class FinanceController extends Controller
                     $paymentDate = $this->resolveTransactionOperationalPaymentDate($transaction);
                     $methodUpper = strtoupper(trim((string) ($transaction->payment_method ?? '')));
 
-                    // 1. Penjualan utama non-tunai
+                    // 1. Penjualan utama non-tunai (termasuk porsi bank pada transaksi split bill)
                     if (in_array($methodUpper, ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'], true)) {
-                        $amount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
+                        $netAmount = round(max(0, (float) $transaction->subtotal - (float) ($transaction->discount ?? 0)), 2);
+                        $isSplitBill = !empty($transaction->is_split_bill) && (float) ($transaction->split_cash_amount ?? 0) > 0;
+                        $cashPart = $isSplitBill
+                            ? round(min($netAmount, max(0.0, (float) ($transaction->split_cash_amount ?? 0))), 2)
+                            : 0.0;
+                        $amount = $isSplitBill ? round(max(0.0, $netAmount - $cashPart), 2) : $netAmount;
                         if ($amount > 0) {
                             $alreadyRecorded = FinancePayment::where('medicine_transaction_id', $transaction->id)
                                 ->where('payment_type', 'PENJUALAN NON TUNAI')
@@ -1869,7 +1887,9 @@ class FinanceController extends Controller
                                         'payment_date' => $paymentDate,
                                         'amount' => $amount,
                                         'reference_number' => $transaction->transaction_code,
-                                        'notes' => "Penerimaan penjualan {$methodUpper} melalui {$bankShort}",
+                                        'notes' => $isSplitBill
+                                            ? "Penerimaan penjualan split bill ({$methodUpper} melalui {$bankShort})"
+                                            : "Penerimaan penjualan {$methodUpper} melalui {$bankShort}",
                                         'created_by' => Auth::id(),
                                     ]);
 
@@ -1881,6 +1901,41 @@ class FinanceController extends Controller
                                         $balanceDeltas[$account->id] = ($balanceDeltas[$account->id] ?? 0) + $amount;
                                     }
                                     $touchedAccountIds[$account->id] = $account->id;
+                                    $createdCount++;
+                                }
+                            }
+                        }
+
+                        if ($isSplitBill && $cashPart > 0) {
+                            $alreadyRecordedCash = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                                ->where('payment_type', 'PENJUALAN TUNAI')
+                                ->exists();
+                            if (!$alreadyRecordedCash) {
+                                [$drawerAccount, $anchor] = $resolveDrawerAndAnchor($txPharmacyId);
+                                if ($drawerAccount) {
+                                    FinancePayment::create([
+                                        'pharmacy_id' => $txPharmacyId,
+                                        'medicine_transaction_id' => $transaction->id,
+                                        'account_id' => $drawerAccount->id,
+                                        'payment_type' => 'PENJUALAN TUNAI',
+                                        'payment_date' => $paymentDate,
+                                        'amount' => $cashPart,
+                                        'reference_number' => $transaction->transaction_code,
+                                        'notes' => "Penerimaan penjualan split bill (Tunai, pendamping {$methodUpper})",
+                                        'created_by' => Auth::id(),
+                                    ]);
+
+                                    $createdGrossTotal += $cashPart;
+                                    $affectsBalance = true;
+                                    if ($anchor['date']) {
+                                        $affectsBalance = $anchor['inclusive']
+                                            ? ($paymentDate >= $anchor['date'])
+                                            : ($paymentDate > $anchor['date']);
+                                    }
+                                    if ($affectsBalance) {
+                                        $balanceDeltas[$drawerAccount->id] = ($balanceDeltas[$drawerAccount->id] ?? 0) + $cashPart;
+                                    }
+                                    $touchedAccountIds[$drawerAccount->id] = $drawerAccount->id;
                                     $createdCount++;
                                 }
                             }
@@ -2949,6 +3004,14 @@ class FinanceController extends Controller
             $expenseRows[] = ['name' => $name, 'amount' => (float) $amount];
         }
 
+        $hasSplitBillCols = Schema::hasColumn('medicine_transactions', 'is_split_bill')
+            && Schema::hasColumn('medicine_transactions', 'split_cash_amount');
+        $txCols = ['id', 'transaction_type', 'service_invoice_type', 'payment_method', 'subtotal', 'discount'];
+        if ($hasSplitBillCols) {
+            $txCols[] = 'is_split_bill';
+            $txCols[] = 'split_cash_amount';
+        }
+
         $periodTransactions = MedicineTransactions::query()
             ->where('pharmacy_id', $pharmacyId)
             ->with([
@@ -2957,7 +3020,7 @@ class FinanceController extends Controller
             ])
             ->tap(fn($query) => LiphTransactionScope::applySalesStatus($query))
             ->tap(fn($query) => LiphTransactionScope::applyPeriod($query, \Carbon\Carbon::parse($startDate), \Carbon\Carbon::parse($endDate)))
-            ->get(['id', 'transaction_type', 'service_invoice_type', 'payment_method', 'subtotal', 'discount']);
+            ->get($txCols);
         $periodCashSales = 0.0;
         $periodEdcTransferSales = 0.0;
         $periodCreditSales = 0.0;
@@ -2988,7 +3051,14 @@ class FinanceController extends Controller
             } elseif (in_array($method, ['CASH', 'TUNAI'], true)) {
                 $periodCashSales += $amount;
             } elseif (in_array($method, ['DEBIT', 'EDC', 'TRANSFER', 'QRIS'], true)) {
-                $periodEdcTransferSales += $amount;
+                if (!empty($transaction->is_split_bill) && (float) ($transaction->split_cash_amount ?? 0) > 0) {
+                    $cashPart = round(min($amount, max(0.0, (float) ($transaction->split_cash_amount ?? 0))), 2);
+                    $bankPart = round(max(0.0, $amount - $cashPart), 2);
+                    $periodCashSales += $cashPart;
+                    $periodEdcTransferSales += $bankPart;
+                } else {
+                    $periodEdcTransferSales += $amount;
+                }
             }
         }
 
@@ -3901,7 +3971,8 @@ class FinanceController extends Controller
                 });
             $this->applyMutasiBranchScope($jasaInflowQuery, $targetPharmacyIds);
 
-            foreach ($jasaInflowQuery->get() as $p) {
+            $remainingServiceByTx = [];
+            foreach ($jasaInflowQuery->orderBy('id')->get() as $p) {
                 if (!isset($accountStats[$p->account_id])) {
                     continue;
                 }
@@ -3909,7 +3980,16 @@ class FinanceController extends Controller
                     ? (float) ($p->transaction->service->price ?? 0)
                     : 0.0;
                 $payAmount = (float) $p->amount;
-                $jasaPortion = $servicePrice > 0 ? min($payAmount, $servicePrice) : $payAmount;
+                $txKey = (int) ($p->medicine_transaction_id ?? 0);
+                if ($servicePrice > 0 && $txKey > 0) {
+                    if (!array_key_exists($txKey, $remainingServiceByTx)) {
+                        $remainingServiceByTx[$txKey] = $servicePrice;
+                    }
+                    $jasaPortion = min($payAmount, max(0.0, $remainingServiceByTx[$txKey]));
+                    $remainingServiceByTx[$txKey] = max(0.0, $remainingServiceByTx[$txKey] - $jasaPortion);
+                } else {
+                    $jasaPortion = $payAmount;
+                }
                 $accountStats[$p->account_id]['jasa_inflow'] += $jasaPortion;
             }
         }

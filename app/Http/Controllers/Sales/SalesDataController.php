@@ -18,6 +18,7 @@ use DataTables;
 use Form;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Maatwebsite\Excel\Facades\Excel;
 
 class SalesDataController extends Controller
@@ -235,10 +236,19 @@ class SalesDataController extends Controller
                     return 'Rp ' . number_format((int) round((float) $row->totaldiscount) + (int) round((float) $row->cart_discount), 0, ',', '.');
                 })
                 ->addColumn('payment_method', function ($row) {
-                    return \App\Support\PaymentMethod::label(
-                        $row->transactions?->payment_method,
-                        $row->transactions?->transfer_bank_name
+                    $trx = $row->transactions;
+                    $isSplit = !empty($trx?->is_split_bill) && (float) ($trx?->split_cash_amount ?? 0) > 0;
+                    $label = \App\Support\PaymentMethod::label(
+                        $trx?->payment_method,
+                        $trx?->transfer_bank_name,
+                        $isSplit
                     );
+                    if ($isSplit) {
+                        $label .= ' (Bank Rp ' . number_format((float) ($trx->split_bank_amount ?? 0), 0, ',', '.')
+                            . ' | Tunai Rp ' . number_format((float) ($trx->split_cash_amount ?? 0), 0, ',', '.') . ')';
+                    }
+
+                    return $label;
                 })
                 ->addColumn('doctor_shipping_fee', function ($row) {
                     $fee = (float) ($row->doctor_shipping_fee ?? $row->transactions?->doctor_shipping_fee ?? 0);
@@ -531,9 +541,13 @@ class SalesDataController extends Controller
                     return 'Rp ' . number_format((int) round((float) $row->totaldiscount) + (int) round((float) $row->cart_discount), 0, ',', '.');
                 })
                 ->addColumn('payment_method', function ($row) {
+                    $trx = $row->transactions;
+                    $isSplit = !empty($trx?->is_split_bill) && (float) ($trx?->split_cash_amount ?? 0) > 0;
+
                     return \App\Support\PaymentMethod::label(
-                        $row->transactions?->payment_method,
-                        $row->transactions?->transfer_bank_name
+                        $trx?->payment_method,
+                        $trx?->transfer_bank_name,
+                        $isSplit
                     );
                 })
                 ->rawColumns(['final_price', 'channel'])
@@ -607,21 +621,28 @@ class SalesDataController extends Controller
 
             // Reconcile FinancePayment & Account Balances jika bukan KREDIT
             if (strtoupper((string) $transaction->transaction_type) !== 'KREDIT') {
-                $existingPayment = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                $existingPayments = FinancePayment::where('medicine_transaction_id', $transaction->id)
                     ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
                     ->where(function ($q) {
                         $q->whereNull('notes')
                             ->orWhere('notes', 'not like', 'Penerimaan talangan ongkir%');
                     })
+                    ->orderBy('id')
                     ->lockForUpdate()
-                    ->first();
+                    ->get();
 
-                // 1. Rollback saldo dari akun lama jika sebelumnya ada finance payment
-                if ($existingPayment && $existingPayment->account_id) {
-                    $oldAccount = FinanceAccount::where('id', $existingPayment->account_id)->lockForUpdate()->first();
-                    if ($oldAccount) {
-                        $oldAccount->decrement('balance', $existingPayment->amount);
+                // 1. Rollback saldo dari seluruh akun lama (termasuk dua mutasi bila sebelumnya Split Bill)
+                foreach ($existingPayments as $ep) {
+                    if ($ep->account_id) {
+                        $oldAccount = FinanceAccount::where('id', $ep->account_id)->lockForUpdate()->first();
+                        if ($oldAccount) {
+                            $oldAccount->decrement('balance', $ep->amount);
+                        }
                     }
+                }
+                $existingPayment = $existingPayments->first();
+                foreach ($existingPayments->slice(1) as $extraPayment) {
+                    $extraPayment->delete();
                 }
 
                 // 2. Tentukan akun keuangan baru berdasarkan metode pembayaran baru & cabang transaksi
@@ -648,14 +669,15 @@ class SalesDataController extends Controller
                     $newNotes = "Penerimaan penjualan {$newPaymentMethod} melalui {$bankShort} (diedit oleh {$currentUser->name})";
                 }
 
-                // 3. Update atau create FinancePayment record
+                // 3. Update atau create FinancePayment record (gunakan nominal netto penuh transaksi)
                 if ($newTargetAccount) {
-                    $amount = $existingPayment ? $existingPayment->amount : $totalAmount;
+                    $amount = $totalAmount > 0 ? $totalAmount : (float) $existingPayments->sum('amount');
                     if ($existingPayment) {
                         $existingPayment->update([
                             'pharmacy_id' => $pharmacyId,
                             'account_id' => $newTargetAccount->id,
                             'payment_type' => $newPaymentType,
+                            'amount' => $amount,
                             'notes' => $newNotes,
                         ]);
                     } else {
@@ -721,12 +743,18 @@ class SalesDataController extends Controller
                 Cache::forget('finance_stats_summary_branch_v3_' . $pharmacyId . '_' . $pharmacyId);
             }
 
-            // 4. Update data transaksi
-            $transaction->update([
+            // 4. Update data transaksi (reset status split bill jika metode diubah ke tunggal)
+            $txUpdate = [
                 'payment_method' => $newPaymentMethod,
                 'transfer_bank_name' => $newBankName,
                 'user_id' => $newUserId,
-            ]);
+            ];
+            if (Schema::hasColumn('medicine_transactions', 'is_split_bill')) {
+                $txUpdate['is_split_bill'] = false;
+                $txUpdate['split_cash_amount'] = 0;
+                $txUpdate['split_bank_amount'] = 0;
+            }
+            $transaction->update($txUpdate);
 
             // 5. Update user_id di medicine_cart agar konsisten
             MedicineCart::where('transaction_id', $transaction->id)->update([
