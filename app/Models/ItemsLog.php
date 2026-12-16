@@ -182,6 +182,44 @@ class ItemsLog extends Model
     }
 
     /**
+     * Resolve total discount percentage and nominal discount from the linked receiving item.
+     *
+     * @return array{percent: float, nominal: float}|null
+     */
+    public function resolveReceivingDiscount(): ?array
+    {
+        $status = (int) $this->status;
+        if (!in_array($status, [2, 8], true)) {
+            return null;
+        }
+
+        $ri = $status === 8
+            ? $this->resolveRevisionReceivingItem()
+            : $this->resolveReceivingItem();
+
+        if (!$ri) {
+            return null;
+        }
+
+        $qty = (float) ($ri->qty_received ?? $ri->qty ?? 0);
+        $orderItem = $ri->relationLoaded('order_items') ? $ri->getRelation('order_items') : $ri->order_items;
+        $rawPrice = (float) ($ri->raw_price ?? $orderItem?->price ?? 0);
+        $gross = $qty * $rawPrice;
+
+        $disc = (float) ($ri->discount ?? 0);
+        $extraDisc = (float) ($ri->extra_discount ?? 0);
+        $nomDisc = ($disc > 0 && $disc <= 100) ? ($gross * $disc / 100) : max(0.0, $disc);
+        $nomExtraDisc = ($extraDisc > 0 && $extraDisc <= 100) ? ($gross * $extraDisc / 100) : max(0.0, $extraDisc);
+        $nominal = round($nomDisc + $nomExtraDisc, 2);
+        $percent = $gross > 0 ? round(($nominal / $gross) * 100, 2) : 0.0;
+
+        return [
+            'percent' => $percent,
+            'nominal' => $nominal,
+        ];
+    }
+
+    /**
      * Resolve ReceivingItems referenced by REV-* / REV-ADD-* / REV-DEL-* log codes.
      */
     public function resolveRevisionReceivingItem(): ?ReceivingItems

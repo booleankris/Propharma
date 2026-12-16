@@ -16,6 +16,9 @@ class ProcessStockDataExport implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    public int $timeout = 600;
+    public int $tries = 1;
+
     protected $exportJobId;
     protected $requestData;
 
@@ -27,8 +30,8 @@ class ProcessStockDataExport implements ShouldQueue
 
     public function handle()
     {
-        @ini_set('memory_limit', '512M');
-        @set_time_limit(300);
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(600);
 
         $job = ExportJob::find($this->exportJobId);
         if (!$job) return;
@@ -41,8 +44,16 @@ class ProcessStockDataExport implements ShouldQueue
 
         $requestObj = new \Illuminate\Http\Request($this->requestData);
         $pharmacyId = $this->requestData['active_pharmacy_id'] ?? null;
+        $exportMode = in_array($this->requestData['export_mode'] ?? null, ['item', 'batch_available', 'batch_all'], true)
+            ? $this->requestData['export_mode']
+            : 'item';
         $suffix = $pharmacyId ? "Cabang_{$pharmacyId}_" : "Gudang_PMI_";
-        $fileName = 'Data_Stok_' . $suffix . date('Ymd_His') . '.xlsx';
+        $prefix = match ($exportMode) {
+            'batch_available' => 'Data_Stok_Batch_Tersedia_',
+            'batch_all' => 'Data_Stok_Semua_Batch_',
+            default => 'Data_Stok_Barang_',
+        };
+        $fileName = $prefix . $suffix . date('Ymd_His') . '.xlsx';
         $path = 'exports/' . $fileName;
 
         try {
@@ -54,7 +65,7 @@ class ProcessStockDataExport implements ShouldQueue
             $job->update(['progress' => 40]);
 
             Excel::store(
-                new StockDataExport($requestObj, $pharmacyId),
+                new StockDataExport($requestObj, $pharmacyId, $exportMode),
                 $path,
                 'public'
             );

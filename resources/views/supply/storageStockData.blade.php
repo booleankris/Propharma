@@ -177,6 +177,8 @@
                                 <th class="text-right">Saldo Awal</th>
                                 <th class="text-center">Mutasi</th>
                                 <th class="text-right">Saldo Akhir</th>
+                                <th class="text-right">Diskon (%)</th>
+                                <th class="text-right">Nominal Diskon</th>
                                 <th>PBF / Petugas</th>
                             </tr>
                         </thead>
@@ -360,6 +362,16 @@
                     },
                     {
                         data: 'qty_after',
+                        orderable: false,
+                        className: 'text-right'
+                    },
+                    {
+                        data: 'discount_percent',
+                        orderable: false,
+                        className: 'text-right'
+                    },
+                    {
+                        data: 'discount_nominal',
                         orderable: false,
                         className: 'text-right'
                     },

@@ -160,6 +160,6 @@ class ItemsLogCreditorResolutionTest extends TestCase
         );
 
         $rows = $sheet->array();
-        $this->assertSame('PT PBF BENAR', $rows[5][11]);
+        $this->assertSame('PT PBF BENAR', $rows[5][13]);
     }
 }

@@ -283,9 +283,9 @@ class FinanceStockReconciliationServiceTest extends TestCase
         $sheet1Rows = collect($sheets[0]->array())->slice(5)->values();
         $row002 = $sheet1Rows->firstWhere(1, '002');
         $this->assertNotNull($row002);
-        $this->assertSame(20, $row002[13]); // STOK GUDANG
-        $this->assertSame(0, $row002[14]);  // STOK PELAYANAN
-        $this->assertSame(20, $row002[15]); // TOTAL STOK
+        $this->assertSame(20, $row002[15]); // STOK GUDANG
+        $this->assertSame(0, $row002[16]);  // STOK PELAYANAN
+        $this->assertSame(20, $row002[17]); // TOTAL STOK
 
         // Ensure Sheet 2 array() produces summary + 4 rows + total without errors
         $sheet2Array = $sheets[1]->array();

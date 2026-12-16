@@ -656,7 +656,11 @@
             const newOpt = document.createElement('option');
             newOpt.value = '__new__';
             newOpt.textContent = '+ Pisahkan ke Faktur Baru';
-            select.appendChild(newOpt);
+            select.insertBefore(newOpt, select.firstChild);
+            const firstExisting = ALL_DETAILS.find(d => !d.is_paid) || ALL_DETAILS[0];
+            if (firstExisting) {
+                select.value = firstExisting.id;
+            }
 
             // If a sourceDetailsId is passed, default the target to the other unpaid detail (not the source)
             if (sourceDetailsId) {

@@ -77,7 +77,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                 'HNA',
                 'QTY AWAL',
                 'QTY BELI PBF',
+                'QTY RETUR BELI',
                 'QTY JUAL (PMI)',
+                'QTY RETUR JUAL',
                 'MUTASI KE PMI',
                 'MUTASI CABANG',
                 'PENYESUAIAN',
@@ -98,7 +100,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             'HNA',
             'QTY AWAL',
             'QTY MASUK',
+            'QTY RETUR BELI',
             'QTY JUAL',
+            'QTY RETUR JUAL',
             'MUTASI KELUAR',
             'PENYESUAIAN',
             'STOK ETALASE',
@@ -124,10 +128,12 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                 'K' => 16,
                 'L' => 16,
                 'M' => 16,
-                'N' => 17,
-                'O' => 18,
-                'P' => 16,
-                'Q' => 16,
+                'N' => 16,
+                'O' => 16,
+                'P' => 17,
+                'Q' => 18,
+                'R' => 16,
+                'S' => 16,
             ];
         }
 
@@ -147,6 +153,8 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             'M' => 16,
             'N' => 16,
             'O' => 16,
+            'P' => 16,
+            'Q' => 16,
         ];
     }
 
@@ -251,7 +259,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
 
         $sumQtyStart = 0;
         $sumQtyOrders = 0;
+        $sumQtyReturnBuy = 0;
         $sumQtySales = 0;
+        $sumQtyReturnSell = 0;
         $sumQtyTransferredPmi = 0;
         $sumQtyTransferredBranch = 0;
         $sumQtyAdjustments = 0;
@@ -264,7 +274,11 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             $metrics = $metricsMap[$mId] ?? [
                 'qty_start' => 0,
                 'qty_orders' => 0,
+                'qty_orders_gross' => 0,
+                'qty_return_buy' => 0,
                 'qty_sales' => 0,
+                'qty_sales_gross' => 0,
+                'qty_return_sell' => 0,
                 'qty_transferred_pmi' => 0,
                 'qty_transferred_branch' => 0,
                 'qty_adjustments' => 0,
@@ -275,8 +289,10 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             ];
 
             $qtyStart = (int) $metrics['qty_start'];
-            $qtyOrders = (int) $metrics['qty_orders'];
-            $qtySales = (int) $metrics['qty_sales'];
+            $qtyOrders = (int) ($metrics['qty_orders_gross'] ?? $metrics['qty_orders']);
+            $qtyReturnBuy = (int) ($metrics['qty_return_buy'] ?? 0);
+            $qtySales = (int) ($metrics['qty_sales_gross'] ?? $metrics['qty_sales']);
+            $qtyReturnSell = (int) ($metrics['qty_return_sell'] ?? 0);
             $qtyTransferredPmi = (int) $metrics['qty_transferred_pmi'];
             $qtyTransferredBranch = (int) $metrics['qty_transferred_branch'];
             $qtyAdjustments = (int) $metrics['qty_adjustments'];
@@ -287,7 +303,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
 
             $sumQtyStart += $qtyStart;
             $sumQtyOrders += $qtyOrders;
+            $sumQtyReturnBuy += $qtyReturnBuy;
             $sumQtySales += $qtySales;
+            $sumQtyReturnSell += $qtyReturnSell;
             $sumQtyTransferredPmi += $qtyTransferredPmi;
             $sumQtyTransferredBranch += $qtyTransferredBranch;
             $sumQtyAdjustments += $qtyAdjustments;
@@ -310,7 +328,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                     $rawPriceVal,
                     $qtyStart,
                     $qtyOrders,
+                    $qtyReturnBuy,
                     $qtySales,
+                    $qtyReturnSell,
                     $qtyTransferredPmi,
                     $qtyTransferredBranch,
                     $qtyAdjustments,
@@ -330,7 +350,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                     $rawPriceVal,
                     $qtyStart,
                     $qtyOrders,
+                    $qtyReturnBuy,
                     $qtySales,
+                    $qtyReturnSell,
                     $qtyTransferredBranch,
                     $qtyAdjustments,
                     $qtyCounter,
@@ -338,7 +360,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                     $keterangan,
                 ];
             }
+            unset($metricsMap[$mId]);
         }
+        unset($metricsMap, $medicines);
 
         if ($canSeeWarehouse) {
             $rows[] = [
@@ -351,7 +375,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                 '',
                 $sumQtyStart,
                 $sumQtyOrders,
+                $sumQtyReturnBuy,
                 $sumQtySales,
+                $sumQtyReturnSell,
                 $sumQtyTransferredPmi,
                 $sumQtyTransferredBranch,
                 $sumQtyAdjustments,
@@ -371,7 +397,9 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                 '',
                 $sumQtyStart,
                 $sumQtyOrders,
+                $sumQtyReturnBuy,
                 $sumQtySales,
+                $sumQtyReturnSell,
                 $sumQtyTransferredBranch,
                 $sumQtyAdjustments,
                 $sumQtyCounter,
@@ -390,7 +418,7 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
 
     public function styles(Worksheet $sheet)
     {
-        $lastCol = $this->canSeeWarehouse ? 'Q' : 'O';
+        $lastCol = $this->canSeeWarehouse ? 'S' : 'Q';
         $startRow = $this->dataStartRow;
         $count = $this->dataRowCount;
 
@@ -432,31 +460,31 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
 
         $sheet->getStyle('A5:G5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('0F172A');
 
-        $flowEndCol = $this->canSeeWarehouse ? 'M' : 'L';
+        $flowEndCol = $this->canSeeWarehouse ? 'O' : 'N';
         $sheet->getStyle("H5:{$flowEndCol}5")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('1E3A8A');
 
         if ($this->canSeeWarehouse) {
-            $sheet->getStyle('N5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('B45309');
-            $sheet->getStyle('N5')->getFont()->setSize(10.5);
+            $sheet->getStyle('P5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('B45309');
+            $sheet->getStyle('P5')->getFont()->setSize(10.5);
 
+            $sheet->getStyle('Q5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('0F766E');
+
+            $sheet->getStyle('R5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('047857');
+            $sheet->getStyle('R5')->getFont()->setSize(10.5);
+
+            $sheet->getStyle('S5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('475569');
+        } else {
             $sheet->getStyle('O5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('0F766E');
 
             $sheet->getStyle('P5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('047857');
             $sheet->getStyle('P5')->getFont()->setSize(10.5);
 
             $sheet->getStyle('Q5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('475569');
-        } else {
-            $sheet->getStyle('M5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('0F766E');
-
-            $sheet->getStyle('N5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('047857');
-            $sheet->getStyle('N5')->getFont()->setSize(10.5);
-
-            $sheet->getStyle('O5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('475569');
         }
 
         if ($count > 0) {
             $endRow = $startRow + $count - 1;
-            $stockCol = $this->canSeeWarehouse ? 'P' : 'N';
+            $stockCol = $this->canSeeWarehouse ? 'R' : 'P';
 
             $sheet->getDefaultRowDimension()->setRowHeight(22);
             $sheet->getRowDimension(5)->setRowHeight(30);
@@ -494,34 +522,36 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             $sheet->getStyle("G{$startRow}:G{$endRow}")->getFont()->setSize(9.5)->getColor()->setRGB('334155');
 
             $sheet->getStyle("I{$startRow}:I{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('059669');
-            $sheet->getStyle("J{$startRow}:J{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('2563EB');
-            $sheet->getStyle("K{$startRow}:K{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('475569');
-            $sheet->getStyle("L{$startRow}:L{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('4F46E5');
+            $sheet->getStyle("J{$startRow}:J{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('EA580C');
+            $sheet->getStyle("K{$startRow}:K{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('2563EB');
+            $sheet->getStyle("L{$startRow}:L{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('0D9488');
+            $sheet->getStyle("M{$startRow}:M{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('475569');
+            $sheet->getStyle("N{$startRow}:N{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('4F46E5');
 
             if ($this->canSeeWarehouse) {
-                $sheet->getStyle("M{$startRow}:M{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('D97706');
+                $sheet->getStyle("O{$startRow}:O{$endRow}")->getFont()->setBold(true)->getColor()->setRGB('D97706');
 
-                $sheet->getStyle("N{$startRow}:N{$endRow}")->applyFromArray([
+                $sheet->getStyle("P{$startRow}:P{$endRow}")->applyFromArray([
                     'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'FEF3C7']],
                     'font' => ['bold' => true, 'color' => ['rgb' => '92400E']],
                 ]);
 
+                $sheet->getStyle("Q{$startRow}:Q{$endRow}")->applyFromArray([
+                    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'E0F2FE']],
+                    'font' => ['bold' => true, 'color' => ['rgb' => '0369A1']],
+                ]);
+
+                $sheet->getStyle("R{$startRow}:R{$endRow}")->applyFromArray([
+                    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'DCFCE7']],
+                    'font' => ['bold' => true, 'color' => ['rgb' => '15803D']],
+                ]);
+            } else {
                 $sheet->getStyle("O{$startRow}:O{$endRow}")->applyFromArray([
                     'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'E0F2FE']],
                     'font' => ['bold' => true, 'color' => ['rgb' => '0369A1']],
                 ]);
 
                 $sheet->getStyle("P{$startRow}:P{$endRow}")->applyFromArray([
-                    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'DCFCE7']],
-                    'font' => ['bold' => true, 'color' => ['rgb' => '15803D']],
-                ]);
-            } else {
-                $sheet->getStyle("M{$startRow}:M{$endRow}")->applyFromArray([
-                    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'E0F2FE']],
-                    'font' => ['bold' => true, 'color' => ['rgb' => '0369A1']],
-                ]);
-
-                $sheet->getStyle("N{$startRow}:N{$endRow}")->applyFromArray([
                     'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => 'DCFCE7']],
                     'font' => ['bold' => true, 'color' => ['rgb' => '15803D']],
                 ]);
@@ -568,12 +598,12 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             ]);
 
             if ($this->canSeeWarehouse) {
-                $sheet->getStyle("N{$totalRow}")->getFont()->getColor()->setRGB('B45309');
+                $sheet->getStyle("P{$totalRow}")->getFont()->getColor()->setRGB('B45309');
+                $sheet->getStyle("Q{$totalRow}")->getFont()->getColor()->setRGB('0369A1');
+                $sheet->getStyle("R{$totalRow}")->getFont()->getColor()->setRGB('15803D');
+            } else {
                 $sheet->getStyle("O{$totalRow}")->getFont()->getColor()->setRGB('0369A1');
                 $sheet->getStyle("P{$totalRow}")->getFont()->getColor()->setRGB('15803D');
-            } else {
-                $sheet->getStyle("M{$totalRow}")->getFont()->getColor()->setRGB('0369A1');
-                $sheet->getStyle("N{$totalRow}")->getFont()->getColor()->setRGB('15803D');
             }
 
             $sheet->freezePane('A6');

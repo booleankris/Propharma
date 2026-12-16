@@ -8,7 +8,11 @@ use App\Models\Batches;
 use App\Models\Factories;
 use App\Models\ItemsLog;
 use App\Models\Medicines;
+use App\Models\OrderItems;
 use App\Models\Pharmacies;
+use App\Models\Receiving;
+use App\Models\ReceivingDetails;
+use App\Models\ReceivingItems;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Tests\TestCase;
@@ -75,7 +79,7 @@ class StorageStockHistoryExportTest extends TestCase
         // Row 1: RIWAYAT PERGERAKAN STOK GUDANG
         $this->assertEquals('RIWAYAT PERGERAKAN STOK GUDANG', $rows[1][0]);
         // Row 4: Headings
-        $this->assertEquals(['NO', 'TANGGAL', 'NO. TRANSAKSI', 'KODE OBAT', 'NAMA OBAT', 'TIPE', 'BATCH', 'EXPIRED DATE', 'SALDO AWAL', 'MUTASI', 'SALDO AKHIR', 'PBF / PETUGAS'], $rows[4]);
+        $this->assertEquals(['NO', 'TANGGAL', 'NO. TRANSAKSI', 'KODE OBAT', 'NAMA OBAT', 'TIPE', 'BATCH', 'EXPIRED DATE', 'SALDO AWAL', 'MUTASI', 'SALDO AKHIR', 'DISKON (%)', 'NOMINAL DISKON', 'PBF / PETUGAS'], $rows[4]);
 
         // Data Row 1 (log 1): Pembelian delta +50
         $this->assertEquals(1, $rows[5][0]);
@@ -84,6 +88,8 @@ class StorageStockHistoryExportTest extends TestCase
         $this->assertEquals(10, $rows[5][8]);
         $this->assertEquals(50, $rows[5][9]);
         $this->assertEquals(60, $rows[5][10]);
+        $this->assertEquals('-', $rows[5][11]);
+        $this->assertEquals('-', $rows[5][12]);
 
         // Data Row 2 (log 2): Retur Beli delta -5
         $this->assertEquals(2, $rows[6][0]);
@@ -110,5 +116,57 @@ class StorageStockHistoryExportTest extends TestCase
 
         $this->assertLessThanOrEqual(31, mb_strlen($baseTitle));
         $this->assertDoesNotMatchRegularExpression('/[\\\\\/\\?\\*:\\[\\]]/', $baseTitle);
+    }
+
+    public function test_pembelian_discount_percent_and_nominal_in_items_log_and_export()
+    {
+        $log = new ItemsLog([
+            'id' => 10,
+            'date' => '2026-12-10 17:34:20',
+            'transaction_code' => '2612RE0078',
+            'status' => 2,
+            'qty' => 150,
+            'qty_before' => 0,
+            'qty_after' => 150,
+            'medicine_id' => 1,
+            'batches_id' => 99,
+        ]);
+        $log->setRelation('medicines', new Medicines(['id' => 1, 'code' => '002700089', 'name' => 'AB VASK TAB 10 MG @30']));
+        $log->setRelation('batches', new Batches(['id' => 99, 'name' => 'I8095', 'expired_date' => '2028-12-01']));
+        $log->setRelation('users', new User(['name' => 'Admin']));
+
+        $receiving = new Receiving(['id' => 1, 'code' => '2612RE0078']);
+        $detail = new ReceivingDetails(['id' => 2, 'receiving_id' => 1, 'receiving_details_code' => 'NT-26-12/001']);
+        $ri = new ReceivingItems([
+            'id' => 3,
+            'receiving_details_id' => 2,
+            'order_items_id' => 4,
+            'batches_id' => 99,
+            'qty_received' => 5,
+            'stock_unit_factor' => 30,
+            'raw_price' => 100000,
+            'discount' => 4,
+            'extra_discount' => 2,
+        ]);
+        $ri->setRelation('order_items', new OrderItems(['id' => 4, 'medicine_id' => 1, 'price' => 100000]));
+        $detail->setRelation('receiving_items', collect([$ri]));
+        $receiving->setRelation('receiving_details', collect([$detail]));
+        $log->setRelation('receiving', $receiving);
+
+        $disc = $log->resolveReceivingDiscount();
+        $this->assertNotNull($disc);
+        $this->assertEquals(6.0, $disc['percent']);
+        $this->assertEquals(30000.0, $disc['nominal']);
+
+        $sheetExport = new StorageStockHistorySheetExport(
+            'Test',
+            'PT Test',
+            collect([$log]),
+            new Request(),
+            new Pharmacies(['name' => 'Gudang PMI'])
+        );
+        $rows = $sheetExport->array();
+        $this->assertEquals(6.0, $rows[5][11]);
+        $this->assertEquals(30000.0, $rows[5][12]);
     }
 }

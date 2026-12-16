@@ -72,6 +72,8 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
             'SALDO AWAL',
             'MUTASI',
             'SALDO AKHIR',
+            'DISKON (%)',
+            'NOMINAL DISKON',
             'PBF / PETUGAS',
         ];
     }
@@ -90,7 +92,9 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
             'I' => 13,  // SALDO AWAL
             'J' => 13,  // MUTASI
             'K' => 13,  // SALDO AKHIR
-            'L' => 24,  // PBF / PETUGAS
+            'L' => 13,  // DISKON (%)
+            'M' => 16,  // NOMINAL DISKON
+            'N' => 24,  // PBF / PETUGAS
         ];
     }
 
@@ -121,7 +125,7 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
         $this->dataRowCount = $this->logs->count();
 
         if ($this->dataRowCount === 0) {
-            $rows[] = ['Tidak ada riwayat pergerakan stok untuk pabrik ini.', '', '', '', '', '', '', '', '', '', '', ''];
+            $rows[] = ['Tidak ada riwayat pergerakan stok untuk pabrik ini.', '', '', '', '', '', '', '', '', '', '', '', '', ''];
             return $rows;
         }
 
@@ -160,6 +164,7 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
             $qtyAfter = (int) $log->qty_after;
 
             $operator = $this->resolveOperator($log);
+            $disc = $log->resolveReceivingDiscount();
 
             $rows[] = [
                 $no++,
@@ -173,6 +178,8 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
                 $qtyBefore,
                 $delta,
                 $qtyAfter,
+                $disc ? (float) $disc['percent'] : '-',
+                $disc ? (float) $disc['nominal'] : '-',
                 $operator,
             ];
         }
@@ -227,7 +234,7 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
 
     public function styles(Worksheet $sheet)
     {
-        $lastCol = 'L';
+        $lastCol = 'N';
         $startRow = $this->headerRow + 1; // 6
         $count = $this->dataRowCount;
 
@@ -278,12 +285,19 @@ class StorageStockHistorySheetExport extends DefaultValueBinder implements FromA
             $sheet->getStyle("E{$startRow}:E{$endRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
             $sheet->getStyle("F{$startRow}:H{$endRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
             $sheet->getStyle("I{$startRow}:K{$endRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
-            $sheet->getStyle("L{$startRow}:L{$endRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+            $sheet->getStyle("L{$startRow}:M{$endRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+            $sheet->getStyle("N{$startRow}:N{$endRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
 
-            // Number formatting for stock numbers
+            // Number formatting for stock numbers and discounts
             $sheet->getStyle("I{$startRow}:K{$endRow}")
                 ->getNumberFormat()
                 ->setFormatCode('#,##0;[Red]-#,##0;0');
+            $sheet->getStyle("L{$startRow}:L{$endRow}")
+                ->getNumberFormat()
+                ->setFormatCode('0.##"%"');
+            $sheet->getStyle("M{$startRow}:M{$endRow}")
+                ->getNumberFormat()
+                ->setFormatCode('#,##0');
 
             // Zebra striping
             for ($r = $startRow; $r <= $endRow; $r++) {

@@ -653,6 +653,24 @@ class SuppliesController extends Controller
                     $val = isset($runningMap[$r->id]) ? $runningMap[$r->id]['after'] : (int) $r->qty_after;
                     return '<span class="font-bold text-slate-800 text-xs">' . number_format($val) . '</span>';
                 })
+                ->addColumn('discount_percent', function ($r) {
+                    $disc = $r->resolveReceivingDiscount();
+                    if (!$disc) {
+                        return '<span class="text-slate-400 text-xs">—</span>';
+                    }
+                    $formatted = rtrim(rtrim(number_format($disc['percent'], 2, ',', '.'), '0'), ',');
+                    $cls = $disc['percent'] > 0
+                        ? 'text-amber-700 bg-amber-50 border-amber-200'
+                        : 'text-slate-600 bg-slate-50 border-slate-200';
+                    return '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold border whitespace-nowrap ' . $cls . '">' . $formatted . '%</span>';
+                })
+                ->addColumn('discount_nominal', function ($r) {
+                    $disc = $r->resolveReceivingDiscount();
+                    if (!$disc) {
+                        return '<span class="text-slate-400 text-xs">—</span>';
+                    }
+                    return '<span class="font-semibold text-slate-700 text-xs whitespace-nowrap">Rp ' . number_format($disc['nominal'], 0, ',', '.') . '</span>';
+                })
                 ->addColumn('operator_info', function ($r) {
                     $pbf = $r->resolveCreditorName();
                     if ($pbf) {
@@ -696,7 +714,7 @@ class SuppliesController extends Controller
                         {$s['label']}
                     </div>";
                 })
-                ->rawColumns(['status', 'stock', 'qty_before', 'qty_after', 'transaction_code', 'batch_info', 'operator_info'])
+                ->rawColumns(['status', 'stock', 'qty_before', 'qty_after', 'discount_percent', 'discount_nominal', 'transaction_code', 'batch_info', 'operator_info'])
                 ->with('total_stock_gudang', $totalStockGudang)
                 ->make(true);
         }
@@ -1051,9 +1069,17 @@ class SuppliesController extends Controller
         $pharmacyId = $request->get('pharmacy_id') ?: getActivePharmacyId();
         $pharmacy = Pharmacies::find($pharmacyId);
         $branch = $pharmacy ? preg_replace('/[^A-Za-z0-9_]/', '_', $pharmacy->name) : 'Gudang_PMI';
-        $fileName = 'Data_Stok_' . $branch . '_' . date('Ymd_His') . '.xlsx';
+        $exportMode = in_array($request->get('export_mode'), ['item', 'batch_available', 'batch_all'], true)
+            ? $request->get('export_mode')
+            : 'item';
+        $prefix = match ($exportMode) {
+            'batch_available' => 'Data_Stok_Batch_Tersedia_',
+            'batch_all' => 'Data_Stok_Semua_Batch_',
+            default => 'Data_Stok_Barang_',
+        };
+        $fileName = $prefix . $branch . '_' . date('Ymd_His') . '.xlsx';
 
-        return Excel::download(new StockDataExport($request, $pharmacyId), $fileName);
+        return Excel::download(new StockDataExport($request, $pharmacyId, $exportMode), $fileName);
     }
 
     public function printStorageStockData(Request $request)
@@ -1075,10 +1101,10 @@ class SuppliesController extends Controller
 
     public function exportStockData(Request $request)
     {
-        // Bersihkan job lama yang macet (> 5 menit status processing / pending)
+        // Bersihkan job lama yang macet (> 15 menit status processing / pending)
         ExportJob::where('type', 'stock_data')
             ->whereIn('status', ['pending', 'processing'])
-            ->where('created_at', '<', now()->subMinutes(5))
+            ->where('created_at', '<', now()->subMinutes(15))
             ->update([
                 'status' => 'failed',
                 'error_message' => 'Job kedaluwarsa otomatis dibersihkan.',
@@ -1090,15 +1116,15 @@ class SuppliesController extends Controller
             'progress' => 0,
         ]);
 
-        $pharmacyId = getActivePharmacyId();
+        $pharmacyId = $request->get('pharmacy_id') ?: getActivePharmacyId();
         dispatch(new ProcessStockDataExport($job->id, array_merge(
-            $request->only(['start_date', 'end_date', 'medicine_id', 'status']),
+            $request->only(['start_date', 'end_date', 'medicine_id', 'status', 'export_mode', 'searchMedicine']),
             ['active_pharmacy_id' => $pharmacyId]
         )));
 
         return response()->json([
             'job_id' => $job->id,
-            'message' => 'Export dimulai.',
+            'message' => 'Export dimasukkan ke antrean.',
         ]);
     }
 
@@ -1106,11 +1132,11 @@ class SuppliesController extends Controller
     {
         $job = ExportJob::findOrFail($id);
 
-        // Anti-stuck watchdog: Jika job masih pending/processing lebih dari 2 menit
-        if (in_array($job->status, ['pending', 'processing']) && $job->created_at < now()->subMinutes(2)) {
+        // Anti-stuck watchdog: Jika job masih pending/processing lebih dari 15 menit
+        if (in_array($job->status, ['pending', 'processing']) && $job->created_at < now()->subMinutes(15)) {
             $job->update([
                 'status' => 'failed',
-                'error_message' => 'Waktu proses melebihi 2 menit. Silakan unduh langsung.',
+                'error_message' => 'Waktu proses melebihi 15 menit.',
             ]);
         }
 

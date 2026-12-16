@@ -163,14 +163,65 @@
                     </div>
                 </div>
 
-                <button id="exportBtn" onclick="startExportExcel()"
-                    class="inline-flex items-center gap-2 px-4 h-10 rounded-lg text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition shadow-sm shrink-0 w-fit cursor-pointer">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                            d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                    <span id="exportBtnText">Export Excel (.xlsx)</span>
-                </button>
+                <div class="relative inline-block text-left shrink-0" id="exportDropdownWrapper">
+                    <button id="exportBtn" type="button" onclick="toggleExportMenu()"
+                        class="inline-flex items-center gap-2 px-4 h-10 rounded-lg text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition shadow-sm shrink-0 w-fit cursor-pointer">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                        </svg>
+                        <span id="exportBtnText">Export Excel (.xlsx)</span>
+                        <svg class="w-4 h-4 ml-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                        </svg>
+                    </button>
+
+                    <div id="exportMenu"
+                        class="hidden absolute right-0 mt-2 w-80 origin-top-right rounded-xl bg-white shadow-xl border border-slate-200 ring-1 ring-black/5 z-50 overflow-hidden">
+                        <div class="px-3.5 py-2.5 bg-slate-50 border-b border-slate-100">
+                            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Pilih Mode Export Data Stok</span>
+                        </div>
+                        <div class="p-1.5 space-y-1">
+                            <button type="button" onclick="startExportExcel('item')"
+                                class="w-full text-left px-3 py-2.5 rounded-lg hover:bg-emerald-50 transition flex items-start gap-2.5 cursor-pointer group">
+                                <span class="mt-0.5 w-5 h-5 rounded-md bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center shrink-0">1</span>
+                                <div>
+                                    <div class="text-xs font-bold text-slate-800 group-hover:text-emerald-800">Export Barang</div>
+                                    <div class="text-[11px] text-slate-500 leading-snug">Rekap per obat + Qty Retur Beli &amp; Retur Jual</div>
+                                </div>
+                            </button>
+                            <button type="button" onclick="startExportExcel('batch_available')"
+                                class="w-full text-left px-3 py-2.5 rounded-lg hover:bg-blue-50 transition flex items-start gap-2.5 cursor-pointer group">
+                                <span class="mt-0.5 w-5 h-5 rounded-md bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">2</span>
+                                <div>
+                                    <div class="text-xs font-bold text-slate-800 group-hover:text-blue-800">Export Barang &amp; Batch Stok Tersedia</div>
+                                    <div class="text-[11px] text-slate-500 leading-snug">Rincian tiap batch berstok &gt; 0 + Retur Beli &amp; Jual</div>
+                                </div>
+                            </button>
+                            <button type="button" onclick="startExportExcel('batch_all')"
+                                class="w-full text-left px-3 py-2.5 rounded-lg hover:bg-amber-50 transition flex items-start gap-2.5 cursor-pointer group">
+                                <span class="mt-0.5 w-5 h-5 rounded-md bg-amber-100 text-amber-800 text-xs font-bold flex items-center justify-center shrink-0">3</span>
+                                <div>
+                                    <div class="text-xs font-bold text-slate-800 group-hover:text-amber-800">Export Barang &amp; Batch Semua</div>
+                                    <div class="text-[11px] text-slate-500 leading-snug">Seluruh batch (stok &gt; 0, 0, dan minus) + Retur Beli &amp; Jual</div>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="stockExportProgress" class="hidden bg-white rounded-xl border border-emerald-200 shadow-sm p-4 space-y-2">
+                <div class="flex items-center justify-between text-xs">
+                    <div class="flex items-center gap-2 font-semibold text-slate-700">
+                        <span id="stockExportSpinner" class="w-3.5 h-3.5 border-2 border-emerald-200 border-t-emerald-600 rounded-full animate-spin inline-block"></span>
+                        <span id="stockExportStatusText">Memasukkan permintaan export ke antrean...</span>
+                    </div>
+                    <span id="stockExportPercent" class="font-bold text-emerald-700 tabular-nums">0%</span>
+                </div>
+                <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div id="stockExportProgressBar" class="h-full bg-emerald-500 transition-all duration-300" style="width: 5%"></div>
+                </div>
             </div>
 
             <div class="bg-white rounded-xl border border-slate-200/80 shadow-sm p-5">
@@ -360,11 +411,50 @@
             return num.toLocaleString('id-ID');
         }
 
-        function startExportExcel() {
+        function toggleExportMenu() {
+            const menu = document.getElementById('exportMenu');
+            if (!menu) return;
+            menu.classList.toggle('hidden');
+        }
+
+        function closeExportMenu() {
+            const menu = document.getElementById('exportMenu');
+            if (menu) menu.classList.add('hidden');
+        }
+
+        let stockExportPollTimer = null;
+
+        function resetExportButton() {
+            const exportBtn = document.getElementById('exportBtn');
+            const exportBtnText = document.getElementById('exportBtnText');
+            isExporting = false;
+            if (exportBtn) {
+                exportBtn.disabled = false;
+                exportBtn.classList.remove('opacity-75', 'cursor-not-allowed');
+            }
+            if (exportBtnText) {
+                exportBtnText.innerText = 'Export Excel (.xlsx)';
+            }
+        }
+
+        async function startExportExcel(exportMode = 'item') {
             if (isExporting) return;
+            closeExportMenu();
 
             const exportBtn = document.getElementById('exportBtn');
             const exportBtnText = document.getElementById('exportBtnText');
+            const progressBox = document.getElementById('stockExportProgress');
+            const progressBar = document.getElementById('stockExportProgressBar');
+            const progressPct = document.getElementById('stockExportPercent');
+            const statusText = document.getElementById('stockExportStatusText');
+            const spinner = document.getElementById('stockExportSpinner');
+
+            const modeLabelMap = {
+                item: 'Export Barang',
+                batch_available: 'Export Barang & Batch Stok Tersedia',
+                batch_all: 'Export Barang & Batch Semua',
+            };
+            const modeLabel = modeLabelMap[exportMode] || 'Export Excel';
 
             isExporting = true;
             if (exportBtn) {
@@ -372,32 +462,123 @@
                 exportBtn.classList.add('opacity-75', 'cursor-not-allowed');
             }
             if (exportBtnText) {
-                exportBtnText.innerText = 'Menyiapkan File Excel...';
+                exportBtnText.innerText = 'Memproses Antrean...';
             }
 
-            iziToast.info({
-                title: 'Export Excel',
-                message: 'Sedang menyusun data stok ke file Excel berformat rapi. Unduhan akan segera dimulai otomatis...',
-                position: 'topRight',
-                timeout: 4000
+            if (progressBox) progressBox.classList.remove('hidden');
+            if (spinner) spinner.classList.remove('hidden');
+            if (progressBar) progressBar.style.width = '10%';
+            if (progressPct) progressPct.innerText = '10%';
+            if (statusText) statusText.innerText = `${modeLabel}: Mengirim ke antrean background...`;
+
+            const params = new URLSearchParams({
+                export_mode: exportMode,
+                start_date: startDate || '',
+                end_date: endDate || '',
+                medicine_id: selectedMedicineId || '',
             });
 
-            let url = "{{ route('supplies.printstockdata') }}?start_date=" + encodeURIComponent(startDate) +
-                "&end_date=" + encodeURIComponent(endDate) +
-                "&medicine_id=" + encodeURIComponent(selectedMedicineId);
+            try {
+                const res = await fetch(`{{ route('supplies.exportStockData') }}?${params.toString()}`, {
+                    headers: { 'Accept': 'application/json' }
+                });
+                if (!res.ok) throw new Error('Gagal memulai antrean export.');
+                const data = await res.json();
+                if (!data.job_id) throw new Error(data.message || 'ID Job export tidak ditemukan.');
 
-            window.location.href = url;
+                iziToast.info({
+                    title: modeLabel,
+                    message: 'Export diproses di background (antrean). File akan otomatis terunduh setelah selesai.',
+                    position: 'topRight',
+                    timeout: 4000
+                });
 
-            setTimeout(() => {
-                isExporting = false;
-                if (exportBtn) {
-                    exportBtn.disabled = false;
-                    exportBtn.classList.remove('opacity-75', 'cursor-not-allowed');
+                pollStockExportStatus(data.job_id, modeLabel);
+            } catch (err) {
+                if (progressBox) progressBox.classList.add('hidden');
+                resetExportButton();
+                iziToast.error({
+                    title: 'Gagal Export',
+                    message: err.message || 'Terjadi kesalahan saat memulai antrean export.',
+                    position: 'topRight'
+                });
+            }
+        }
+
+        function pollStockExportStatus(jobId, modeLabel) {
+            const progressBox = document.getElementById('stockExportProgress');
+            const progressBar = document.getElementById('stockExportProgressBar');
+            const progressPct = document.getElementById('stockExportPercent');
+            const statusText = document.getElementById('stockExportStatusText');
+            const spinner = document.getElementById('stockExportSpinner');
+
+            if (stockExportPollTimer) clearInterval(stockExportPollTimer);
+
+            const statusUrlTemplate = "{{ route('supplies.exportStockDataStatus', ['id' => '__JOB_ID__']) }}";
+            const statusUrl = statusUrlTemplate.replace('__JOB_ID__', encodeURIComponent(jobId));
+
+            const checkOnce = async () => {
+                try {
+                    const res = await fetch(statusUrl, { headers: { 'Accept': 'application/json' } });
+                    if (!res.ok) return;
+                    const data = await res.json();
+
+                    const prog = Math.max(10, parseInt(data.progress || 10, 10));
+                    if (progressBar) progressBar.style.width = `${prog}%`;
+                    if (progressPct) progressPct.innerText = `${prog}%`;
+
+                    if (data.status === 'pending') {
+                        if (statusText) statusText.innerText = `${modeLabel}: Menunggu worker antrean...`;
+                    } else if (data.status === 'processing') {
+                        if (statusText) statusText.innerText = `${modeLabel}: Menyusun query & file Excel...`;
+                    }
+
+                    if ((data.status === 'completed' || data.status === 'finished') && data.file) {
+                        clearInterval(stockExportPollTimer);
+                        stockExportPollTimer = null;
+                        if (spinner) spinner.classList.add('hidden');
+                        if (progressBar) progressBar.style.width = '100%';
+                        if (progressPct) progressPct.innerText = '100%';
+                        if (statusText) statusText.innerText = `${modeLabel}: Selesai! Mengunduh file...`;
+
+                        const dlLink = document.createElement('a');
+                        dlLink.href = data.file;
+                        dlLink.setAttribute('download', '');
+                        document.body.appendChild(dlLink);
+                        dlLink.click();
+                        document.body.removeChild(dlLink);
+
+                        iziToast.success({
+                            title: 'Export Selesai',
+                            message: `${modeLabel} berhasil dibuat dan sedang diunduh.`,
+                            position: 'topRight',
+                            timeout: 4000
+                        });
+
+                        resetExportButton();
+                        setTimeout(() => {
+                            if (progressBox) progressBox.classList.add('hidden');
+                        }, 4500);
+                    } else if (data.status === 'failed') {
+                        clearInterval(stockExportPollTimer);
+                        stockExportPollTimer = null;
+                        if (spinner) spinner.classList.add('hidden');
+                        if (progressBox) progressBox.classList.add('hidden');
+                        resetExportButton();
+                        iziToast.error({
+                            title: 'Export Gagal',
+                            message: data.error || 'Terjadi kesalahan saat memproses export di background.',
+                            position: 'topRight',
+                            timeout: 6000
+                        });
+                    }
+                } catch (e) {
+                    // Retry cleanly on transient network blip
                 }
-                if (exportBtnText) {
-                    exportBtnText.innerText = 'Export Excel (.xlsx)';
-                }
-            }, 4500);
+            };
+
+            checkOnce();
+            stockExportPollTimer = setInterval(checkOnce, 1500);
         }
 
         document.addEventListener('DOMContentLoaded', function() {
@@ -869,10 +1050,18 @@
             document.body.classList.remove('overflow-hidden');
         }
 
-        // Close on Escape key
+        // Close on Escape key or click outside export dropdown
+        document.addEventListener('click', function(e) {
+            const wrapper = document.getElementById('exportDropdownWrapper');
+            if (wrapper && !wrapper.contains(e.target)) {
+                closeExportMenu();
+            }
+        });
+
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {
                 closeMutationModal();
+                closeExportMenu();
             }
         });
     </script>
