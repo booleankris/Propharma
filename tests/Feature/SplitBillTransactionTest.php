@@ -384,7 +384,8 @@ class SplitBillTransactionTest extends TestCase
     {
         $resepTx = $this->createPendingMedicineTransaction('RESEP TUNAI', 100000);
         $resepHtml = $this->get(route('transaction', ['type' => 'resep', 'id' => $resepTx->id]))->assertOk()->getContent();
-        $this->assertStringContainsString('id="toggleSplitBill"', $resepHtml);
+        $this->assertStringContainsString('id="toggleSplitBill" disabled', $resepHtml);
+        $this->assertStringContainsString('Hanya tersedia untuk pembayaran QRIS, Debit, atau Transfer', $resepHtml);
         $this->assertStringContainsString('id="split_cash_amount_input"', $resepHtml);
         $this->assertStringContainsString('id="splitBillContainer"', $resepHtml);
 

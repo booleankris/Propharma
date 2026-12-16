@@ -2294,16 +2294,15 @@
             {{-- Split Bill (Sebagian Tunai + Sebagian Bank Non-Tunai; bukan untuk Resep Kredit) --}}
             @if ($transaction->transaction_type != 'KREDIT')
                 <div class="mt-3 pt-3 border-t border-slate-100" id="splitBillSection">
-                    <div
-                        class="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100/70 transition select-none">
+                    <div id="splitToggleCard"
+                        class="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-100/80 opacity-60 cursor-not-allowed transition select-none">
                         <div class="flex items-center gap-3">
-                            <input type="checkbox" id="toggleSplitBill"
+                            <input type="checkbox" id="toggleSplitBill" disabled
                                 aria-expanded="false" aria-controls="splitBillContainer"
-                                class="w-4 h-4 rounded text-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500 border-gray-300 transition cursor-pointer">
-                            <label for="toggleSplitBill" class="cursor-pointer">
+                                class="w-4 h-4 rounded text-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500 border-gray-300 transition cursor-not-allowed">
+                            <label id="toggleSplitBillLabel" for="toggleSplitBill" class="cursor-not-allowed">
                                 <span class="text-[13px] font-bold text-slate-800 block">Split Bill</span>
-                                <span class="block text-[11px] text-slate-500 font-normal">Sebagian tunai (Kas/Drawer)
-                                    &amp; sebagian non-tunai (Bank)</span>
+                                <span id="splitToggleSubtitle" class="block text-[11px] text-slate-500 font-normal">Hanya tersedia untuk pembayaran QRIS, Debit, atau Transfer</span>
                             </label>
                         </div>
                         <span id="splitBadgeStatus"
@@ -4567,6 +4566,9 @@
         // ==========================================
         (function initSplitBillControl() {
             const toggleEl = document.getElementById('toggleSplitBill');
+            const toggleCardEl = document.getElementById('splitToggleCard');
+            const toggleLabelEl = document.getElementById('toggleSplitBillLabel');
+            const toggleSubtitleEl = document.getElementById('splitToggleSubtitle');
             const containerEl = document.getElementById('splitBillContainer');
             const badgeEl = document.getElementById('splitBadgeStatus');
             const noticeEl = document.getElementById('splitNonCashRequiredNotice');
@@ -4646,12 +4648,13 @@
             };
 
             const computeState = () => {
-                const active = Boolean(toggleEl.checked);
+                const method = String(paymentType || '').toUpperCase();
+                const nonCashMethod = ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'].includes(method);
+                const active = nonCashMethod && Boolean(toggleEl.checked);
                 const payable = getPayableTotal();
                 const rawDigits = digitsOnly(cashInputEl.value);
                 const cashAmount = active && rawDigits !== '' ? parseInt(rawDigits, 10) : 0;
                 const bankAmount = active ? Math.max(0, payable - cashAmount) : 0;
-                const nonCashMethod = ['QRIS', 'DEBIT', 'TRANSFER', 'EDC'].includes(String(paymentType || '').toUpperCase());
                 const bankRaw = getSelectedBankRaw();
                 const bankShort = getCleanBankLabel(bankRaw);
 
@@ -4663,7 +4666,7 @@
                     nonCashMethod,
                     bankRaw,
                     bankShort,
-                    method: String(paymentType || '').toUpperCase(),
+                    method,
                 };
             };
 
@@ -4680,6 +4683,44 @@
 
             const render = (showBlurError = false) => {
                 const state = computeState();
+
+                // Nonaktifkan & reset Split Bill jika metode pembayaran masih CASH / bukan non-tunai
+                if (!state.nonCashMethod) {
+                    if (toggleEl.checked || cashInputEl.value !== '') {
+                        toggleEl.checked = false;
+                        cashInputEl.value = '';
+                        hasBlurredCashInput = false;
+                    }
+                    toggleEl.disabled = true;
+                    toggleEl.classList.add('cursor-not-allowed');
+                    toggleEl.classList.remove('cursor-pointer');
+                    if (toggleCardEl) {
+                        toggleCardEl.classList.add('opacity-60', 'cursor-not-allowed', 'bg-slate-100/80');
+                        toggleCardEl.classList.remove('bg-slate-50/70', 'hover:bg-slate-100/70');
+                    }
+                    if (toggleLabelEl) {
+                        toggleLabelEl.classList.add('cursor-not-allowed');
+                        toggleLabelEl.classList.remove('cursor-pointer');
+                    }
+                    if (toggleSubtitleEl) {
+                        toggleSubtitleEl.textContent = 'Hanya tersedia untuk pembayaran QRIS, Debit, atau Transfer';
+                    }
+                } else {
+                    toggleEl.disabled = false;
+                    toggleEl.classList.remove('cursor-not-allowed');
+                    toggleEl.classList.add('cursor-pointer');
+                    if (toggleCardEl) {
+                        toggleCardEl.classList.remove('opacity-60', 'cursor-not-allowed', 'bg-slate-100/80');
+                        toggleCardEl.classList.add('bg-slate-50/70', 'hover:bg-slate-100/70');
+                    }
+                    if (toggleLabelEl) {
+                        toggleLabelEl.classList.remove('cursor-not-allowed');
+                        toggleLabelEl.classList.add('cursor-pointer');
+                    }
+                    if (toggleSubtitleEl) {
+                        toggleSubtitleEl.textContent = 'Sebagian tunai (Kas/Drawer) & sebagian non-tunai (Bank)';
+                    }
+                }
 
                 toggleEl.setAttribute('aria-expanded', state.active ? 'true' : 'false');
                 if (containerEl) {
@@ -4742,6 +4783,11 @@
             };
 
             toggleEl.addEventListener('change', function() {
+                if (this.disabled || !['QRIS', 'DEBIT', 'TRANSFER', 'EDC'].includes(String(paymentType || '').toUpperCase())) {
+                    this.checked = false;
+                    render(false);
+                    return;
+                }
                 if (this.checked) {
                     hasBlurredCashInput = false;
                     setCashValidationState('', false);
@@ -4759,12 +4805,23 @@
             toggleEl.addEventListener('keydown', function(e) {
                 if (e.key !== 'Enter') return;
                 e.preventDefault();
+                if (this.disabled) return;
                 if (!this.checked) {
                     this.checked = true;
                     this.dispatchEvent(new Event('change'));
                 } else {
                     cashInputEl.focus({ preventScroll: true });
                 }
+            });
+
+            paymentRadios.forEach((radio) => {
+                radio.addEventListener('change', () => {
+                    if (typeof getPaymentType === 'function') {
+                        getPaymentType();
+                    } else {
+                        render(false);
+                    }
+                });
             });
 
             cashInputEl.addEventListener('input', function() {
@@ -4873,6 +4930,8 @@
                 return { valid: true, state };
             };
 
+            render(false);
+
             setInterval(() => {
                 if (toggleEl.checked) {
                     render(false);
@@ -4895,6 +4954,7 @@
                     preventScroll: true
                 });
                 payType.checked = true;
+                if (typeof getPaymentType === 'function') getPaymentType();
             }
         }
         document.getElementById('patientSearch').value = it.name;
@@ -5043,6 +5103,7 @@
                     preventScroll: true
                 });
                 payType.checked = true;
+                if (typeof getPaymentType === 'function') getPaymentType();
             }
         }
         document.getElementById('doctor_id').value = it.id;
@@ -7879,6 +7940,7 @@
                     preventScroll: true
                 });
                 payType.checked = true;
+                if (typeof getPaymentType === 'function') getPaymentType();
             }
         }
     })
