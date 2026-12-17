@@ -263,6 +263,7 @@
                                             'fullname' => $user->fullname,
                                             'username' => $user->username,
                                             'nik' => $user->nik,
+                                            'secret_pin' => $user->secret_pin,
                                             'pharmacy_id' => $user->pharmacy_id,
                                             'pharmacy_name' => $user->pharmacy->name ?? '-',
                                             'position' => $user->position,
@@ -336,9 +337,9 @@
                                         <td class="py-4 px-5 align-top">
                                             @if (!empty($user->secret_pin))
                                                 <span
-                                                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
-                                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                                                    PIN Terpasang
+                                                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-mono font-bold tracking-wider select-all">
+                                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0"></span>
+                                                    {{ $user->secret_pin }}
                                                 </span>
                                             @else
                                                 <span
@@ -1094,6 +1095,9 @@
                         <input type="text" id="edit_secret_pin" name="secret_pin" minlength="4" maxlength="20"
                             class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
                             placeholder="Kosongkan jika tidak ubah PIN">
+                        <p class="mt-1 text-[11px] text-slate-500">
+                            PIN saat ini: <span id="edit_current_secret_pin" class="font-mono font-bold text-slate-700">-</span>
+                        </p>
                     </div>
                 </div>
 
@@ -1680,6 +1684,10 @@
             document.getElementById('edit_division').value = user.division || '';
             document.getElementById('edit_password').value = '';
             document.getElementById('edit_secret_pin').value = '';
+            const currentPinEl = document.getElementById('edit_current_secret_pin');
+            if (currentPinEl) {
+                currentPinEl.textContent = user.secret_pin ? user.secret_pin : 'Belum Diset';
+            }
 
             const userRoles = Array.isArray(user.roles) ? user.roles : [];
             document.querySelectorAll('.edit-user-role-checkbox').forEach(cb => {
