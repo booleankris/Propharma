@@ -1423,7 +1423,9 @@ class PayablesReceivablesService
                 $tId = (int) $c->transaction_id;
                 $qty = (float) ($c->quantity ?? 0);
                 $harga = (float) ($c->item_price ?? 0);
-                $final = (float) ($c->final_price ?: ($c->total_price ?: ($qty * $harga)));
+                $final = is_numeric($c->final_price ?? null)
+                    ? (float) $c->final_price
+                    : (is_numeric($c->total_price ?? null) ? (float) $c->total_price : ($qty * $harga));
                 $calcSubtotalByTx[$tId] = ($calcSubtotalByTx[$tId] ?? 0.0) + $final;
             }
         }
@@ -1670,7 +1672,9 @@ class PayablesReceivablesService
                 $qty = (float) ($cart->quantity ?? 0);
                 $harga = (float) ($cart->item_price ?? 0);
                 $diskon = (float) ($cart->discount ?? 0);
-                $finalPrice = (float) ($cart->final_price ?: ($cart->total_price ?: ($qty * $harga)));
+                $finalPrice = is_numeric($cart->final_price ?? null)
+                    ? (float) $cart->final_price
+                    : (is_numeric($cart->total_price ?? null) ? (float) $cart->total_price : ($qty * $harga));
 
                 $itemsByTx[(int) $cart->transaction_id][] = [
                     'id' => $cart->id,

@@ -299,7 +299,9 @@ class NeracaReportService
                 foreach ($cartRows as $c) {
                     $qty = (float) ($c->quantity ?? 0);
                     $harga = (float) ($c->item_price ?? 0);
-                    $final = (float) ($c->final_price ?: ($c->total_price ?: ($qty * $harga)));
+                    $final = is_numeric($c->final_price ?? null)
+                        ? (float) $c->final_price
+                        : (is_numeric($c->total_price ?? null) ? (float) $c->total_price : ($qty * $harga));
                     $cartSubtotal[(int) $c->transaction_id] = ($cartSubtotal[(int) $c->transaction_id] ?? 0.0) + $final;
                 }
             }
@@ -909,7 +911,9 @@ class NeracaReportService
                     ->get();
                 $cartSubtotal = [];
                 foreach ($cartRows as $c) {
-                    $final = (float) ($c->final_price ?: ($c->total_price ?: ((float) ($c->quantity ?? 0) * (float) ($c->item_price ?? 0))));
+                    $final = is_numeric($c->final_price ?? null)
+                        ? (float) $c->final_price
+                        : (is_numeric($c->total_price ?? null) ? (float) $c->total_price : ((float) ($c->quantity ?? 0) * (float) ($c->item_price ?? 0)));
                     $cartSubtotal[(int) $c->transaction_id] = ($cartSubtotal[(int) $c->transaction_id] ?? 0.0) + $final;
                 }
                 $returByTx = DB::table('retur')

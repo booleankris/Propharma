@@ -2452,7 +2452,9 @@ class FinanceController extends Controller
             $total = (float) ($transaction->subtotal ?? 0);
             if ($total <= 0) {
                 $total = (float) $transaction->transactions->sum(
-                    fn($item) => $item->final_price ?: $item->total_price
+                    fn($item) => is_numeric($item->final_price ?? null)
+                        ? (float) $item->final_price
+                        : (is_numeric($item->total_price ?? null) ? (float) $item->total_price : 0.0)
                 );
             }
 

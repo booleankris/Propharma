@@ -183,7 +183,7 @@ class PayablesReceivablesOptimizationTest extends TestCase
             $table->unsignedBigInteger('doctor_id')->nullable();
             $table->unsignedBigInteger('pharmacy_id')->nullable();
             $table->decimal('subtotal', 15, 2)->default(0);
-            $table->decimal('discount', 15, 2)->default(0);
+            $table->decimal('discount', 15, 2)->nullable()->default(0);
             $table->decimal('paid', 15, 2)->default(0);
             $table->integer('status')->default(1);
             $table->boolean('is_submitted')->default(false);
@@ -876,5 +876,100 @@ class PayablesReceivablesOptimizationTest extends TestCase
             @unlink($partialCsvPath);
         }
         $this->assertSame(350000.0, (float) DB::table('finance_payments')->where('medicine_transaction_id', $importPartialTxId)->sum('amount'));
+    }
+
+    public function test_piutang_respects_zero_final_price_from_full_item_discount(): void
+    {
+        $debtorId = DB::table('debtors')->insertGetId([
+            'code' => 'DEB-ITEM-DISC',
+            'name' => 'RELASI',
+        ]);
+
+        // Mirror exact production 26124117101 tinker dump:
+        // subtotal = "0", discount = null, paid = "0", cart final_price = 0 (100% item discount)
+        $itemDiscTxId = DB::table('medicine_transactions')->insertGetId([
+            'transaction_code' => '26124117101',
+            'transaction_type' => 'KREDIT',
+            'debtor_id' => $debtorId,
+            'pharmacy_id' => 9,
+            'subtotal' => 0,
+            'discount' => null,
+            'paid' => 0,
+            'status' => 1,
+            'created_at' => '2026-12-18 14:38:38',
+            'updated_at' => '2026-12-18 14:38:38',
+        ]);
+        DB::table('medicine_cart')->insert([
+            'transaction_id' => $itemDiscTxId,
+            'quantity' => 10,
+            'item_price' => 420425.6,
+            'discount' => 4204256,
+            'total_price' => 4204256,
+            'final_price' => 0,
+            'status' => 1,
+        ]);
+
+        // Combined item discount (500k -> 400k) + transaction discount (50k) => 350k
+        $comboTxId = DB::table('medicine_transactions')->insertGetId([
+            'transaction_code' => 'TRX-COMBO-DISC',
+            'transaction_type' => 'KREDIT',
+            'debtor_id' => $debtorId,
+            'pharmacy_id' => 9,
+            'subtotal' => 0,
+            'discount' => 50000,
+            'paid' => 0,
+            'status' => 1,
+            'created_at' => '2026-12-18 15:00:00',
+            'updated_at' => '2026-12-18 15:00:00',
+        ]);
+        DB::table('medicine_cart')->insert([
+            'transaction_id' => $comboTxId,
+            'quantity' => 1,
+            'item_price' => 500000,
+            'discount' => 100000,
+            'total_price' => 500000,
+            'final_price' => 400000,
+            'status' => 1,
+        ]);
+
+        $service = app(PayablesReceivablesService::class);
+        $dataset = $service->getPiutangDataset([9], [], false, 20, 1);
+        $byCode = collect($dataset['rows'])->keyBy('nomor');
+
+        $this->assertSame(0.0, (float) $byCode['26124117101']['total']);
+        $this->assertSame(0.0, (float) $byCode['26124117101']['sisa']);
+        $this->assertSame('Lunas', $byCode['26124117101']['status']);
+        $this->assertSame(350000.0, (float) $byCode['TRX-COMBO-DISC']['total']);
+        $this->assertSame(350000.0, (float) $byCode['TRX-COMBO-DISC']['sisa']);
+
+        $detail = $service->getPiutangDetail($itemDiscTxId, [9]);
+        $this->assertSame(0.0, (float) $detail['total']);
+        $this->assertSame(0.0, (float) $detail['sisa']);
+        $this->assertSame(0.0, (float) $detail['items'][0]['jumlah']);
+
+        $neracaBalance = app(\App\Services\Finance\NeracaReportService::class)->receivableBalanceAtDate([9], '2026-12-19');
+        $this->assertSame(350000.0, $neracaBalance);
+
+        $cashflowTrade = app(\App\Services\Finance\CashflowTradeReportService::class)->receivables([9], '2026-12-19', '2026-12-20');
+        $this->assertSame(350000.0, (float) $cashflowTrade['openingBalance']);
+
+        $controller = app(FinanceController::class);
+        $ctrlBalanceMethod = new \ReflectionMethod($controller, 'receivableBalanceAtDate');
+        $ctrlBalanceMethod->setAccessible(true);
+        $this->assertSame(350000.0, $ctrlBalanceMethod->invoke($controller, [9], '2026-12-19'));
+
+        $csvPath = tempnam(sys_get_temp_dir(), 'piutang_item_disc_') . '.csv';
+        file_put_contents($csvPath, "No. Faktur,Tanggal Bayar,Kode Bank\n26124117101,2026-12-19,CUTOFF\nTRX-COMBO-DISC,2026-12-19,CUTOFF\n");
+        $upload = new UploadedFile($csvPath, 'import.csv', 'text/csv', null, true);
+        try {
+            $preview = app(\App\Services\Finance\PaymentImportService::class)->preview('piutang', $upload, [9], collect(), true);
+            $byLine = collect($preview['rows'])->keyBy('line');
+            $this->assertSame('skipped', $byLine[2]['status']);
+            $this->assertSame('already_settled', $byLine[2]['reason_code']);
+            $this->assertSame('valid', $byLine[3]['status']);
+            $this->assertSame(350000.0, (float) $byLine[3]['amount']);
+        } finally {
+            @unlink($csvPath);
+        }
     }
 }

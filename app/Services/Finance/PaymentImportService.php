@@ -354,7 +354,9 @@ class PaymentImportService
                 foreach ($cartRows as $c) {
                     $qty = (float) ($c->quantity ?? 0);
                     $harga = (float) ($c->item_price ?? 0);
-                    $final = (float) ($c->final_price ?: ($c->total_price ?: ($qty * $harga)));
+                    $final = is_numeric($c->final_price ?? null)
+                        ? (float) $c->final_price
+                        : (is_numeric($c->total_price ?? null) ? (float) $c->total_price : ($qty * $harga));
                     $calcSubtotalByTx[(int) $c->transaction_id] = ($calcSubtotalByTx[(int) $c->transaction_id] ?? 0.0) + $final;
                 }
             }
@@ -935,7 +937,9 @@ class PaymentImportService
         $paymentsTotal = (float) FinancePayment::where('medicine_transaction_id', $tx->id)->sum('amount');
         $alreadyPaid = max($paymentsTotal, (float) ($tx->paid ?? 0));
         $calculatedTotal = $tx->transactions->sum(function ($item) {
-            return (float) ($item->final_price ?: ($item->total_price ?: ((float) ($item->quantity ?? 0) * (float) ($item->item_price ?? 0))));
+            return is_numeric($item->final_price ?? null)
+                ? (float) $item->final_price
+                : (is_numeric($item->total_price ?? null) ? (float) $item->total_price : ((float) ($item->quantity ?? 0) * (float) ($item->item_price ?? 0)));
         });
         $rawTotal = (float) ($tx->subtotal > 0 ? $tx->subtotal : $calculatedTotal);
         $txDiscount = is_numeric($tx->discount ?? null) ? max(0.0, (float) $tx->discount) : 0.0;
