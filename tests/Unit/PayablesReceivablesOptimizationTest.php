@@ -183,6 +183,7 @@ class PayablesReceivablesOptimizationTest extends TestCase
             $table->unsignedBigInteger('doctor_id')->nullable();
             $table->unsignedBigInteger('pharmacy_id')->nullable();
             $table->decimal('subtotal', 15, 2)->default(0);
+            $table->decimal('discount', 15, 2)->default(0);
             $table->decimal('paid', 15, 2)->default(0);
             $table->integer('status')->default(1);
             $table->boolean('is_submitted')->default(false);
@@ -696,5 +697,184 @@ class PayablesReceivablesOptimizationTest extends TestCase
         $this->assertSame(1, $piutangPayload['props']['stats']['totalPiutangCount']);
         $this->assertSame([], $piutangPayload['props']['piutangPenjualan'][0]['items']);
         $this->assertArrayHasKey('returPagination', $piutangPayload['props']);
+    }
+
+    public function test_piutang_subtracts_transaction_discount_across_services_and_payments(): void
+    {
+        $debtorId = DB::table('debtors')->insertGetId([
+            'code' => 'DEB-DISC',
+            'name' => 'RELASI',
+        ]);
+        $accountId = DB::table('finance_accounts')->insertGetId([
+            'code' => 'KAS-01',
+            'name' => 'Kas Utama',
+            'category' => 'Kas & Bank',
+            'balance' => 0,
+            'is_active' => true,
+            'pharmacy_id' => 9,
+        ]);
+
+        // Mirror production 26124117101: 100% transaction-level discount
+        $fullDiscTxId = DB::table('medicine_transactions')->insertGetId([
+            'transaction_code' => '26124117101',
+            'transaction_type' => 'KREDIT',
+            'debtor_id' => $debtorId,
+            'pharmacy_id' => 9,
+            'subtotal' => 4204256,
+            'discount' => 4204256,
+            'paid' => 0,
+            'status' => 1,
+            'created_at' => '2026-12-18 14:38:38',
+            'updated_at' => '2026-12-18 14:38:38',
+        ]);
+        DB::table('medicine_cart')->insert([
+            'transaction_id' => $fullDiscTxId,
+            'quantity' => 1,
+            'item_price' => 4204256,
+            'final_price' => 4204256,
+            'status' => 1,
+        ]);
+
+        // Partial transaction-level discount
+        $partialDiscTxId = DB::table('medicine_transactions')->insertGetId([
+            'transaction_code' => 'TRX-DISC-PART',
+            'transaction_type' => 'KREDIT',
+            'debtor_id' => $debtorId,
+            'pharmacy_id' => 9,
+            'subtotal' => 500000,
+            'discount' => 100000,
+            'paid' => 0,
+            'status' => 1,
+            'created_at' => '2026-12-18 15:00:00',
+            'updated_at' => '2026-12-18 15:00:00',
+        ]);
+        DB::table('medicine_cart')->insert([
+            'transaction_id' => $partialDiscTxId,
+            'quantity' => 1,
+            'item_price' => 500000,
+            'final_price' => 500000,
+            'status' => 1,
+        ]);
+
+        $service = app(PayablesReceivablesService::class);
+        $dataset = $service->getPiutangDataset([9], [], false, 20, 1);
+        $byCode = collect($dataset['rows'])->keyBy('nomor');
+
+        $this->assertSame(0.0, (float) $byCode['26124117101']['total']);
+        $this->assertSame(0.0, (float) $byCode['26124117101']['net_total']);
+        $this->assertSame(0.0, (float) $byCode['26124117101']['sisa']);
+        $this->assertSame('Lunas', $byCode['26124117101']['status']);
+
+        $this->assertSame(400000.0, (float) $byCode['TRX-DISC-PART']['total']);
+        $this->assertSame(400000.0, (float) $byCode['TRX-DISC-PART']['sisa']);
+        $this->assertSame('Belum Bayar', $byCode['TRX-DISC-PART']['status']);
+
+        $this->assertSame(400000.0, (float) $dataset['stats']['totalPiutangBruto']);
+        $this->assertSame(400000.0, (float) $dataset['stats']['totalPiutangSisa']);
+        $this->assertSame(1, $dataset['stats']['countPiutangBelumBayar']);
+        $this->assertSame(1, $dataset['stats']['countPiutangLunas']);
+
+        $detail = $service->getPiutangDetail($fullDiscTxId, [9]);
+        $this->assertSame(0.0, (float) $detail['total']);
+        $this->assertSame(0.0, (float) $detail['sisa']);
+
+        $exportRows = (new PiutangExport([9]))->array();
+        $exportFullRow = collect($exportRows)->first(fn ($row) => ($row[1] ?? null) === '26124117101');
+        $exportPartialRow = collect($exportRows)->first(fn ($row) => ($row[1] ?? null) === 'TRX-DISC-PART');
+        $this->assertSame(0.0, (float) $exportFullRow[14]);
+        $this->assertSame(0.0, (float) $exportFullRow[17]);
+        $this->assertSame(400000.0, (float) $exportPartialRow[14]);
+        $this->assertSame(400000.0, (float) $exportPartialRow[17]);
+
+        // Neraca & CashflowTrade opening balance parity
+        $neracaBalance = app(\App\Services\Finance\NeracaReportService::class)->receivableBalanceAtDate([9], '2026-12-19');
+        $this->assertSame(400000.0, $neracaBalance);
+
+        $cashflowTrade = app(\App\Services\Finance\CashflowTradeReportService::class)->receivables([9], '2026-12-19', '2026-12-20');
+        $this->assertSame(400000.0, (float) $cashflowTrade['openingBalance']);
+
+        $controller = app(FinanceController::class);
+        $ctrlBalanceMethod = new \ReflectionMethod($controller, 'receivableBalanceAtDate');
+        $ctrlBalanceMethod->setAccessible(true);
+        $this->assertSame(400000.0, $ctrlBalanceMethod->invoke($controller, [9], '2026-12-19'));
+
+        // storePiutangPayment rejects paying over discounted net remaining
+        $payFullReq = Request::create('/finance/piutang/payment', 'POST', [
+            'medicine_transaction_id' => $fullDiscTxId,
+            'account_id' => $accountId,
+            'payment_date' => '2026-12-19',
+            'amount' => 1000,
+        ]);
+        $payFullRes = $controller->storePiutangPayment($payFullReq);
+        $this->assertSame(302, $payFullRes->getStatusCode());
+        $this->assertTrue(session()->has('errors'));
+        $this->assertStringContainsString('Rp 0', session('errors')->first('amount'));
+        session()->forget('errors');
+
+        $payOverPartialReq = Request::create('/finance/piutang/payment', 'POST', [
+            'medicine_transaction_id' => $partialDiscTxId,
+            'account_id' => $accountId,
+            'payment_date' => '2026-12-19',
+            'amount' => 500000,
+        ]);
+        $payOverPartialRes = $controller->storePiutangPayment($payOverPartialReq);
+        $this->assertSame(302, $payOverPartialRes->getStatusCode());
+        $this->assertStringContainsString('Rp 400.000', session('errors')->first('amount'));
+        session()->forget('errors');
+
+        // bulkPiutangPayment skips 100%-discounted invoice and settles only 400.000 on partial invoice
+        $bulkReq = Request::create('/finance/piutang/pay-bulk', 'POST', [
+            'transaction_ids' => [$fullDiscTxId, $partialDiscTxId],
+            'account_id' => $accountId,
+            'payment_date' => '2026-12-19',
+        ]);
+        $controller->bulkPiutangPayment($bulkReq);
+        $this->assertSame(0, DB::table('finance_payments')->where('medicine_transaction_id', $fullDiscTxId)->count());
+        $this->assertSame(400000.0, (float) DB::table('finance_payments')->where('medicine_transaction_id', $partialDiscTxId)->sum('amount'));
+
+        // importPiutangPayments rejects already-zero discounted invoice
+        $csvPath = tempnam(sys_get_temp_dir(), 'piutang_disc_') . '.csv';
+        file_put_contents($csvPath, "No. Faktur,Tanggal Bayar,Kode Bank\n26124117101,2026-12-19,KAS-01\n");
+        $importReq = Request::create('/finance/piutang/import-payments', 'POST', [], [], [
+            'file' => new UploadedFile($csvPath, 'import.csv', 'text/csv', null, true),
+        ]);
+        $importReq->setUserResolver(fn () => User::find(1));
+
+        $thrown = false;
+        try {
+            $controller->importPiutangPayments($importReq);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $thrown = true;
+            $this->assertStringContainsString('sudah lunas', $e->getMessage());
+        } finally {
+            @unlink($csvPath);
+        }
+        $this->assertTrue($thrown);
+
+        // importPiutangPayments settles only discounted net remaining on partial-discount invoice
+        $importPartialTxId = DB::table('medicine_transactions')->insertGetId([
+            'transaction_code' => 'TRX-DISC-IMP',
+            'transaction_type' => 'KREDIT',
+            'debtor_id' => $debtorId,
+            'pharmacy_id' => 9,
+            'subtotal' => 500000,
+            'discount' => 150000,
+            'paid' => 0,
+            'status' => 1,
+            'created_at' => '2026-12-18 16:00:00',
+            'updated_at' => '2026-12-18 16:00:00',
+        ]);
+        $partialCsvPath = tempnam(sys_get_temp_dir(), 'piutang_disc_imp_') . '.csv';
+        file_put_contents($partialCsvPath, "No. Faktur,Tanggal Bayar,Kode Bank\nTRX-DISC-IMP,2026-12-19,KAS-01\n");
+        $importPartialReq = Request::create('/finance/piutang/import-payments', 'POST', [], [], [
+            'file' => new UploadedFile($partialCsvPath, 'import.csv', 'text/csv', null, true),
+        ]);
+        $importPartialReq->setUserResolver(fn () => User::find(1));
+        try {
+            $controller->importPiutangPayments($importPartialReq);
+        } finally {
+            @unlink($partialCsvPath);
+        }
+        $this->assertSame(350000.0, (float) DB::table('finance_payments')->where('medicine_transaction_id', $importPartialTxId)->sum('amount'));
     }
 }

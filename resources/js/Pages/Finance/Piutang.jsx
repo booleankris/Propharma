@@ -7,6 +7,7 @@ import Drawer from './Components/Drawer';
 import FloatingActionBar from './Components/FloatingActionBar';
 import DebtorCombobox from './Components/DebtorCombobox';
 import BuktiPelunasanModal from './Components/BuktiPelunasanModal';
+import PaymentImportModal from './Components/PaymentImportModal';
 import { SettlementAdjustmentField, SettlementBulkSummaryCard, parseAdjustmentAmount } from './Components/SettlementAdjustmentField';
 import { formatRupiah, formatNumberOnly } from './Components/Utils';
 import {
@@ -343,9 +344,6 @@ export default function Piutang({
     const bulkAdjRef = useRef(null);
     const [isSubmittingBulk, setIsSubmittingBulk] = useState(false);
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-    const [importFile, setImportFile] = useState(null);
-    const [importIsCutoff, setImportIsCutoff] = useState(false);
-    const [isImporting, setIsImporting] = useState(false);
     const [importSuccessMessage, setImportSuccessMessage] = useState('');
 
     // State Modal Tambah Tagihan Saldo Awal Piutang (Per Tagihan)
@@ -714,31 +712,12 @@ export default function Piutang({
         });
     };
 
-    const handleImportPayments = (e) => {
-        e.preventDefault();
-        if (!importFile) return alert('Pilih file Excel atau CSV terlebih dahulu.');
-        const formData = new FormData();
-        formData.append('file', importFile);
-        formData.append('is_cutoff', importIsCutoff ? '1' : '0');
-        setIsImporting(true);
-        router.post('/finance/piutang/import-payments', formData, {
-            forceFormData: true,
-            preserveScroll: true,
-            onSuccess: (page) => {
-                setIsImportModalOpen(false);
-                setImportFile(null);
-                setImportIsCutoff(false);
-                setIsImporting(false);
-                detailCacheRef.current = {};
-                setSelectedPiutangIds([]);
-                setSelectedItemsMap({});
-                setImportSuccessMessage(page?.props?.flash?.success || 'Impor pembayaran Piutang berhasil.');
-            },
-            onError: (errs) => {
-                setIsImporting(false);
-                alert(Object.values(errs).flat().join('\n') || 'Gagal mengimpor pembayaran piutang.');
-            },
-        });
+    const handleImportCompleted = (result) => {
+        detailCacheRef.current = {};
+        setSelectedPiutangIds([]);
+        setSelectedItemsMap({});
+        setImportSuccessMessage(result?.message || 'Impor pembayaran Piutang berhasil.');
+        router.reload({ preserveScroll: true });
     };
 
     // Handle Pengajuan Pelunasan (Submit / Batalkan)
@@ -2159,63 +2138,13 @@ export default function Piutang({
                 </div>
             )}
 
-            {/* Modal Impor Pembayaran Piutang */}
-            {isImportModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden">
-                        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <Upload className="w-5 h-5 text-amber-600" />
-                                <h3 className="font-bold text-slate-900 text-sm">Impor Pembayaran Piutang</h3>
-                            </div>
-                            <button type="button" onClick={() => setIsImportModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg" aria-label="Tutup">
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
-                        <form onSubmit={handleImportPayments} className="p-6 space-y-4 text-xs">
-                            <p className="text-slate-600 leading-relaxed">
-                                Satu transaksi per baris. Sistem mencatat seluruh sisa piutang sebagai penerimaan ke akun Kas &amp; Bank.
-                            </p>
-                            <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${importIsCutoff ? 'bg-indigo-50 border-indigo-300' : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'}`}>
-                                <input
-                                    type="checkbox"
-                                    checked={importIsCutoff}
-                                    onChange={(e) => setImportIsCutoff(e.target.checked)}
-                                    className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                />
-                                <div>
-                                    <div className="font-bold text-slate-800">Mode Pelunasan Pra-Cut-off (Tanpa Tambah Kas &amp; Bank)</div>
-                                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                                        Aktifkan jika seluruh baris di file adalah transaksi piutang lama pra-cut-off. Kolom Kode Bank boleh dikosongkan (atau isi <code className="px-1 bg-white rounded border">CUTOFF</code> per baris).
-                                    </div>
-                                </div>
-                            </label>
-                            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-slate-600">
-                                <div className="font-semibold text-slate-700 mb-1">Urutan kolom wajib</div>
-                                <div>A: No. Faktur/Transaksi · B: Tanggal Bayar · {importIsCutoff ? 'C: Kode Bank (opsional)' : 'C: Kode Bank'}</div>
-                                <div className="mt-1 text-slate-500">Baris pertama dilewati. Tanggal: YYYY-MM-DD atau DD/MM/YYYY. Kode Bank harus cocok dengan kode akun Kas &amp; Bank (atau <code className="px-1 bg-white rounded border">CUTOFF</code> untuk non-kas).</div>
-                            </div>
-                            <a href="/finance/piutang/import-template" className="inline-flex items-center gap-1.5 text-amber-700 font-semibold hover:text-amber-800">
-                                <Download className="w-3.5 h-3.5" /> Unduh template CSV
-                            </a>
-                            <input
-                                type="file"
-                                accept=".xlsx,.xls,.csv"
-                                onChange={(e) => setImportFile(e.target.files?.[0] || null)}
-                                className="block w-full rounded-xl border border-slate-200 p-2.5 text-xs file:mr-3 file:rounded-lg file:border-0 file:bg-amber-50 file:px-3 file:py-1.5 file:font-semibold file:text-amber-700"
-                                required
-                            />
-                            {importFile && <div className="text-slate-500 truncate">File dipilih: {importFile.name}</div>}
-                            <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                                <button type="button" onClick={() => setIsImportModalOpen(false)} className="px-4 py-2 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50">Batal</button>
-                                <button type="submit" disabled={isImporting || !importFile} className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold disabled:opacity-50">
-                                    {isImporting ? 'Memproses...' : 'Impor & Catat Pembayaran'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+            {/* Modal Impor Pembayaran Piutang (Preview + Partial Import) */}
+            <PaymentImportModal
+                isOpen={isImportModalOpen}
+                mode="piutang"
+                onClose={() => setIsImportModalOpen(false)}
+                onCompleted={handleImportCompleted}
+            />
 
             {/* Modal Pelunasan Massal Piutang */}
             {isBulkModalOpen && (

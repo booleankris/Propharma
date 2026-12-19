@@ -268,6 +268,7 @@ class PayablesReceivablesService
                 'doctor_id',
                 'pharmacy_id',
                 'subtotal',
+                'discount',
                 'paid',
                 'is_submitted',
                 'created_at',
@@ -362,6 +363,7 @@ class PayablesReceivablesService
                 'doctor_id',
                 'pharmacy_id',
                 'subtotal',
+                'discount',
                 'paid',
                 'is_submitted',
                 'created_at',
@@ -1481,7 +1483,9 @@ class PayablesReceivablesService
             $retursCount = (int) ($returCountByTx[$txId] ?? 0);
 
             $rawSub = (float) ($tx->subtotal ?? 0);
-            $total = round($rawSub > 0 ? $rawSub : (float) ($calcSubtotalByTx[$txId] ?? 0.0), 2);
+            $rawTotal = round($rawSub > 0 ? $rawSub : (float) ($calcSubtotalByTx[$txId] ?? 0.0), 2);
+            $txDiscount = is_numeric($tx->discount ?? null) ? round(max(0.0, (float) $tx->discount), 2) : 0.0;
+            $total = round(max(0.0, $rawTotal - $txDiscount), 2);
             $netTotal = round(max(0, $total - $totalRetur), 2);
 
             $totalTerbayarViaFinance = (float) ($paidByTx[$txId] ?? 0.0);

@@ -282,7 +282,7 @@ class NeracaReportService
                     });
             });
         LiphTransactionScope::applySalesStatus($headerQuery);
-        $headers = $headerQuery->select(['id', 'subtotal', 'paid'])->toBase()->get();
+        $headers = $headerQuery->select(['id', 'subtotal', 'discount', 'paid'])->toBase()->get();
 
         $totalBalance = 0.0;
         foreach ($headers->chunk(500) as $chunk) {
@@ -331,7 +331,9 @@ class NeracaReportService
             foreach ($chunk as $tx) {
                 $txId = (int) $tx->id;
                 $rawSub = (float) ($tx->subtotal ?? 0);
-                $total = round($rawSub > 0 ? $rawSub : (float) ($cartSubtotal[$txId] ?? 0.0), 2);
+                $rawTotal = $rawSub > 0 ? $rawSub : (float) ($cartSubtotal[$txId] ?? 0.0);
+                $txDiscount = is_numeric($tx->discount ?? null) ? max(0.0, (float) $tx->discount) : 0.0;
+                $total = round(max(0.0, $rawTotal - $txDiscount), 2);
                 $netTotal = round(max(0, $total - round((float) ($returByTx[$txId] ?? 0), 2)), 2);
 
                 $financeAsOf = (float) ($paidAsOf[$txId] ?? 0);
@@ -897,7 +899,7 @@ class NeracaReportService
                         });
                 });
             LiphTransactionScope::applySalesStatus($txQuery);
-            $txHeaders = $txQuery->select(['id', 'subtotal', 'paid'])->toBase()->get();
+            $txHeaders = $txQuery->select(['id', 'subtotal', 'discount', 'paid'])->toBase()->get();
 
             if ($txHeaders->isNotEmpty()) {
                 $validTxIds = $txHeaders->pluck('id')->map(fn ($v) => (int) $v)->all();
@@ -925,7 +927,9 @@ class NeracaReportService
                 foreach ($txHeaders as $tx) {
                     $txId = (int) $tx->id;
                     $rawSub = (float) ($tx->subtotal ?? 0);
-                    $total = round($rawSub > 0 ? $rawSub : (float) ($cartSubtotal[$txId] ?? 0.0), 2);
+                    $rawTotal = $rawSub > 0 ? $rawSub : (float) ($cartSubtotal[$txId] ?? 0.0);
+                    $txDiscount = is_numeric($tx->discount ?? null) ? max(0.0, (float) $tx->discount) : 0.0;
+                    $total = round(max(0.0, $rawTotal - $txDiscount), 2);
                     $netTotal = round(max(0, $total - round((float) ($returByTx[$txId] ?? 0), 2)), 2);
 
                     $txPays = $allPaymentsByTx->get($txId, collect());

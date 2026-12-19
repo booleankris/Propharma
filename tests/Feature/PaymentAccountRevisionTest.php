@@ -524,6 +524,7 @@ class PaymentAccountRevisionTest extends TestCase
             $table->unsignedBigInteger('patient_id')->nullable();
             $table->unsignedBigInteger('doctor_id')->nullable();
             $table->decimal('subtotal', 15, 2)->default(0);
+            $table->decimal('discount', 15, 2)->default(0);
             $table->decimal('paid', 15, 2)->default(0);
             $table->string('total_price')->default('0');
             $table->string('final_price')->default('0');

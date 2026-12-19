@@ -676,7 +676,9 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::post('/consignment-bulk-payments', [\App\Http\Controllers\FinanceController::class, 'storeBulkConsignmentPayments'])->name('consignmentPayments.bulkStore');
         Route::post('/bulk-payments', [\App\Http\Controllers\FinanceController::class, 'storeBulkPayments'])->name('payments.bulkStore');
         Route::post('/hutang/import-payments', [\App\Http\Controllers\FinanceController::class, 'importHutangPayments'])->name('hutang.importPayments');
+        Route::post('/hutang/import-payments/preview', [\App\Http\Controllers\FinanceController::class, 'previewImportHutangPayments'])->name('hutang.previewImportPayments');
         Route::get('/hutang/import-template', [\App\Http\Controllers\FinanceController::class, 'downloadHutangPaymentTemplate'])->name('hutang.importTemplate');
+        Route::get('/hutang/import-unpaid-template', [\App\Http\Controllers\FinanceController::class, 'downloadHutangUnpaidTemplate'])->name('hutang.importUnpaidTemplate');
         Route::post('/accounts', [\App\Http\Controllers\FinanceController::class, 'storeAccount'])->name('accounts.store');
         Route::put('/accounts/{id}', [\App\Http\Controllers\FinanceController::class, 'updateAccount'])->name('accounts.update');
         Route::delete('/accounts/{id}', [\App\Http\Controllers\FinanceController::class, 'destroyAccount'])->name('accounts.destroy');
@@ -697,7 +699,9 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::delete('/pendapatan-lain-lain/{id}', [\App\Http\Controllers\FinanceController::class, 'destroyPendapatanLainLain'])->name('pendapatanLainLain.destroy');
         Route::post('/bulk-piutang-payments', [\App\Http\Controllers\FinanceController::class, 'bulkPiutangPayment'])->name('piutang.bulkStore');
         Route::post('/piutang/import-payments', [\App\Http\Controllers\FinanceController::class, 'importPiutangPayments'])->name('piutang.importPayments');
+        Route::post('/piutang/import-payments/preview', [\App\Http\Controllers\FinanceController::class, 'previewImportPiutangPayments'])->name('piutang.previewImportPayments');
         Route::get('/piutang/import-template', [\App\Http\Controllers\FinanceController::class, 'downloadPiutangPaymentTemplate'])->name('piutang.importTemplate');
+        Route::get('/piutang/import-unpaid-template', [\App\Http\Controllers\FinanceController::class, 'downloadPiutangUnpaidTemplate'])->name('piutang.importUnpaidTemplate');
 
         Route::post('/biaya', [\App\Http\Controllers\FinanceController::class, 'storeBiaya'])->name('biaya.store');
         Route::put('/biaya/{id}', [\App\Http\Controllers\FinanceController::class, 'updateBiaya'])->name('biaya.update');

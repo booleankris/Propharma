@@ -203,8 +203,8 @@ class CashflowTradeReportService
             $total = $this->number($transaction->subtotal);
             if ($total <= 0) {
                 $total = $transaction->transactions->sum(fn($item) => $this->number($item->final_price ?? $item->total_price));
-                $total = max(0, $total - $this->number($transaction->discount));
             }
+            $total = max(0, $total - $this->number($transaction->discount));
             $legacyPaid = max(0, $this->number($transaction->paid) - $this->number($transaction->finance_paid_total));
             $paid = $this->number($transaction->finance_paid) + $legacyPaid;
             $balances[$key] = ($balances[$key] ?? 0) + max(0, $total - min($total, max(0, $paid)));

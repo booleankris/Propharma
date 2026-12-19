@@ -2435,7 +2435,7 @@ class FinanceController extends Controller
                     });
             })
             ->tap(fn($query) => LiphTransactionScope::applySalesStatus($query))
-            ->get(['id', 'debtor_id', 'transaction_type', 'subtotal', 'paid']);
+            ->get(['id', 'debtor_id', 'transaction_type', 'subtotal', 'discount', 'paid']);
 
         $balancesByDebtor = [];
         $returnsByDebtor = [];
@@ -2456,7 +2456,8 @@ class FinanceController extends Controller
                 );
             }
 
-            $total = max(0, $total);
+            $txDiscount = is_numeric($transaction->discount ?? null) ? max(0.0, (float) $transaction->discount) : 0.0;
+            $total = max(0.0, $total - $txDiscount);
             $legacyPaid = max(0, (float) ($transaction->paid ?? 0) - (float) ($transaction->finance_paid_total ?? 0));
             $paid = min($total, max(0, (float) ($transaction->finance_paid ?? 0) + $legacyPaid));
             $balancesByDebtor[$debtorKey] = ($balancesByDebtor[$debtorKey] ?? 0) + max(0, $total - $paid);
@@ -5919,210 +5920,76 @@ class FinanceController extends Controller
     /**
      * Import pelunasan hutang dari spreadsheet dengan kolom faktur, tanggal bayar, dan kode bank.
      */
-    public function importHutangPayments(Request $request)
+    public function previewImportHutangPayments(Request $request)
     {
-        $isCutoffImport = $request->boolean('is_cutoff');
-
         $request->validate([
             'file' => 'required|file|mimes:xlsx,xls,csv,txt|max:10240',
             'is_cutoff' => 'nullable|boolean',
         ]);
 
-        try {
-            $file = $request->file('file');
-            $reader = IOFactory::createReaderForFile($file->getRealPath());
-            if ($reader instanceof \PhpOffice\PhpSpreadsheet\Reader\Csv) {
-                $firstLine = (string) strtok((string) file_get_contents($file->getRealPath()), "\n");
-                $delimiters = [',', ';', "\t"];
-                usort($delimiters, fn($a, $b) => substr_count($firstLine, $b) <=> substr_count($firstLine, $a));
-                $reader->setDelimiter($delimiters[0]);
-            }
-            $sheet = $reader->load($file->getRealPath())->getActiveSheet();
-            $rows = $sheet->toArray(null, true, true, false);
-        } catch (\Throwable $e) {
-            throw ValidationException::withMessages(['file' => 'File tidak dapat dibaca. Gunakan template impor Hutang Dagang.']);
+        $service = app(\App\Services\Finance\PaymentImportService::class);
+        $accounts = $this->branchKasBankAccountsQuery()->get();
+        $result = $service->preview(
+            'hutang',
+            $request->file('file'),
+            $this->getTargetPharmacyIds(),
+            $accounts,
+            $request->boolean('is_cutoff')
+        );
+
+        return response()->json($result);
+    }
+
+    public function downloadHutangUnpaidTemplate()
+    {
+        $service = app(\App\Services\Finance\PaymentImportService::class);
+        $accounts = $this->branchKasBankAccountsQuery()->orderBy('code')->get();
+
+        return $service->buildUnpaidTemplateResponse('hutang', $this->getTargetPharmacyIds(), $accounts);
+    }
+
+    public function importHutangPayments(Request $request)
+    {
+        $isCutoffImport = $request->boolean('is_cutoff');
+        $skipInvalid = $request->boolean('skip_invalid', false);
+
+        $request->validate([
+            'file' => 'required|file|mimes:xlsx,xls,csv,txt|max:10240',
+            'is_cutoff' => 'nullable|boolean',
+            'skip_invalid' => 'nullable|boolean',
+        ]);
+
+        $service = app(\App\Services\Finance\PaymentImportService::class);
+        $accounts = $this->branchKasBankAccountsQuery()->get();
+        $result = $service->execute(
+            'hutang',
+            $request->file('file'),
+            $this->getTargetPharmacyIds(),
+            $accounts,
+            $isCutoffImport,
+            $skipInvalid,
+            null,
+            fn () => $this->resolveCutoffReferenceAccountId()
+        );
+
+        if ($result['processed_count'] > 0) {
+            $this->clearStatsCache();
         }
 
-        if (count($rows) < 2) {
-            throw ValidationException::withMessages(['file' => 'File belum berisi baris data.']);
+        $message = 'Impor berhasil: ' . $result['processed_count'] . ' faktur dilunasi dengan total Rp ' . number_format($result['total_amount'], 0, ',', '.')
+            . ($isCutoffImport ? ' (Pra-Cut-off, tanpa memotong Kas & Bank).' : '.');
+        if ($result['skipped_count'] > 0 || $result['error_count'] > 0) {
+            $message .= ' Dilewati: ' . $result['skipped_count'] . ', Bermasalah: ' . $result['error_count'] . '.';
         }
 
-        // Format tetap: kolom A = No. Faktur, B = Tanggal Bayar, C = Kode Bank.
-        // Lewati baris pertama sebagai header tanpa memeriksa teksnya.
-        $headerRowIndex = 0;
-        $invoiceColumn = 0;
-        $dateColumn = 1;
-        $bankColumn = 2;
-        $rows = array_slice($rows, 1);
-
-        $accountsByCode = $this
-            ->branchKasBankAccountsQuery()
-            ->get()
-            ->keyBy(fn($account) => mb_strtolower(trim((string) $account->code)));
-        $pharmacyIds = $this->getTargetPharmacyIds();
-        $prepared = [];
-        $errors = [];
-        $seenInvoices = [];
-
-        foreach ($rows as $index => $row) {
-            $line = $headerRowIndex + $index + 2;
-            $invoiceNumber = trim((string) ($row[$invoiceColumn] ?? ''));
-            $bankCode = trim((string) ($row[$bankColumn] ?? ''));
-            $rawDate = $row[$dateColumn] ?? null;
-            if ($invoiceNumber === '' && $bankCode === '' && ($rawDate === null || $rawDate === ''))
-                continue;
-
-            if ($invoiceNumber === '')
-                $errors[] = "Baris {$line}: No. Faktur kosong.";
-            $rowIsCutoff = $isCutoffImport || in_array(mb_strtoupper($bankCode), ['CUTOFF', 'CUT-OFF', 'PRA-CUTOFF', 'NON-KAS'], true);
-            if (!$rowIsCutoff && $bankCode === '')
-                $errors[] = "Baris {$line}: Kode Bank kosong.";
-            if ($invoiceNumber !== '' && isset($seenInvoices[mb_strtolower($invoiceNumber)])) {
-                $errors[] = "Baris {$line}: No. Faktur {$invoiceNumber} tercantum lebih dari sekali.";
-            }
-            if ($invoiceNumber !== '')
-                $seenInvoices[mb_strtolower($invoiceNumber)] = true;
-
-            $account = $rowIsCutoff ? null : $accountsByCode->get(mb_strtolower($bankCode));
-            if (!$rowIsCutoff && !$account && $bankCode !== '')
-                $errors[] = "Baris {$line}: Kode Bank '{$bankCode}' tidak ditemukan atau tidak aktif.";
-
-            try {
-                if (is_numeric($rawDate) && (float) $rawDate > 20000) {
-                    $paymentDate = ExcelDate::excelToDateTimeObject((float) $rawDate)->format('Y-m-d');
-                } else {
-                    $dateText = trim((string) $rawDate);
-                    $paymentDate = \Carbon\Carbon::createFromFormat('!Y-m-d', $dateText)->format('Y-m-d');
-                }
-            } catch (\Throwable $e) {
-                try {
-                    $paymentDate = \Carbon\Carbon::createFromFormat('!d/m/Y', trim((string) $rawDate))->format('Y-m-d');
-                } catch (\Throwable $ignored) {
-                    $paymentDate = null;
-                }
-            }
-            if (!$paymentDate)
-                $errors[] = "Baris {$line}: Tanggal Bayar harus format YYYY-MM-DD atau DD/MM/YYYY.";
-
-            $matches = ReceivingDetails::with(['receiving_items.order_items', 'receiving_items.order_items.medicines', 'receiving', 'creditor'])
-                ->where('invoice_payment', 'KREDIT')
-                ->where('invoice_number', $invoiceNumber)
-                ->postedToStock()
-                ->whereHas('receiving', fn($query) => $query->whereIn('pharmacy_id', $pharmacyIds))
-                ->get();
-            $openingMatches = (Schema::hasTable('finance_opening_invoices') && $invoiceNumber !== '')
-                ? FinanceOpeningInvoice::where('type', 'HUTANG')
-                    ->where('invoice_number', $invoiceNumber)
-                    ->whereIn('pharmacy_id', $pharmacyIds)
-                    ->get()
-                : collect();
-            $totalMatches = $matches->count() + $openingMatches->count();
-
-            if ($invoiceNumber !== '' && $totalMatches === 0) {
-                $errors[] = "Baris {$line}: Faktur '{$invoiceNumber}' tidak ditemukan pada cabang yang dapat diakses.";
-            } elseif ($totalMatches > 1) {
-                $errors[] = "Baris {$line}: Faktur '{$invoiceNumber}' cocok ke lebih dari satu data. Periksa nomor faktur.";
-            }
-
-            if ($totalMatches === 1 && ($rowIsCutoff || $account) && $paymentDate) {
-                $prepared[] = [
-                    'line' => $line,
-                    'detail' => $matches->count() === 1 ? $matches->first() : null,
-                    'opening' => $openingMatches->count() === 1 ? $openingMatches->first() : null,
-                    'account' => $account,
-                    'is_cutoff' => $rowIsCutoff,
-                    'payment_date' => $paymentDate,
-                ];
-            }
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => $message,
+                ...$result,
+            ]);
         }
 
-        if (!$prepared && !$errors)
-            $errors[] = 'Tidak ada baris data untuk diimpor.';
-        if ($errors)
-            throw ValidationException::withMessages(['file' => implode("\n", $errors)]);
-
-        $hasAnyCutoff = collect($prepared)->contains(fn($e) => !empty($e['is_cutoff']));
-        $cutoffAccountId = $hasAnyCutoff ? $this->resolveCutoffReferenceAccountId() : null;
-
-        $totalPaid = 0.0;
-        DB::transaction(function () use ($prepared, $cutoffAccountId, &$totalPaid) {
-            foreach ($prepared as $entry) {
-                $entryIsCutoff = !empty($entry['is_cutoff']);
-                $account = $entryIsCutoff ? null : FinanceAccount::whereKey($entry['account']->id)->lockForUpdate()->firstOrFail();
-
-                if (!empty($entry['opening'])) {
-                    $opening = FinanceOpeningInvoice::whereKey($entry['opening']->id)->lockForUpdate()->firstOrFail();
-                    $alreadyPaid = (float) FinancePayment::where('opening_invoice_id', $opening->id)
-                        ->where('payment_type', '!=', 'RETUR')
-                        ->sum('amount');
-                    $remaining = round(max(0, (float) $opening->amount - $alreadyPaid), 2);
-                    if ($remaining < 0.005) {
-                        throw ValidationException::withMessages(['file' => "Baris {$entry['line']}: Tagihan saldo awal '{$opening->invoice_number}' sudah lunas."]);
-                    }
-
-                    FinancePayment::create([
-                        'pharmacy_id' => $opening->pharmacy_id,
-                        'opening_invoice_id' => $opening->id,
-                        'account_id' => $entryIsCutoff ? $cutoffAccountId : $account->id,
-                        'payment_type' => $entryIsCutoff ? 'KREDIT CUTOFF' : 'KREDIT',
-                        'payment_date' => $entry['payment_date'],
-                        'amount' => $remaining,
-                        'reference_number' => $entryIsCutoff ? 'CUTOFF-HUTANG' : null,
-                        'notes' => $entryIsCutoff
-                            ? 'Pelunasan Pra-Cut-off Saldo Awal Hutang melalui impor file (Tanpa Potong Kas & Bank)'
-                            : 'Pelunasan Saldo Awal Hutang Dagang melalui impor file',
-                        'created_by' => Auth::id(),
-                    ]);
-                    if (!$entryIsCutoff && $account) {
-                        $account->decrement('balance', $remaining);
-                    }
-                    $totalPaid += $remaining;
-                    continue;
-                }
-
-                $detail = ReceivingDetails::whereKey($entry['detail']->id)->lockForUpdate()->firstOrFail();
-                $detail->load(['receiving_items.order_items', 'creditor', 'receiving']);
-                $subtotal = 0.0;
-                foreach ($detail->receiving_items as $item) {
-                    $qty = (float) ($item->qty_received ?? 0);
-                    $price = (float) ($item->raw_price ?? ($item->order_items->price ?? 0));
-                    $subtotal += (float) ($item->total ?? ($qty * $price));
-                }
-                $ppnType = strtoupper(trim($detail->invoice_ppn ?? $detail->creditor?->ppn_type ?? 'TANPA'));
-                $totalRetur = $this->getReceivingDetailReturTotal($detail);
-                $alreadyPaid = (float) FinancePayment::where('receiving_detail_id', $detail->id)
-                    ->where('payment_type', '!=', 'RETUR')
-                    ->sum('amount');
-                $remaining = ReceivingInvoiceTotals::resolveSettlementAmounts($detail->receiving_items, $ppnType, $alreadyPaid, $totalRetur)['sisa'];
-                if ($remaining < 0.005) {
-                    throw ValidationException::withMessages(['file' => "Baris {$entry['line']}: Faktur '{$detail->invoice_number}' sudah lunas."]);
-                }
-
-                FinancePayment::create([
-                    'pharmacy_id' => $detail->receiving?->pharmacy_id,
-                    'receiving_id' => $detail->receiving_id,
-                    'receiving_detail_id' => $detail->id,
-                    'account_id' => $entryIsCutoff ? $cutoffAccountId : $account->id,
-                    'payment_type' => $entryIsCutoff ? 'KREDIT CUTOFF' : 'KREDIT',
-                    'payment_date' => $entry['payment_date'],
-                    'amount' => $remaining,
-                    'reference_number' => $entryIsCutoff ? 'CUTOFF-HUTANG' : null,
-                    'notes' => $entryIsCutoff
-                        ? 'Pelunasan Pra-Cut-off Hutang Dagang melalui impor file (Tanpa Potong Kas & Bank)'
-                        : 'Pelunasan Hutang Dagang melalui impor file',
-                    'created_by' => Auth::id(),
-                ]);
-                if (!$entryIsCutoff && $account) {
-                    $account->decrement('balance', $remaining);
-                }
-                $totalPaid += $remaining;
-                if ($detail->receiving)
-                    $detail->receiving->update(['status' => 3]);
-            }
-        });
-
-        $this->clearStatsCache();
-        return back()->with('success', 'Impor berhasil: ' . count($prepared) . ' faktur dilunasi dengan total Rp ' . number_format($totalPaid, 0, ',', '.') . ($isCutoffImport ? ' (Pra-Cut-off, tanpa memotong Kas & Bank).' : '.'));
+        return back()->with('success', $message);
     }
 
     public function downloadHutangPaymentTemplate()
@@ -6535,7 +6402,8 @@ class FinanceController extends Controller
 
         $totalRetur = (float) $tx->returs->sum('total_retur');
         $totalTerbayarExisting = (float) $tx->payments->sum('amount');
-        $totalNominal = (float) $tx->subtotal;
+        $txDiscount = is_numeric($tx->discount ?? null) ? max(0.0, (float) $tx->discount) : 0.0;
+        $totalNominal = max(0.0, (float) $tx->subtotal - $txDiscount);
         $netNominal = max(0, $totalNominal - $totalRetur);
         $sisa = round(max(0, $netNominal - $totalTerbayarExisting), 2);
 
@@ -6678,7 +6546,8 @@ class FinanceController extends Controller
             foreach ($transactions as $tx) {
                 $totalRetur = (float) $tx->returs->sum('total_retur');
                 $totalPaid = (float) $tx->payments->sum('amount');
-                $totalNominal = (float) $tx->subtotal;
+                $txDiscount = is_numeric($tx->discount ?? null) ? max(0.0, (float) $tx->discount) : 0.0;
+                $totalNominal = max(0.0, (float) $tx->subtotal - $txDiscount);
                 $netNominal = max(0, $totalNominal - $totalRetur);
                 $sisa = round(max(0, $netNominal - $totalPaid), 2);
                 if ($sisa < 0.005) {
@@ -6815,194 +6684,76 @@ class FinanceController extends Controller
     /**
      * Impor pelunasan piutang dari file dengan kolom A-C dan baris pertama sebagai header.
      */
-    public function importPiutangPayments(Request $request)
+    public function previewImportPiutangPayments(Request $request)
     {
-        $isCutoffImport = $request->boolean('is_cutoff');
         $request->validate([
             'file' => 'required|file|mimes:xlsx,xls,csv,txt|max:10240',
             'is_cutoff' => 'nullable|boolean',
         ]);
 
-        try {
-            $file = $request->file('file');
-            $reader = IOFactory::createReaderForFile($file->getRealPath());
-            if ($reader instanceof \PhpOffice\PhpSpreadsheet\Reader\Csv) {
-                $firstLine = (string) strtok((string) file_get_contents($file->getRealPath()), "\n");
-                $delimiters = [',', ';', "\t"];
-                usort($delimiters, fn($a, $b) => substr_count($firstLine, $b) <=> substr_count($firstLine, $a));
-                $reader->setDelimiter($delimiters[0]);
-            }
-            $rows = $reader->load($file->getRealPath())->getActiveSheet()->toArray(null, true, true, false);
-        } catch (\Throwable $e) {
-            throw ValidationException::withMessages(['file' => 'File tidak dapat dibaca. Gunakan format kolom impor Piutang.']);
+        $service = app(\App\Services\Finance\PaymentImportService::class);
+        $accounts = $this->branchKasBankAccountsQuery()->get();
+        $result = $service->preview(
+            'piutang',
+            $request->file('file'),
+            $this->getTargetPharmacyIds(),
+            $accounts,
+            $request->boolean('is_cutoff')
+        );
+
+        return response()->json($result);
+    }
+
+    public function downloadPiutangUnpaidTemplate()
+    {
+        $service = app(\App\Services\Finance\PaymentImportService::class);
+        $accounts = $this->branchKasBankAccountsQuery()->orderBy('code')->get();
+
+        return $service->buildUnpaidTemplateResponse('piutang', $this->getTargetPharmacyIds(), $accounts);
+    }
+
+    public function importPiutangPayments(Request $request)
+    {
+        $isCutoffImport = $request->boolean('is_cutoff');
+        $skipInvalid = $request->boolean('skip_invalid', false);
+
+        $request->validate([
+            'file' => 'required|file|mimes:xlsx,xls,csv,txt|max:10240',
+            'is_cutoff' => 'nullable|boolean',
+            'skip_invalid' => 'nullable|boolean',
+        ]);
+
+        $service = app(\App\Services\Finance\PaymentImportService::class);
+        $accounts = $this->branchKasBankAccountsQuery()->get();
+        $result = $service->execute(
+            'piutang',
+            $request->file('file'),
+            $this->getTargetPharmacyIds(),
+            $accounts,
+            $isCutoffImport,
+            $skipInvalid,
+            null,
+            fn () => $this->resolveCutoffReferenceAccountId()
+        );
+
+        if ($result['processed_count'] > 0) {
+            $this->clearStatsCache();
         }
 
-        // Baris pertama selalu dilewati. Kolom A = No. Faktur/Transaksi, B = Tanggal Bayar, C = Kode Bank.
-        $rows = array_slice($rows, 1);
-        $accountsByCode = $this
-            ->branchKasBankAccountsQuery()
-            ->get()
-            ->keyBy(fn($account) => mb_strtolower(trim((string) $account->code)));
-        $pharmacyIds = $this->getTargetPharmacyIds();
-        $prepared = [];
-        $errors = [];
-        $seenInvoices = [];
-
-        foreach ($rows as $index => $row) {
-            $line = $index + 2;
-            $invoiceNumber = trim((string) ($row[0] ?? ''));
-            $rawDate = $row[1] ?? null;
-            $bankCode = trim((string) ($row[2] ?? ''));
-            if ($invoiceNumber === '' && ($rawDate === null || $rawDate === '') && $bankCode === '')
-                continue;
-
-            if ($invoiceNumber === '')
-                $errors[] = "Baris {$line}: No. Faktur/Transaksi kosong.";
-            $rowIsCutoff = $isCutoffImport || in_array(mb_strtoupper($bankCode), ['CUTOFF', 'CUT-OFF', 'PRA-CUTOFF', 'NON-KAS'], true);
-            if (!$rowIsCutoff && $bankCode === '')
-                $errors[] = "Baris {$line}: Kode Bank kosong.";
-            $invoiceKey = mb_strtolower($invoiceNumber);
-            if ($invoiceNumber !== '' && isset($seenInvoices[$invoiceKey]))
-                $errors[] = "Baris {$line}: No. Faktur/Transaksi '{$invoiceNumber}' tercantum lebih dari sekali.";
-            if ($invoiceNumber !== '')
-                $seenInvoices[$invoiceKey] = true;
-
-            $account = $rowIsCutoff ? null : $accountsByCode->get(mb_strtolower($bankCode));
-            if (!$rowIsCutoff && !$account && $bankCode !== '')
-                $errors[] = "Baris {$line}: Kode Bank '{$bankCode}' tidak ditemukan atau tidak aktif.";
-
-            $paymentDate = null;
-            try {
-                if (is_numeric($rawDate) && (float) $rawDate > 20000) {
-                    $paymentDate = ExcelDate::excelToDateTimeObject((float) $rawDate)->format('Y-m-d');
-                } else {
-                    $paymentDate = \Carbon\Carbon::createFromFormat('!Y-m-d', trim((string) $rawDate))->format('Y-m-d');
-                }
-            } catch (\Throwable $e) {
-                try {
-                    $paymentDate = \Carbon\Carbon::createFromFormat('!d/m/Y', trim((string) $rawDate))->format('Y-m-d');
-                } catch (\Throwable $ignored) {
-                    $paymentDate = null;
-                }
-            }
-            if (!$paymentDate)
-                $errors[] = "Baris {$line}: Tanggal Bayar harus format YYYY-MM-DD atau DD/MM/YYYY.";
-
-            $matchesQuery = MedicineTransactions::whereIn('transaction_type', ['KREDIT', 'RESEP KREDIT'])
-                ->where('transaction_code', $invoiceNumber)
-                ->whereIn('pharmacy_id', $pharmacyIds)
-                ->with('transactions');
-            \App\Support\LiphTransactionScope::applySalesStatus($matchesQuery);
-            $matches = $matchesQuery->get();
-            $openingMatches = (Schema::hasTable('finance_opening_invoices') && $invoiceNumber !== '')
-                ? FinanceOpeningInvoice::where('type', 'PIUTANG')
-                    ->where('invoice_number', $invoiceNumber)
-                    ->whereIn('pharmacy_id', $pharmacyIds)
-                    ->get()
-                : collect();
-            $totalMatches = $matches->count() + $openingMatches->count();
-
-            if ($invoiceNumber !== '' && $totalMatches === 0) {
-                $errors[] = "Baris {$line}: Faktur/Transaksi '{$invoiceNumber}' tidak ditemukan pada cabang yang dapat diakses.";
-            } elseif ($totalMatches > 1) {
-                $errors[] = "Baris {$line}: Nomor '{$invoiceNumber}' cocok ke lebih dari satu transaksi.";
-            }
-
-            if ($totalMatches === 1 && ($rowIsCutoff || $account) && $paymentDate) {
-                $prepared[] = [
-                    'line' => $line,
-                    'transaction' => $matches->count() === 1 ? $matches->first() : null,
-                    'opening' => $openingMatches->count() === 1 ? $openingMatches->first() : null,
-                    'account' => $account,
-                    'is_cutoff' => $rowIsCutoff,
-                    'payment_date' => $paymentDate,
-                ];
-            }
+        $message = 'Impor berhasil: ' . $result['processed_count'] . ' transaksi piutang dilunasi dengan total Rp ' . number_format($result['total_amount'], 0, ',', '.')
+            . ($isCutoffImport ? ' (Pra-Cut-off, tanpa menambah Kas & Bank).' : '.');
+        if ($result['skipped_count'] > 0 || $result['error_count'] > 0) {
+            $message .= ' Dilewati: ' . $result['skipped_count'] . ', Bermasalah: ' . $result['error_count'] . '.';
         }
 
-        if (!$prepared && !$errors)
-            $errors[] = 'Tidak ada baris data untuk diimpor.';
-        if ($errors)
-            throw ValidationException::withMessages(['file' => implode("\n", $errors)]);
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => $message,
+                ...$result,
+            ]);
+        }
 
-        $hasAnyCutoff = collect($prepared)->contains(fn($e) => !empty($e['is_cutoff']));
-        $cutoffAccountId = $hasAnyCutoff ? $this->resolveCutoffReferenceAccountId() : null;
-
-        $totalReceived = 0.0;
-        DB::transaction(function () use ($prepared, $cutoffAccountId, &$totalReceived) {
-            foreach ($prepared as $entry) {
-                $entryIsCutoff = !empty($entry['is_cutoff']);
-                $account = $entryIsCutoff ? null : FinanceAccount::whereKey($entry['account']->id)->lockForUpdate()->firstOrFail();
-
-                if (!empty($entry['opening'])) {
-                    $opening = FinanceOpeningInvoice::whereKey($entry['opening']->id)->lockForUpdate()->firstOrFail();
-                    $alreadyPaid = (float) FinancePayment::where('opening_invoice_id', $opening->id)
-                        ->where('payment_type', '!=', 'RETUR')
-                        ->sum('amount');
-                    $remaining = round(max(0, (float) $opening->amount - $alreadyPaid), 2);
-                    if ($remaining < 0.005) {
-                        throw ValidationException::withMessages(['file' => "Baris {$entry['line']}: Tagihan saldo awal piutang '{$opening->invoice_number}' sudah lunas."]);
-                    }
-
-                    FinancePayment::create([
-                        'pharmacy_id' => $opening->pharmacy_id,
-                        'opening_invoice_id' => $opening->id,
-                        'account_id' => $entryIsCutoff ? $cutoffAccountId : $account->id,
-                        'payment_type' => $entryIsCutoff ? 'PIUTANG CUTOFF' : 'PIUTANG',
-                        'payment_date' => $entry['payment_date'],
-                        'amount' => $remaining,
-                        'reference_number' => $entryIsCutoff ? 'CUTOFF-PIUTANG' : null,
-                        'notes' => $entryIsCutoff
-                            ? 'Pelunasan Pra-Cut-off Saldo Awal Piutang melalui impor file (Tanpa Tambah Kas & Bank)'
-                            : 'Pelunasan Saldo Awal Piutang melalui impor file',
-                        'created_by' => Auth::id(),
-                    ]);
-                    if (!$entryIsCutoff && $account) {
-                        $account->increment('balance', $remaining);
-                    }
-                    $totalReceived += $remaining;
-                    continue;
-                }
-
-                $tx = MedicineTransactions::whereKey($entry['transaction']->id)->lockForUpdate()->firstOrFail();
-                $tx->load(['transactions', 'returs']);
-                $totalRetur = (float) $tx->returs->sum('total_retur');
-                $paymentsTotal = (float) FinancePayment::where('medicine_transaction_id', $tx->id)->sum('amount');
-                $alreadyPaid = max($paymentsTotal, (float) ($tx->paid ?? 0));
-                $calculatedTotal = $tx->transactions->sum(function ($item) {
-                    return (float) ($item->final_price ?: ($item->total_price ?: ((float) ($item->quantity ?? 0) * (float) ($item->item_price ?? 0))));
-                });
-                $total = round((float) ($tx->subtotal > 0 ? $tx->subtotal : $calculatedTotal), 2);
-                $netTotal = round(max(0, $total - $totalRetur), 2);
-                $remaining = round(max(0, $netTotal - $alreadyPaid), 2);
-                if ($remaining < 0.005) {
-                    throw ValidationException::withMessages(['file' => "Baris {$entry['line']}: Transaksi '{$tx->transaction_code}' sudah lunas atau sudah diretur penuh."]);
-                }
-
-                FinancePayment::create([
-                    'pharmacy_id' => $tx->pharmacy_id,
-                    'medicine_transaction_id' => $tx->id,
-                    'account_id' => $entryIsCutoff ? $cutoffAccountId : $account->id,
-                    'payment_type' => $entryIsCutoff ? 'PIUTANG CUTOFF' : 'PIUTANG',
-                    'payment_date' => $entry['payment_date'],
-                    'amount' => $remaining,
-                    'reference_number' => $entryIsCutoff ? 'CUTOFF-PIUTANG' : null,
-                    'notes' => $entryIsCutoff
-                        ? 'Pelunasan Pra-Cut-off Piutang melalui impor file (Tanpa Tambah Kas & Bank)'
-                        : 'Pelunasan Piutang melalui impor file',
-                    'created_by' => Auth::id(),
-                ]);
-                $tx->paid = (string) round($alreadyPaid + $remaining, 2);
-                $tx->save();
-                if (!$entryIsCutoff && $account) {
-                    $account->increment('balance', $remaining);
-                }
-                $totalReceived += $remaining;
-            }
-        });
-
-        $this->clearStatsCache();
-        return back()->with('success', 'Impor berhasil: ' . count($prepared) . ' transaksi piutang dilunasi dengan total Rp ' . number_format($totalReceived, 0, ',', '.') . ($isCutoffImport ? ' (Pra-Cut-off, tanpa menambah Kas & Bank).' : '.'));
+        return back()->with('success', $message);
     }
 
     public function downloadPiutangPaymentTemplate()
