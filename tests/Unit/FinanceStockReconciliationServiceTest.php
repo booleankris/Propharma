@@ -266,26 +266,26 @@ class FinanceStockReconciliationServiceTest extends TestCase
 
         $report = app(FinanceStockReconciliationService::class)->buildReport(1);
         $this->assertSame($financeValuation['total'], $report['summary']['finance_total_value']);
-        $this->assertSame(2, $report['summary']['mismatch_count']);
+        $this->assertSame(3, $report['summary']['mismatch_count']);
 
         $byCode = collect($report['rows'])->keyBy('code');
         $this->assertSame('COCOK', $byCode['001']['status_label']);
-        $this->assertSame(20, $byCode['002']['excel_qty']);
+        $this->assertSame(-5, $byCode['002']['excel_qty']);
         $this->assertSame(-25.0, $byCode['002']['negative_qty']);
-        $this->assertSame('COCOK', $byCode['002']['status_label']);
-        $this->assertStringContainsString('batch/etalase minus -25 sama-sama diabaikan', $byCode['002']['reason']);
+        $this->assertSame('ADA SELISIH', $byCode['002']['status_label']);
+        $this->assertStringContainsString('Batch/etalase minus (-25) diabaikan Finance', $byCode['002']['reason']);
         $this->assertSame('ADA SELISIH', $byCode['003']['status_label']);
         $this->assertStringContainsString('batch Konsinyasi (6)', $byCode['003']['reason']);
         $this->assertSame('ADA SELISIH', $byCode['004']['status_label']);
         $this->assertStringContainsString('batch Non-Konsinyasi (4)', $byCode['004']['reason']);
 
-        // Pastikan Sheet 1 Data Stok Export untuk OBAT BATCH MINUS (002) menampilkan stok 20 (mengabaikan -20 gudang & -5 etalase)
+        // Pastikan Sheet 1 Data Stok Export untuk OBAT BATCH MINUS (002) menampilkan stok netto -5 (20 + (-20) + (-5))
         $sheet1Rows = collect($sheets[0]->array())->slice(5)->values();
         $row002 = $sheet1Rows->firstWhere(1, '002');
         $this->assertNotNull($row002);
-        $this->assertSame(20, $row002[15]); // STOK GUDANG
-        $this->assertSame(0, $row002[16]);  // STOK PELAYANAN
-        $this->assertSame(20, $row002[17]); // TOTAL STOK
+        $this->assertSame(0, $row002[15]);  // STOK GUDANG (net: 20 - 20 = 0)
+        $this->assertSame(-5, $row002[16]); // STOK PELAYANAN (net: -5)
+        $this->assertSame(-5, $row002[17]); // TOTAL STOK (net: -5)
 
         // Ensure Sheet 2 array() produces summary + 4 rows + total without errors
         $sheet2Array = $sheets[1]->array();

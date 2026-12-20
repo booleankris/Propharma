@@ -943,14 +943,13 @@ class OrdersController extends Controller
         // Exclude medicines already in this order
         $existingIds = OrderItems::where('order_id', $orderId)->pluck('medicine_id');
 
-        // Samakan pembacaan stok Smart Order dengan Data Stok (StockDataReportService):
-        // hanya menjumlahkan stok positif (> 0) terpisah antara Gudang PMI (batches.stock)
-        // dan Pelayanan/Etalase (medicine_transfer_items.qty), mengabaikan batch/baris minus.
+        // Samakan pembacaan stok Smart Order dengan Kartu Stok & Data Stok (netto):
+        // menjumlahkan seluruh stok termasuk minus, terpisah antara Gudang PMI (batches.stock)
+        // dan Pelayanan/Etalase (medicine_transfer_items.qty).
         $batchSub = $isWarehouse
             ? \App\Models\Batches::selectRaw("COALESCE(SUM(CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2))), 0)")
                 ->whereColumn('batches.medicine_id', 'medicine_cart.medicine_id')
                 ->where('batches.pharmacy_id', $warehousePharmacyId)
-                ->whereRaw("CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2)) > 0")
             : null;
 
         $transferSub = \App\Models\MedicineTransferItems::selectRaw('COALESCE(SUM(medicine_transfer_items.qty), 0)')
@@ -958,7 +957,6 @@ class OrdersController extends Controller
             ->whereColumn('batches.medicine_id', 'medicine_cart.medicine_id')
             ->where('batches.pharmacy_id', $counterPharmacyId)
             ->where('medicine_transfer_items.status', 1)
-            ->where('medicine_transfer_items.qty', '>', 0)
             ->where(function ($q) {
                 $q->whereNull('medicine_transfer_items.source_type')
                   ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
@@ -1196,7 +1194,7 @@ class OrdersController extends Controller
         $salesAggRows = $salesAggQuery->get();
         $medicineIds = $salesAggRows->pluck('medicine_id')->filter()->unique()->values()->all();
 
-        $stockScopeLabel = $isWarehouse ? 'Stok Gudang & Stok Pelayanan PMI (Terpisah, Sesuai Data Stok)' : 'Etalase Cabang (Sesuai Data Stok)';
+        $stockScopeLabel = $isWarehouse ? 'Stok Gudang & Stok Pelayanan PMI (Terpisah, Netto Sesuai Kartu Stok & Data Stok)' : 'Etalase Cabang (Netto Sesuai Kartu Stok & Data Stok)';
         $filters = [
             'pharmacy_name' => $pharmacy?->name ?? 'Apotek',
             'order_code' => $order?->code ?? '-',
@@ -1213,9 +1211,9 @@ class OrdersController extends Controller
 
         $salesMap = $salesAggRows->keyBy('medicine_id');
 
-        // Samakan dengan Data Stok (StockDataReportService): stok terpisah positif (> 0)
+        // Samakan dengan Kartu Stok & Data Stok (StockDataReportService): stok terpisah netto (termasuk minus)
         $stockScopePharmacyId = $isWarehouse ? $warehousePharmacyId : $pharmacyId;
-        $splitStockMaps = app(\App\Services\StockDataReportService::class)->getSplitPositiveStockMaps(
+        $splitStockMaps = app(\App\Services\StockDataReportService::class)->getSplitStockMaps(
             $medicineIds,
             $stockScopePharmacyId,
             false,

@@ -249,11 +249,11 @@ class SmartOrderSplitStockTest extends TestCase
             'raw_price' => 1000,
         ]);
 
-        // Gudang PMI (9): batch +20 & batch minus -3 -> Data Stok Gudang = 20 (abaikan -3)
+        // Gudang PMI (9): batch +20 & batch minus -3 -> netto Gudang = 17
         Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'GUD-POS', 'stock' => 20, 'status' => 0]);
         Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'GUD-NEG', 'stock' => -3, 'status' => 0]);
 
-        // Pelayanan PMI (1): etalase +5, minus -2, dan retur_gudang +50 -> Data Stok Etalase = 5
+        // Pelayanan PMI (1): etalase +5, minus -2, dan retur_gudang +50 -> netto Etalase = 3
         $pmiBatch = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 1, 'name' => 'PMI-01', 'stock' => 99, 'status' => 0]);
         MedicineTransferItems::create(['batches_id' => $pmiBatch->id, 'etalases_id' => 1, 'qty' => 5, 'status' => 1]);
         MedicineTransferItems::create(['batches_id' => $pmiBatch->id, 'etalases_id' => 1, 'qty' => -2, 'status' => 1]);
@@ -284,13 +284,14 @@ class SmartOrderSplitStockTest extends TestCase
 
         $this->actingAs($this->hoUser);
 
-        // 1. Verifikasi Data Stok
+        // 1. Verifikasi Data Stok & Kartu Stok sama-sama netto
         $dataStok = app(StockDataReportService::class)->computeMetrics([$med->id], 9);
-        $this->assertSame(20, $dataStok[$med->id]['qty_storage']);
-        $this->assertSame(5, $dataStok[$med->id]['qty_counter']);
-        $this->assertSame(25, $dataStok[$med->id]['qty_now']);
+        $this->assertSame(17, $dataStok[$med->id]['qty_storage']);
+        $this->assertSame(3, $dataStok[$med->id]['qty_counter']);
+        $this->assertSame(20, $dataStok[$med->id]['qty_now']);
+        $this->assertSame(20, app(\App\Services\StockLedgerService::class)->calculateRealtimeStock($med->id, 9, 'total'));
 
-        // 2. Verifikasi Smart Order JSON API memisah Stok Gudang & Stok Pelayanan dan jumlahnya sama dengan Data Stok
+        // 2. Verifikasi Smart Order JSON API memisah Stok Gudang & Stok Pelayanan dan jumlahnya sama dengan Data Stok & Kartu Stok
         $controller = app(OrdersController::class);
         $smartJson = $controller->smartMedicines(new Request([
             'order_id' => $warehouseOrder->id,
@@ -303,8 +304,8 @@ class SmartOrderSplitStockTest extends TestCase
         $this->assertCount(1, $smartJson['data']);
         $item = $smartJson['data'][0];
         $this->assertTrue($item['is_warehouse']);
-        $this->assertSame(20, (int) $item['storage_stock']);
-        $this->assertSame(5, (int) $item['counter_stock']);
+        $this->assertSame(17, (int) $item['storage_stock']);
+        $this->assertSame(3, (int) $item['counter_stock']);
         $this->assertSame($dataStok[$med->id]['qty_now'], $item['storage_stock'] + $item['counter_stock']);
 
         // 3. Verifikasi Export Harian Smart Order memisah kolom Stok Gudang & Stok Pelayanan
@@ -315,10 +316,10 @@ class SmartOrderSplitStockTest extends TestCase
         $dailyRows = $dailyExport->array();
         $this->assertSame('Stok Gudang', $dailyRows[5][7]);
         $this->assertSame('Stok Pelayanan', $dailyRows[5][8]);
-        $this->assertSame(20, $dailyRows[6][7]);
-        $this->assertSame(5, $dailyRows[6][8]);
-        $this->assertSame(20, $dailyRows[7][7]);
-        $this->assertSame(5, $dailyRows[7][8]);
+        $this->assertSame(17, $dailyRows[6][7]);
+        $this->assertSame(3, $dailyRows[6][8]);
+        $this->assertSame(17, $dailyRows[7][7]);
+        $this->assertSame(3, $dailyRows[7][8]);
 
         // 4. Verifikasi Export Rekap Smart Order memisah kolom Stok Gudang & Stok Pelayanan
         $recapExport = new SmartOrderRecapExport(
@@ -328,15 +329,15 @@ class SmartOrderSplitStockTest extends TestCase
         $recapRows = $recapExport->array();
         $this->assertSame('Stok Gudang', $recapRows[5][6]);
         $this->assertSame('Stok Pelayanan', $recapRows[5][7]);
-        $this->assertSame(20, $recapRows[6][6]);
-        $this->assertSame(5, $recapRows[6][7]);
-        $this->assertSame(20, $recapRows[7][6]);
-        $this->assertSame(5, $recapRows[7][7]);
+        $this->assertSame(17, $recapRows[6][6]);
+        $this->assertSame(3, $recapRows[6][7]);
+        $this->assertSame(17, $recapRows[7][6]);
+        $this->assertSame(3, $recapRows[7][7]);
 
         // Verifikasi juga StockDataReportService helper yang dipakai exportSmartOrderRecap menghasilkan split map yang persis sama
-        $recapMaps = app(StockDataReportService::class)->getSplitPositiveStockMaps([$med->id], 9, false, true);
-        $this->assertSame(20, (int) $recapMaps['storage'][$med->id]);
-        $this->assertSame(5, (int) $recapMaps['counter'][$med->id]);
+        $recapMaps = app(StockDataReportService::class)->getSplitStockMaps([$med->id], 9, false, true);
+        $this->assertSame(17, (int) $recapMaps['storage'][$med->id]);
+        $this->assertSame(3, (int) $recapMaps['counter'][$med->id]);
     }
 
     public function test_branch_smart_order_keeps_single_stock_column_matching_data_stok_positive_qty(): void
@@ -380,8 +381,9 @@ class SmartOrderSplitStockTest extends TestCase
 
         $dataStok = app(StockDataReportService::class)->computeMetrics([$med->id], 2);
         $this->assertSame(0, $dataStok[$med->id]['qty_storage']);
-        $this->assertSame(10, $dataStok[$med->id]['qty_counter']);
-        $this->assertSame(10, $dataStok[$med->id]['qty_now']);
+        $this->assertSame(7, $dataStok[$med->id]['qty_counter']);
+        $this->assertSame(7, $dataStok[$med->id]['qty_now']);
+        $this->assertSame(7, app(\App\Services\StockLedgerService::class)->calculateRealtimeStock($med->id, 2, 'total'));
 
         $controller = app(OrdersController::class);
         $smartJson = $controller->smartMedicines(new Request([
@@ -395,18 +397,46 @@ class SmartOrderSplitStockTest extends TestCase
         $item = $smartJson['data'][0];
         $this->assertFalse($item['is_warehouse']);
         $this->assertSame(0, (int) $item['storage_stock']);
-        $this->assertSame(10, (int) $item['counter_stock']);
+        $this->assertSame(7, (int) $item['counter_stock']);
         $this->assertSame($dataStok[$med->id]['qty_now'], (int) $item['stocks']);
 
         $dailyExport = new SmartOrderExport([$item], ['is_warehouse' => false]);
         $dailyRows = $dailyExport->array();
         $this->assertSame('Sisa Stok', $dailyRows[5][7]);
-        $this->assertSame(10, $dailyRows[6][7]);
+        $this->assertSame(7, $dailyRows[6][7]);
 
         $recapExport = new SmartOrderRecapExport([$item], ['is_warehouse' => false]);
         $recapRows = $recapExport->array();
         $this->assertSame('Sisa Stok', $recapRows[5][6]);
-        $this->assertSame(10, $recapRows[6][6]);
+        $this->assertSame(7, $recapRows[6][6]);
+
+        // Verifikasi kasus murni minus (-8) seperti KETOCONAZOLE CR 2% 10 G KF
+        $negMed = Medicines::create([
+            'code' => '000600216',
+            'name' => 'KETOCONAZOLE CR 2% 10 G KF',
+            'unit' => 'TUBE',
+            'packaging' => 'BOX',
+            'content' => 25,
+            'minimal_stock' => 0,
+            'raw_price' => 5000,
+        ]);
+        $negBatch = Batches::create(['medicine_id' => $negMed->id, 'pharmacy_id' => 2, 'name' => 'MINUS-AUTO', 'stock' => 0, 'status' => 0]);
+        MedicineTransferItems::create(['batches_id' => $negBatch->id, 'etalases_id' => 1, 'qty' => -8, 'status' => 1]);
+        MedicineCart::create(['transaction_id' => $trx->id, 'medicine_id' => $negMed->id, 'quantity' => 8]);
+
+        $negDataStok = app(StockDataReportService::class)->computeMetrics([$negMed->id], 2);
+        $this->assertSame(-8, $negDataStok[$negMed->id]['qty_now']);
+        $this->assertSame(-8, app(\App\Services\StockLedgerService::class)->calculateRealtimeStock($negMed->id, 2, 'total'));
+
+        $negSmart = $controller->smartMedicines(new Request([
+            'order_id' => $branchOrder->id,
+            'date_from' => '2026-12-11',
+            'date_to' => '2026-12-11',
+            'search' => 'KETOCONAZOLE',
+        ]))->getData(true);
+        $this->assertCount(1, $negSmart['data']);
+        $this->assertSame(-8, (int) $negSmart['data'][0]['counter_stock']);
+        $this->assertSame(-8, (int) $negSmart['data'][0]['stocks']);
     }
 
     public function test_order_blade_renders_split_stock_headers_for_pmi_and_single_header_for_branch(): void

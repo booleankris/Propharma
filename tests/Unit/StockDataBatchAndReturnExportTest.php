@@ -363,14 +363,14 @@ class StockDataBatchAndReturnExportTest extends TestCase
         $this->assertSame('QTY RETUR JUAL', $rows1[4][11]);
         $akilen1 = collect($rows1)->slice(5)->firstWhere(1, '000300392');
         $this->assertNotNull($akilen1);
-        $this->assertSame(0, $akilen1[7]);  // QTY AWAL = 63 - (70-5) + (4-2) = 0
+        $this->assertSame(-5, $akilen1[7]);  // QTY AWAL = 58 - (70-5) + (4-2) = -5
         $this->assertSame(70, $akilen1[8]); // QTY BELI PBF (gross)
         $this->assertSame(5, $akilen1[9]);  // QTY RETUR BELI
         $this->assertSame(4, $akilen1[10]); // QTY JUAL (gross)
         $this->assertSame(2, $akilen1[11]); // QTY RETUR JUAL
-        $this->assertSame(12, $akilen1[15]); // STOK GUDANG
+        $this->assertSame(7, $akilen1[15]);  // STOK GUDANG (net: 12 + (-5) = 7)
         $this->assertSame(51, $akilen1[16]); // STOK PELAYANAN
-        $this->assertSame(63, $akilen1[17]); // TOTAL STOK
+        $this->assertSame(58, $akilen1[17]); // TOTAL STOK (net: 7 + 51 = 58)
 
         // 2. Export barang & batch stok tersedia (mode = 'batch_available')
         $availExport = new StockDataExport(new Request(), 1, 'batch_available');
@@ -391,9 +391,9 @@ class StockDataBatchAndReturnExportTest extends TestCase
         $this->assertSame(7.5, $dataRows2[0][12]); // DISC BELI (%)
         $this->assertSame(5, $dataRows2[0][13]);   // QTY RETUR BELI (1st row only)
         $this->assertSame(2, $dataRows2[0][14]);   // QTY RETUR JUAL (1st row only)
-        $this->assertSame(12, $dataRows2[0][15]);  // STOK GUDANG (OBAT)
+        $this->assertSame(7, $dataRows2[0][15]);   // STOK GUDANG (OBAT, net: 12 + (-5) = 7)
         $this->assertSame(51, $dataRows2[0][16]);  // STOK PELAYANAN (OBAT)
-        $this->assertSame(63, $dataRows2[0][17]);  // TOTAL STOK (OBAT)
+        $this->assertSame(58, $dataRows2[0][17]);  // TOTAL STOK (OBAT, net: 7 + 51 = 58)
 
         $this->assertSame('Pelayanan PMI', $dataRows2[1][7]);
         $this->assertSame('Rak Pelayanan', $dataRows2[1][8]);
@@ -405,11 +405,11 @@ class StockDataBatchAndReturnExportTest extends TestCase
 
         $totalRow2 = $rows2[count($rows2) - 1];
         $this->assertSame('TOTAL KESELURUHAN', $totalRow2[0]);
-        $this->assertEquals(63.0, $totalRow2[11]); // sum(STOK BATCH) == TOTAL STOK
+        $this->assertEquals(63.0, $totalRow2[11]); // sum(STOK BATCH tersedia > 0) = 12 + 51 = 63
         $this->assertSame('', $totalRow2[12]);     // DISC BELI (%) blank in total row
         $this->assertSame(5, $totalRow2[13]);
         $this->assertSame(2, $totalRow2[14]);
-        $this->assertSame(63, $totalRow2[17]);
+        $this->assertSame(58, $totalRow2[17]);     // TOTAL STOK (net, sesuai Kartu Stok & Data Stok)
 
         // 3. Export barang & batch semua (mode = 'batch_all')
         $allExport = new StockDataExport(new Request(), 1, 'batch_all');
@@ -446,7 +446,7 @@ class StockDataBatchAndReturnExportTest extends TestCase
         $this->assertSame('', $totalRow3[12]);
         $this->assertSame(5, $totalRow3[13]);
         $this->assertSame(2, $totalRow3[14]);
-        $this->assertSame(63, $totalRow3[17]); // positive Data Stok total = 63
+        $this->assertSame(58, $totalRow3[17]); // net Data Stok total = 58 (matches raw batch sum)
 
         // Full XLSX generation across all 3 modes
         $this->assertNotEmpty(Excel::raw(new StockDataExport(new Request(), 1, 'item'), \Maatwebsite\Excel\Excel::XLSX));

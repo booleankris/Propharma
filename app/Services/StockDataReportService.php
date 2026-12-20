@@ -37,8 +37,8 @@ class StockDataReportService
         $transferSourcePharmacyIds = $canSeeWarehouse ? [$warehouseId, $pmiPharmacyId] : [$pharmacyId];
         $hasDateFilter = ($startDate !== null || $endDate !== null);
 
-        // 1 & 2. Split Positive-Only Stocks (Gudang PMI storage vs Pelayanan PMI / Etalase Cabang)
-        $splitStocks = $this->getSplitPositiveStockMaps($medicineIds, $pharmacyId, $allMedicines, $canSeeWarehouse);
+        // 1 & 2. Split Net Stocks (Gudang PMI storage vs Pelayanan PMI / Etalase Cabang, termasuk minus sesuai Kartu Stok)
+        $splitStocks = $this->getSplitStockMaps($medicineIds, $pharmacyId, $allMedicines, $canSeeWarehouse);
         $storageStockMap = $splitStocks['storage'];
         $counterStockMap = $splitStocks['counter'];
 
@@ -595,12 +595,12 @@ class StockDataReportService
 
     /**
      * Hitung peta stok positif terpisah (Gudang PMI vs Pelayanan PMI / Etalase Cabang)
-     * menggunakan aturan Data Stok (abaikan baris/batch bersaldo minus).
+     * menggunakan aturan netto (termasuk batch/baris bersaldo minus — konsisten dengan Kartu Stok & Smart Order).
      *
      * @param array<int|string> $medicineIds
      * @return array{is_warehouse: bool, warehouse_pharmacy_id: int, counter_pharmacy_id: int, storage: array<int, float|int>, counter: array<int, float|int>}
      */
-    public function getSplitPositiveStockMaps(
+    public function getSplitStockMaps(
         array $medicineIds,
         int $pharmacyId,
         bool $allMedicines = false,
@@ -629,7 +629,6 @@ class StockDataReportService
             $storageStockMap = Batches::query()
                 ->when(!$allMedicines, fn($q) => $q->whereIn('medicine_id', $ids))
                 ->where('pharmacy_id', $warehouseId)
-                ->whereRaw("CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2)) > 0")
                 ->selectRaw("medicine_id, COALESCE(SUM(CAST(REPLACE(COALESCE(NULLIF(stock, ''), '0'), ',', '.') AS DECIMAL(15, 2))), 0) as total")
                 ->groupBy('medicine_id')
                 ->pluck('total', 'medicine_id')
@@ -640,7 +639,6 @@ class StockDataReportService
             ->when(!$allMedicines, fn($q) => $q->whereIn('batches.medicine_id', $ids))
             ->where('batches.pharmacy_id', $counterPharmacyId)
             ->where('medicine_transfer_items.status', 1)
-            ->where('medicine_transfer_items.qty', '>', 0)
             ->where(function ($q) {
                 $q->whereNull('medicine_transfer_items.source_type')
                     ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
