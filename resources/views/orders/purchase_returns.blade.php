@@ -1215,6 +1215,11 @@
                         current_stock_unit: Number(it.current_stock_unit || 0),
                         batch_number: it.batch || '-',
                         expired_date: it.expired_date || '',
+                        invoice_batch_id: it.batch_id || null,
+                        invoice_batch_number: it.batch || '-',
+                        invoice_expired_date: it.expired_date || '',
+                        invoice_current_stock_pack: Number(it.current_stock_pack || 0),
+                        invoice_current_stock_unit: Number(it.current_stock_unit || 0),
                         max_qty: Number(it.qty || 1),
                         qty: Number(it.qty || 1),
                         unit_price: Number(it.unit_price || it.raw_price || 0),
@@ -1348,6 +1353,21 @@
             renderReturnItemsTable();
         };
 
+        window.onSelectInvoiceBatch = function(idx, val) {
+            const it = returnItemsData[idx];
+            if (!it) return;
+            if (val === '__invoice__') {
+                it.batch_id = it.invoice_batch_id || null;
+                it.batch_number = it.invoice_batch_number || '-';
+                it.expired_date = it.invoice_expired_date || '';
+                it.current_stock_unit = Number(it.invoice_current_stock_unit || 0);
+                it.current_stock_pack = Number(it.invoice_current_stock_pack || 0);
+                renderReturnItemsTable();
+                return;
+            }
+            window.switchReturnItemBatch(idx, val);
+        };
+
         window.switchReturnItemBatch = function(idx, batchId) {
             const it = returnItemsData[idx];
             if (!it) return;
@@ -1409,12 +1429,8 @@
                 it.batch_number = '';
                 it.expired_date = '';
             } else if (val) {
-                const b = (it.available_batches || []).find(x => String(x.id) === String(val));
-                if (b) {
-                    it.batch_id = b.id;
-                    it.batch_number = b.name;
-                    it.expired_date = b.expired_date || '';
-                }
+                window.switchReturnItemBatch(idx, val);
+                return;
             } else {
                 it.batch_id = null;
                 it.batch_number = '';
@@ -1482,7 +1498,32 @@
                         </td>
                         <td class="p-2.5">
                             ${isInvoiceMode ? `
-                                <div class="font-mono text-slate-700 font-semibold text-[11px]">${escapeHtml(it.batch_number || '-')}</div>
+                                ${(it.available_batches && it.available_batches.length > 0) ? (() => {
+                                    const avail = it.available_batches;
+                                    const curName = String(it.batch_number || '').trim().toUpperCase();
+                                    const matchedAvail = avail.find(b =>
+                                        (it.batch_id && String(b.id) === String(it.batch_id))
+                                        || (curName !== '' && curName !== '-' && String(b.name || '').trim().toUpperCase() === curName)
+                                    );
+                                    const invName = String(it.invoice_batch_number || '').trim().toUpperCase();
+                                    const invInAvail = invName !== '' && invName !== '-' && avail.some(b =>
+                                        (it.invoice_batch_id && String(b.id) === String(it.invoice_batch_id))
+                                        || String(b.name || '').trim().toUpperCase() === invName
+                                    );
+                                    return `
+                                        <select aria-label="Pilih batch retur untuk ${escapeHtml(it.medicine_name)}"
+                                                ${isLocked ? 'disabled' : ''}
+                                                onchange="onSelectInvoiceBatch(${idx}, this.value)"
+                                                class="h-7 text-xs w-40 rounded-lg border border-slate-300 px-1.5 font-mono bg-white block mb-1">
+                                            ${(!invInAvail && invName !== '' && invName !== '-') ? `
+                                                <option value="__invoice__" ${!matchedAvail ? 'selected' : ''}>${escapeHtml(it.invoice_batch_number)} (Faktur: ${Number(it.invoice_current_stock_unit || 0)})</option>
+                                            ` : ''}
+                                            ${avail.map(b => `<option value="${b.id}" ${matchedAvail && String(matchedAvail.id) === String(b.id) ? 'selected' : ''}>${escapeHtml(b.name)} (Stok: ${b.stock})</option>`).join('')}
+                                        </select>
+                                    `;
+                                })() : `
+                                    <div class="font-mono text-slate-700 font-semibold text-[11px]">${escapeHtml(it.batch_number || '-')}</div>
+                                `}
                                 <div class="text-[10px] text-rose-600 font-bold mt-0.5">ED: ${it.expired_date ? formatDateDisplay(it.expired_date) : '-'}</div>
                                 ${buildBatchShortageWarning(it, idx, true)}
                             ` : `
@@ -1713,6 +1754,11 @@
                 current_stock_unit: Number(ap.stock || 0),
                 batch_number: ap.batch_number || '',
                 expired_date: ap.expired_date || '',
+                invoice_batch_id: ap.batch_id || null,
+                invoice_batch_number: ap.batch_number || '-',
+                invoice_expired_date: ap.expired_date || '',
+                invoice_current_stock_pack: Number(ap.stock_pack || 0),
+                invoice_current_stock_unit: Number(ap.stock || 0),
                 max_qty: returType === 'packaging' ? Number(ap.stock_pack || 1) : Number(ap.stock || 1),
                 qty: returType === 'packaging' ? Number(ap.stock_pack || 1) : Number(ap.stock || 1),
                 unit_price: Number(ap.unit_price || 0),

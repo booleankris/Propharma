@@ -49,7 +49,7 @@ class StockRevisionController extends Controller
         $activePharmacyId = (int) getActivePharmacyId();
         $activePharmacy = Pharmacies::find($activePharmacyId);
         $canAccessWarehouse = canAccessWarehouseStock($activePharmacyId);
-        $defaultMode = isWarehousePharmacy($activePharmacyId) ? 'gudang' : 'pelayanan';
+        $defaultMode = $this->resolveTargetMode($request->query('target_mode'), $activePharmacyId);
 
         return view('supply.stockRevision', [
             'activePharmacy'     => $activePharmacy,

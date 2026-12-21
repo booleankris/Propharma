@@ -61,6 +61,7 @@ export default function PurchaseReturns({
 
     // Modal Input Retur (Custom / Dari Faktur)
     const [createModalOpen, setCreateModalOpen] = useState(false);
+    const [createModalError, setCreateModalError] = useState('');
     const [entryType, setEntryType] = useState('manual'); // 'invoice' | 'manual'
 
     // Faktur search state
@@ -260,6 +261,7 @@ export default function PurchaseReturns({
 
     const handleApplyReturnFromAlert = (item) => {
         setEntryType('manual');
+        setCreateModalError('');
         const hasPack = Boolean(item.has_pack);
         const content = Number(item.content || 1);
         const packaging = item.packaging || (content > 1 ? 'BOX' : (item.unit || 'PCS'));
@@ -291,6 +293,12 @@ export default function PurchaseReturns({
                 current_stock_unit: Number(item.stock || 0),
                 batch_number: item.batch_number || '',
                 expired_date: item.expired_date || '',
+                invoice_batch_id: item.batch_id || null,
+                invoice_batch_number: item.batch_number || '-',
+                invoice_expired_date: item.expired_date || '',
+                invoice_current_stock_pack: Number(item.stock_pack || 0),
+                invoice_current_stock_unit: Number(item.stock || 0),
+                available_batches: Array.isArray(item.available_batches) ? item.available_batches : [],
                 max_qty: returType === 'packaging' ? Number(item.stock_pack || 1) : Number(item.stock || 1),
                 qty: returType === 'packaging' ? Number(item.stock_pack || 1) : Number(item.stock || 1),
                 unit_price: Number(item.unit_price || 0),
@@ -342,6 +350,7 @@ export default function PurchaseReturns({
     }, [medSearchQuery, formData.creditor_code]);
 
     const selectInvoice = (inv) => {
+        setCreateModalError('');
         fetch(`/finance/purchase-returns/invoice-items/${inv.id}`)
             .then(res => res.json())
             .then(data => {
@@ -371,6 +380,12 @@ export default function PurchaseReturns({
                         current_stock_unit: Number(it.current_stock_unit || 0),
                         batch_number: it.batch || '-',
                         expired_date: it.expired_date || '',
+                        invoice_batch_id: it.batch_id || null,
+                        invoice_batch_number: it.batch || '-',
+                        invoice_expired_date: it.expired_date || '',
+                        invoice_current_stock_pack: Number(it.current_stock_pack || 0),
+                        invoice_current_stock_unit: Number(it.current_stock_unit || 0),
+                        available_batches: Array.isArray(it.available_batches) ? it.available_batches : [],
                         max_qty: Number(it.qty || 1),
                         qty: Number(it.qty || 1),
                         unit_price: Number(it.unit_price || it.raw_price || 0),
@@ -389,16 +404,21 @@ export default function PurchaseReturns({
     };
 
     const addManualItemRow = (med = null) => {
+        setCreateModalError('');
         const hasPack = med ? Boolean(med.has_pack) : false;
         const content = med ? Number(med.content || 1) : 1;
         const packaging = med ? (med.packaging || (content > 1 ? 'BOX' : (med.unit || 'PCS'))) : 'BOX';
         const stockUnit = med ? (med.stock_unit || (content > 1 ? 'PCS' : (med.unit || 'PCS'))) : 'PCS';
         const returType = hasPack ? 'packaging' : 'unit';
+        const availBatches = med && Array.isArray(med.available_batches) ? med.available_batches : [];
+        const defaultBatch = availBatches.length > 0 ? availBatches[0] : null;
+        const defaultStockUnit = defaultBatch ? Number(defaultBatch.stock || 0) : (med ? Number(med.current_stock_unit || med.stock || 0) : 0);
+        const defaultStockPack = content > 1 ? Math.round((defaultStockUnit / content) * 100) / 100 : defaultStockUnit;
 
         const newItem = {
             selected: true,
             medicine_id: med ? med.id : null,
-            batch_id: null,
+            batch_id: defaultBatch ? defaultBatch.id : null,
             medicine_name: med ? med.name : '',
             unit: returType === 'packaging' ? packaging : stockUnit,
             retur_type: returType,
@@ -409,10 +429,11 @@ export default function PurchaseReturns({
             has_pack: hasPack,
             pack_price: med ? Number(med.pack_price || med.raw_price || 0) : 0,
             price_per_unit: med ? Number(med.price_per_unit || (content > 1 ? (med.raw_price / content) : med.raw_price) || 0) : 0,
-            current_stock_pack: med ? Number(med.current_stock_pack || 0) : 0,
-            current_stock_unit: med ? Number(med.current_stock_unit || med.stock || 0) : 0,
-            batch_number: '',
-            expired_date: '',
+            current_stock_pack: defaultStockPack,
+            current_stock_unit: defaultStockUnit,
+            batch_number: defaultBatch ? defaultBatch.name : '',
+            expired_date: defaultBatch ? (defaultBatch.expired_date || '') : '',
+            available_batches: availBatches,
             max_qty: 9999,
             qty: 1,
             unit_price: returType === 'packaging' ? (med ? Number(med.pack_price || med.raw_price || 0) : 0) : (med ? Number(med.price_per_unit || 0) : 0),
@@ -430,6 +451,103 @@ export default function PurchaseReturns({
         });
         setMedSearchQuery('');
         setMedSearchResults([]);
+    };
+
+    const switchRowBatch = (index, batchId) => {
+        setCreateModalError('');
+        const updated = [...formData.items];
+        const it = updated[index];
+        if (!it) return;
+        const found = (it.available_batches || []).find((b) => String(b.id) === String(batchId));
+        if (!found) return;
+        const unitStock = Number(found.stock || 0);
+        const packStock = it.content > 1 ? Math.round((unitStock / it.content) * 100) / 100 : unitStock;
+        updated[index] = {
+            ...it,
+            batch_id: found.id,
+            batch_number: found.name,
+            expired_date: found.expired_date || '',
+            current_stock_unit: unitStock,
+            current_stock_pack: packStock,
+        };
+        setFormData({ ...formData, items: updated });
+    };
+
+    const selectInvoiceRowBatch = (index, val) => {
+        if (val === '__invoice__') {
+            setCreateModalError('');
+            const updated = [...formData.items];
+            const it = updated[index];
+            if (!it) return;
+            updated[index] = {
+                ...it,
+                batch_id: it.invoice_batch_id || null,
+                batch_number: it.invoice_batch_number || '-',
+                expired_date: it.invoice_expired_date || '',
+                current_stock_unit: Number(it.invoice_current_stock_unit || 0),
+                current_stock_pack: Number(it.invoice_current_stock_pack || 0),
+            };
+            setFormData({ ...formData, items: updated });
+            return;
+        }
+        switchRowBatch(index, val);
+    };
+
+    const selectManualRowBatch = (index, val) => {
+        if (val === 'custom' || !val) {
+            setCreateModalError('');
+            const updated = [...formData.items];
+            const it = updated[index];
+            if (!it) return;
+            updated[index] = { ...it, batch_id: null, batch_number: '', expired_date: '' };
+            setFormData({ ...formData, items: updated });
+            return;
+        }
+        switchRowBatch(index, val);
+    };
+
+    const renderBatchShortageWarning = (row, idx, isFromInvoice) => {
+        if (!row || row.is_already_returned || (isFromInvoice && !row.selected)) return null;
+        const avail = Array.isArray(row.available_batches) ? row.available_batches : [];
+        const qty = Number(row.qty) || 0;
+        if (qty <= 0) return null;
+        const factor = (row.retur_type === 'packaging' && row.has_pack) ? (Number(row.content) || 1) : 1;
+        const qtyBase = Math.round(qty * factor * 1000) / 1000;
+        const normName = String(row.batch_number || '').trim().toUpperCase();
+        const matched = avail.find((b) =>
+            (row.batch_id && String(b.id) === String(row.batch_id))
+            || (normName !== '' && normName !== '-' && String(b.name || '').trim().toUpperCase() === normName)
+        );
+        const selectedStock = matched ? Number(matched.stock || 0) : (isFromInvoice ? Number(row.current_stock_unit || 0) : 0);
+        if (qtyBase <= selectedStock + 0.0001) return null;
+
+        const shortage = Math.round((qtyBase - selectedStock) * 1000) / 1000;
+        const alts = avail.filter((b) => !matched || String(b.id) !== String(matched.id));
+
+        return (
+            <div className="mt-1 p-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-800 leading-snug">
+                <div className="font-bold">
+                    ⚠️ Stok batch {row.batch_number || 'tanpa batch'} hanya {selectedStock} {row.stock_unit || 'PCS'} (kurang {shortage})
+                </div>
+                {alts.length > 0 ? (
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <span className="text-amber-700 font-semibold">Alihkan:</span>
+                        {alts.slice(0, 4).map((b) => (
+                            <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => switchRowBatch(idx, b.id)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 font-mono text-[10px] font-bold transition-colors"
+                            >
+                                {b.name} ({b.stock})
+                            </button>
+                        ))}
+                    </div>
+                ) : (
+                    <div className="mt-0.5 text-amber-700">Tidak ada batch positif lain di cabang ini.</div>
+                )}
+            </div>
+        );
     };
 
     const switchItemReturType = (index, targetType) => {
@@ -475,6 +593,9 @@ export default function PurchaseReturns({
                 if (matched.expired_date) {
                     updated[index].expired_date = matched.expired_date;
                 }
+                const unitStock = Number(matched.stock || 0);
+                updated[index].current_stock_unit = unitStock;
+                updated[index].current_stock_pack = updated[index].content > 1 ? Math.round((unitStock / updated[index].content) * 100) / 100 : unitStock;
             } else {
                 updated[index].batch_id = null;
             }
@@ -518,8 +639,10 @@ export default function PurchaseReturns({
             items: itemsToSubmit,
         };
 
+        setCreateModalError('');
         router.post('/finance/purchase-returns', payload, {
             onSuccess: () => {
+                setCreateModalError('');
                 setCreateModalOpen(false);
                 setFormData({
                     invoice_number: '',
@@ -530,6 +653,10 @@ export default function PurchaseReturns({
                     notes: '',
                     items: [],
                 });
+            },
+            onError: (errors) => {
+                const firstErr = errors ? Object.values(errors).flat()[0] : '';
+                setCreateModalError(firstErr || 'Gagal menyimpan retur pembelian. Periksa kembali batch & rincian.');
             },
         });
     };
@@ -706,6 +833,11 @@ export default function PurchaseReturns({
                         </a>
                         <button
                             onClick={() => {
+                                setCreateModalError('');
+                                setInvoiceSearchQuery('');
+                                setInvoiceSearchResults([]);
+                                setMedSearchQuery('');
+                                setMedSearchResults([]);
                                 setFormData({
                                     invoice_number: '',
                                     invoice_date: new Date().toISOString().split('T')[0],
@@ -1329,7 +1461,10 @@ export default function PurchaseReturns({
                             <div className="flex items-center gap-2">
                                 <button
                                     type="button"
-                                    onClick={() => setEntryType('manual')}
+                                    onClick={() => {
+                                        setCreateModalError('');
+                                        setEntryType('manual');
+                                    }}
                                     className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${entryType === 'manual'
                                         ? 'bg-blue-600 text-white shadow-xs'
                                         : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
@@ -1339,7 +1474,10 @@ export default function PurchaseReturns({
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setEntryType('invoice')}
+                                    onClick={() => {
+                                        setCreateModalError('');
+                                        setEntryType('invoice');
+                                    }}
                                     className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${entryType === 'invoice'
                                         ? 'bg-blue-600 text-white shadow-xs'
                                         : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
@@ -1358,6 +1496,12 @@ export default function PurchaseReturns({
                         {/* Form Container with Flex-1 and Scrollable Body */}
                         <form onSubmit={handleCreateSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
                             <div className="p-5 space-y-5 overflow-y-auto flex-1">
+                                {createModalError && (
+                                    <div role="alert" className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800 font-medium flex items-start gap-2">
+                                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                                        <span>{createModalError}</span>
+                                    </div>
+                                )}
                                 {/* Search Invoice if invoice mode */}
                                 {entryType === 'invoice' && (
                                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 relative">
@@ -1503,7 +1647,7 @@ export default function PurchaseReturns({
                                             </h4>
                                             {entryType === 'invoice' && (
                                                 <p className="text-[11px] text-slate-500">
-                                                    Centang obat yang ingin diretur dan sesuaikan jumlah retur (maksimal sejumlah barang di faktur). Detail obat, batch & harga dikunci sesuai faktur asli.
+                                                    Centang obat yang ingin diretur dan sesuaikan jumlah retur (maksimal sejumlah barang di faktur). Detail obat &amp; harga mengikuti faktur asli; batch retur dapat dialihkan ke batch aktif jika stok batch faktur kosong/kurang.
                                                 </p>
                                             )}
                                         </div>
@@ -1780,17 +1924,75 @@ export default function PurchaseReturns({
                                                                 </td>
                                                                 <td className="py-2 px-2">
                                                                     {isFromInvoice ? (
-                                                                        <span className="font-mono text-slate-700 text-[11px]">
-                                                                            {row.batch_number || '-'}
-                                                                        </span>
+                                                                        <>
+                                                                            {(row.available_batches && row.available_batches.length > 0) ? (() => {
+                                                                                const avail = row.available_batches;
+                                                                                const curName = String(row.batch_number || '').trim().toUpperCase();
+                                                                                const matchedAvail = avail.find((b) =>
+                                                                                    (row.batch_id && String(b.id) === String(row.batch_id))
+                                                                                    || (curName !== '' && curName !== '-' && String(b.name || '').trim().toUpperCase() === curName)
+                                                                                );
+                                                                                const invName = String(row.invoice_batch_number || '').trim().toUpperCase();
+                                                                                const invInAvail = invName !== '' && invName !== '-' && avail.some((b) =>
+                                                                                    (row.invoice_batch_id && String(b.id) === String(row.invoice_batch_id))
+                                                                                    || String(b.name || '').trim().toUpperCase() === invName
+                                                                                );
+                                                                                return (
+                                                                                    <select
+                                                                                        aria-label={`Pilih batch retur untuk ${row.medicine_name}`}
+                                                                                        disabled={!!row.is_already_returned}
+                                                                                        value={matchedAvail ? String(matchedAvail.id) : '__invoice__'}
+                                                                                        onChange={(e) => selectInvoiceRowBatch(idx, e.target.value)}
+                                                                                        className="w-full min-w-[140px] border border-slate-200 rounded-lg px-1.5 py-1 text-xs font-mono bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                                                                    >
+                                                                                        {(!invInAvail && invName !== '' && invName !== '-') && (
+                                                                                            <option value="__invoice__">
+                                                                                                {row.invoice_batch_number} (Faktur: {Number(row.invoice_current_stock_unit || 0)})
+                                                                                            </option>
+                                                                                        )}
+                                                                                        {avail.map((b) => (
+                                                                                            <option key={b.id} value={String(b.id)}>
+                                                                                                {b.name} (Stok: {b.stock})
+                                                                                            </option>
+                                                                                        ))}
+                                                                                    </select>
+                                                                                );
+                                                                            })() : (
+                                                                                <span className="font-mono text-slate-700 text-[11px]">
+                                                                                    {row.batch_number || '-'}
+                                                                                </span>
+                                                                            )}
+                                                                            {renderBatchShortageWarning(row, idx, true)}
+                                                                        </>
                                                                     ) : (
-                                                                        <input
-                                                                            type="text"
-                                                                            placeholder="No batch..."
-                                                                            value={row.batch_number}
-                                                                            onChange={(e) => updateItemRow(idx, 'batch_number', e.target.value)}
-                                                                            className="w-full border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                                                        />
+                                                                        <div className="space-y-1">
+                                                                            {row.available_batches && row.available_batches.length > 0 && (
+                                                                                <select
+                                                                                    aria-label={`Pilih batch retur untuk ${row.medicine_name}`}
+                                                                                    value={row.batch_id ? String(row.batch_id) : (row.batch_number ? 'custom' : '')}
+                                                                                    onChange={(e) => selectManualRowBatch(idx, e.target.value)}
+                                                                                    className="w-full min-w-[140px] border border-slate-200 rounded-lg px-1.5 py-1 text-xs font-mono bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                                                                >
+                                                                                    <option value="">— Pilih Batch —</option>
+                                                                                    {row.available_batches.map((b) => (
+                                                                                        <option key={b.id} value={String(b.id)}>
+                                                                                            {b.name} ({b.stock})
+                                                                                        </option>
+                                                                                    ))}
+                                                                                    <option value="custom">+ Ketik Manual</option>
+                                                                                </select>
+                                                                            )}
+                                                                            {(!row.available_batches || row.available_batches.length === 0 || !row.batch_id) && (
+                                                                                <input
+                                                                                    type="text"
+                                                                                    placeholder="No batch..."
+                                                                                    value={row.batch_number}
+                                                                                    onChange={(e) => updateItemRow(idx, 'batch_number', e.target.value)}
+                                                                                    className="w-full border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                                                                />
+                                                                            )}
+                                                                            {renderBatchShortageWarning(row, idx, false)}
+                                                                        </div>
                                                                     )}
                                                                 </td>
                                                                 <td className="py-2 px-2">

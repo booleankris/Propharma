@@ -120,6 +120,24 @@
                         </div>
                     </div>
 
+                    {{-- Peringatan Batch Minus & Tombol Offset 1 Klik --}}
+                    <div id="rev_neg_warning_banner" role="status" aria-live="polite"
+                        class="hidden rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div class="space-y-1">
+                                <div class="font-bold text-amber-900 flex items-center gap-1.5">
+                                    <span aria-hidden="true">&#9888;&#65039;</span>
+                                    <span>Batch Bersaldo Minus Terdeteksi &mdash; Perhatikan Total DB Baru</span>
+                                </div>
+                                <p id="rev_neg_warning_text" class="text-[11px] text-amber-800 leading-relaxed"></p>
+                            </div>
+                            <button type="button" id="btn_offset_negative_batches"
+                                class="hidden shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs transition-colors whitespace-nowrap">
+                                Nolkan Batch Minus (Jaga Total Stok)
+                            </button>
+                        </div>
+                    </div>
+
                     {{-- Tabel Batch --}}
                     <div class="rounded-xl border border-slate-200 overflow-hidden">
                         <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-50 border-b border-slate-200">
@@ -198,6 +216,9 @@
                             <div class="flex justify-between border-t border-indigo-200 pt-2">
                                 <span class="font-bold text-indigo-900">Saldo Akhir Kartu Stok:</span>
                                 <strong id="sim_new_ledger" class="text-indigo-900 text-sm">0</strong>
+                            </div>
+                            <div id="sim_delta_warning" role="status" aria-live="polite"
+                                class="hidden mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 leading-snug">
                             </div>
                         </div>
                     </div>
@@ -384,6 +405,28 @@
                     syncBtn.classList.add('hidden');
                 }
 
+                const negBanner = document.getElementById('rev_neg_warning_banner');
+                const negBannerText = document.getElementById('rev_neg_warning_text');
+                const offsetNegBtn = document.getElementById('btn_offset_negative_batches');
+                const hasNegativeBatch = (batches || []).some(b => Number(b.current_qty) < 0);
+                const hasPositiveBatch = (batches || []).some(b => !Boolean(b.is_minus_auto) && Number(b.current_qty) > 0);
+                const totalNegAbs = (batches || []).reduce((acc, b) => acc + (Number(b.current_qty) < 0 ? Math.abs(Number(b.current_qty)) : 0), 0);
+
+                if (hasNegativeBatch && negBanner && negBannerText && offsetNegBtn) {
+                    negBanner.classList.remove('hidden');
+                    if (Number(summary.db_stock) >= 0 && hasPositiveBatch) {
+                        negBannerText.textContent = `Input batch minus terisi default 0. Jika batch positif tidak ikut dikurangi sebesar ${fmtNum(totalNegAbs)}, Total DB Baru akan naik +${fmtNum(totalNegAbs)} menjadi penambahan stok di Kartu Stok. Klik tombol di kanan jika Anda hanya ingin menolkan batch minus agar total tetap ${fmtNum(summary.db_stock)}.`;
+                        offsetNegBtn.textContent = `Nolkan Batch Minus (Jaga Total ${fmtNum(summary.db_stock)})`;
+                        offsetNegBtn.classList.remove('hidden');
+                    } else {
+                        negBannerText.textContent = `Input batch minus terisi default 0, sehingga Total DB Baru akan bertambah +${fmtNum(totalNegAbs)}. Pastikan penambahan stok ini memang sesuai dengan fisik di lokasi aktif atau faktur masuk.`;
+                        offsetNegBtn.classList.add('hidden');
+                    }
+                } else if (negBanner && offsetNegBtn) {
+                    negBanner.classList.add('hidden');
+                    offsetNegBtn.classList.add('hidden');
+                }
+
                 const tbody = document.getElementById('rev_batches_tbody');
                 if (!batches || batches.length === 0) {
                     tbody.innerHTML = '<tr id="rev_empty_batches_row"><td colspan="6" class="px-4 py-5 text-center text-slate-400">Belum ada batch terdaftar di lokasi ini. Klik <strong>+ Tambah Batch</strong> untuk menambahkan batch baru.</td></tr>';
@@ -508,6 +551,23 @@
                 document.getElementById('sim_new_db').textContent = fmtNum(newDbTotal);
                 document.getElementById('sim_ledger_delta').textContent = (ledgerDelta > 0 ? '+' : '') + fmtNum(ledgerDelta);
                 document.getElementById('sim_new_ledger').textContent = fmtNum(newDbTotal);
+
+                const deltaWarnEl = document.getElementById('sim_delta_warning');
+                if (deltaWarnEl) {
+                    const hasNegBatch = (currentData.batches || []).some(b => Number(b.current_qty) < 0);
+                    const dbBefore = Number(currentData.summary.db_stock) || 0;
+                    const disc = Number(currentData.summary.discrepancy) || 0;
+                    if (hasNegBatch && ledgerDelta > 0.0001 && newDbTotal > dbBefore) {
+                        deltaWarnEl.classList.remove('hidden');
+                        deltaWarnEl.textContent = `⚠️ Kartu Stok akan berubah +${fmtNum(ledgerDelta)} karena batch minus dinolkan tanpa mengurangi batch positif. Jika fisik sebenarnya tetap ${fmtNum(dbBefore)}, klik "Nolkan Batch Minus" di atas.`;
+                    } else if (Math.abs(ledgerDelta) > 0.0001 && Math.abs(disc) < 0.0001) {
+                        deltaWarnEl.classList.remove('hidden');
+                        deltaWarnEl.textContent = `⚠️ Total stok akan berubah ${ledgerDelta > 0 ? '+' : ''}${fmtNum(ledgerDelta)} di Kartu Stok meskipun DB dan Saldo sebelumnya sudah klop.`;
+                    } else {
+                        deltaWarnEl.classList.add('hidden');
+                        deltaWarnEl.textContent = '';
+                    }
+                }
             }
 
             document.getElementById('rev_batches_tbody').addEventListener('input', function(e) {
@@ -577,6 +637,48 @@
                 });
             });
 
+            function offsetNegativeBatchesKeepingTotal() {
+                if (!currentData) return;
+                const rows = Array.from(document.querySelectorAll('#rev_batches_tbody tr[data-batch-id]'));
+                let toAbsorb = 0;
+
+                rows.forEach(tr => {
+                    const curr = Math.round(Number(tr.dataset.currentQty) || 0);
+                    if (curr < 0) {
+                        const input = tr.querySelector('.rev-batch-input');
+                        if (input) input.value = 0;
+                        toAbsorb += Math.abs(curr);
+                    } else if (tr.dataset.isMinusAuto !== '1') {
+                        const input = tr.querySelector('.rev-batch-input');
+                        if (input) input.value = curr;
+                    }
+                });
+
+                let remaining = Math.round(toAbsorb);
+                for (const tr of rows) {
+                    if (remaining <= 0) break;
+                    if (tr.dataset.isMinusAuto === '1') continue;
+                    const curr = Math.round(Number(tr.dataset.currentQty) || 0);
+                    if (curr <= 0) continue;
+
+                    const take = Math.min(curr, remaining);
+                    const input = tr.querySelector('.rev-batch-input');
+                    if (input) {
+                        input.value = Math.max(0, Math.round(curr - take));
+                    }
+                    remaining = Math.max(0, remaining - take);
+                }
+
+                recalculateSimulation();
+                iziToast.info({
+                    title: 'Batch Minus Dioffset',
+                    message: 'Batch minus dinolkan dari batch positif agar total stok tetap sama. Periksa simulasi lalu klik Simpan Revisi Stok.',
+                    position: 'topRight',
+                });
+            }
+
+            document.getElementById('btn_offset_negative_batches')?.addEventListener('click', offsetNegativeBatchesKeepingTotal);
+
             document.getElementById('btn_submit_revision').addEventListener('click', function() {
                 if (!currentData) return;
                 const existingRows = Array.from(document.querySelectorAll('#rev_batches_tbody tr[data-batch-id]'));
@@ -625,6 +727,23 @@
                         etalases_id: etalaseEl ? Number(etalaseEl.value) : null,
                         new_qty: newQty,
                     });
+                }
+
+                const existingDeltaSum = batchesPayload.reduce((acc, item) => {
+                    const src = (currentData.batches || []).find(b => Number(b.batch_id) === Number(item.batch_id));
+                    return acc + (item.new_qty - (Number(src?.current_qty) || 0));
+                }, 0);
+                const newDeltaSum = newBatchesPayload.reduce((acc, item) => acc + (Number(item.new_qty) || 0), 0);
+                const dbBefore = Number(currentData.summary.db_stock) || 0;
+                const projectedNewDb = dbBefore + existingDeltaSum + newDeltaSum;
+                const projectedDelta = projectedNewDb - (Number(currentData.summary.ledger_balance) || 0);
+                const hasNegBatch = (currentData.batches || []).some(b => Number(b.current_qty) < 0);
+
+                if (hasNegBatch && projectedDelta > 0.0001 && projectedNewDb > dbBefore) {
+                    const proceed = window.confirm(
+                        `Perhatian: Total stok di Kartu Stok akan bertambah +${fmtNum(projectedDelta)} (menjadi ${fmtNum(projectedNewDb)}) karena batch minus dinolkan tanpa mengurangi batch positif.\n\nKlik OK hanya jika fisik di lokasi memang bertambah. Klik Cancel jika Anda hanya ingin merapikan batch minus agar total tetap ${fmtNum(dbBefore)}.`
+                    );
+                    if (!proceed) return;
                 }
 
                 const btn = this;

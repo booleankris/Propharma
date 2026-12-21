@@ -960,19 +960,74 @@ class PurchaseReturnController extends Controller
         $existingMedIds = $existingReturns->pluck('medicine_id')->filter()->all();
         $existingMedNames = $existingReturns->pluck('medicine_name')->map(fn($n) => strtoupper(trim($n)))->all();
 
+        $medIds = collect($validated['items'])->pluck('medicine_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $medsById = !empty($medIds) ? Medicines::whereIn('id', $medIds)->get()->keyBy('id') : collect();
+        $deductPharmacyId = (int) $activePharmacyId;
+        $availableBatchesByMed = $this->loadAvailablePositiveBatchesMap($medIds, $deductPharmacyId);
+        $plannedQtyPerPosBatch = [];
+
         foreach ($validated['items'] as $it) {
-            $mId = $it['medicine_id'] ?? null;
+            $mId = !empty($it['medicine_id']) ? (int) $it['medicine_id'] : null;
             $mName = strtoupper(trim($it['medicine_name']));
             if (($mId && in_array($mId, $existingMedIds)) || in_array($mName, $existingMedNames)) {
                 $dupMsg = "Obat '{$it['medicine_name']}' sudah pernah di-input retur pada faktur '{$invoiceNumber}'. Dalam 1 faktur, 1 obat hanya bisa dikembalikan 1 kali.";
-                if ($request->wantsJson() || $request->ajax() || $request->isJson() || $request->header('Accept') === 'application/json') {
-                    return response()->json([
-                        'success' => false,
-                        'message' => $dupMsg,
-                        'errors' => ['items' => [$dupMsg]],
-                    ], 422);
+                return $this->jsonOrBackError($request, ['items' => [$dupMsg]], $dupMsg);
+            }
+
+            $med = $mId ? $medsById->get($mId) : null;
+            $batchId = !empty($it['batch_id']) ? (int) $it['batch_id'] : null;
+            $batchName = (!empty($it['batch_number']) && trim((string) $it['batch_number']) !== '-')
+                ? trim((string) $it['batch_number'])
+                : '';
+
+            if ($med && ($batchId || $batchName !== '')) {
+                [, $factor] = $this->resolveReturnItemTypeAndFactor($it, $med);
+                $qtyBase = round((float) $it['qty'] * $factor, 3);
+                $posBatches = collect($availableBatchesByMed[$med->id] ?? []);
+
+                if ($posBatches->isNotEmpty() && $qtyBase > 0) {
+                    $matchedPos = $posBatches->first(function ($b) use ($batchId, $batchName) {
+                        if ($batchId && (int) $b['id'] === $batchId) {
+                            return $batchName === '' || strcasecmp(trim((string) $b['name']), $batchName) === 0;
+                        }
+                        return $batchName !== '' && strcasecmp(trim((string) $b['name']), $batchName) === 0;
+                    });
+
+                    $posKey = $matchedPos ? (int) $matchedPos['id'] : null;
+                    $alreadyPlanned = $posKey ? ($plannedQtyPerPosBatch[$posKey] ?? 0.0) : 0.0;
+                    $selectedStock = $matchedPos ? max(0.0, round((float) $matchedPos['stock'] - $alreadyPlanned, 3)) : 0.0;
+                    if (($selectedStock + 0.0001) < $qtyBase) {
+                        $posAlts = $posBatches->filter(function ($b) use ($matchedPos, $plannedQtyPerPosBatch) {
+                            if ($matchedPos && (int) $b['id'] === (int) $matchedPos['id']) {
+                                return false;
+                            }
+                            $rem = (float) $b['stock'] - ($plannedQtyPerPosBatch[(int) $b['id']] ?? 0.0);
+                            return $rem > 0.0001;
+                        })->map(function ($b) use ($plannedQtyPerPosBatch) {
+                            $b['stock'] = round((float) $b['stock'] - ($plannedQtyPerPosBatch[(int) $b['id']] ?? 0.0), 3);
+                            return $b;
+                        });
+                        $hasEnoughAlt = $posAlts->contains(fn ($b) => ((float) $b['stock'] + 0.0001) >= $qtyBase);
+                        $emptyWithPositiveAlt = ($selectedStock <= 0.0001) && $posAlts->isNotEmpty();
+
+                        if ($posAlts->isNotEmpty() && ($hasEnoughAlt || $emptyWithPositiveAlt)) {
+                            $displayBatch = $batchName !== '' ? $batchName : ($matchedPos['name'] ?? "#{$batchId}");
+                            $stockUnit = $med->unit ?: 'PCS';
+                            $altSummary = $posAlts->take(3)
+                                ->map(fn ($b) => "{$b['name']} (" . $this->formatStockNumber((float) $b['stock']) . " {$stockUnit})")
+                                ->implode(', ');
+                            $selectedStr = $this->formatStockNumber($selectedStock);
+                            $qtyBaseStr = $this->formatStockNumber($qtyBase);
+
+                            $batchMsg = "Stok batch '{$displayBatch}' untuk {$it['medicine_name']} hanya tersisa {$selectedStr} {$stockUnit} (retur {$qtyBaseStr} {$stockUnit}), sedangkan masih ada batch bersaldo positif ({$altSummary}). Pilih batch yang stoknya masih tersedia agar tidak membuat stok batch menjadi minus.";
+                            return $this->jsonOrBackError($request, ['items' => [$batchMsg]], $batchMsg);
+                        }
+                    }
+
+                    if ($posKey) {
+                        $plannedQtyPerPosBatch[$posKey] = round($alreadyPlanned + $qtyBase, 3);
+                    }
                 }
-                return back()->withErrors(['items' => $dupMsg]);
             }
         }
 
@@ -984,7 +1039,7 @@ class PurchaseReturnController extends Controller
         $initialStatus = 'dikonfirmasi';
         $confirmedDate = $todayDate;
 
-        DB::transaction(function () use ($validated, $activePharmacyId, $returnNo, $todayDate, $isFromReceiving, $initialStatus, $confirmedDate) {
+        DB::transaction(function () use ($validated, $activePharmacyId, $returnNo, $todayDate, $isFromReceiving, $initialStatus, $confirmedDate, $medsById) {
             $totalAmount = 0;
             foreach ($validated['items'] as $it) {
                 $subtotal = (float)$it['qty'] * (float)$it['unit_price'];
@@ -1010,28 +1065,8 @@ class PurchaseReturnController extends Controller
 
             foreach ($validated['items'] as $it) {
                 $subtotal = (float)$it['qty'] * (float)$it['unit_price'];
-                $med = !empty($it['medicine_id']) ? Medicines::find($it['medicine_id']) : null;
-                $content = (int) ($med?->content ?: 1);
-                $itUnit = strtoupper(trim((string) ($it['unit'] ?? '')));
-                $medPack = strtoupper(trim((string) ($med?->packaging ?? '')));
-                $medUnit = strtoupper(trim((string) ($med?->unit ?? '')));
-
-                $returType = $it['retur_type'] ?? 'unit';
-                $factor = (int) ($it['stock_unit_factor'] ?? 1);
-
-                if ($returType === 'packaging' && $factor <= 1 && $content > 1) {
-                    $factor = $content;
-                } elseif ($returType === 'unit' && $content > 1) {
-                    if ($itUnit === $medPack || in_array($itUnit, ['BOX', 'DUS', 'PACK', 'KEMASAN'])) {
-                        $returType = 'packaging';
-                        $factor = $content;
-                    } elseif (!empty($itUnit) && $itUnit !== $medUnit && !in_array($itUnit, ['TAB', 'KAPS', 'CAP', 'PCS', 'BTL', 'VIAL', 'AMP', 'TUBE', 'POT', 'SACHET', 'STRIP'])) {
-                        $returType = 'packaging';
-                        $factor = $content;
-                    } else {
-                        $factor = 1;
-                    }
-                }
+                $med = !empty($it['medicine_id']) ? ($medsById->get((int) $it['medicine_id']) ?? Medicines::find($it['medicine_id'])) : null;
+                [$returType, $factor] = $this->resolveReturnItemTypeAndFactor($it, $med);
 
                 $returnItem = PurchaseReturnItem::create([
                     'purchase_return_id' => $purchaseReturn->id,
@@ -1073,6 +1108,63 @@ class PurchaseReturnController extends Controller
         }
 
         return redirect()->back()->with('success', $successMsg);
+    }
+
+    /**
+     * Resolve retur_type dan faktor konversi ke satuan stok dasar untuk item retur.
+     *
+     * @return array{0: string, 1: int}
+     */
+    protected function resolveReturnItemTypeAndFactor(array $it, ?Medicines $med): array
+    {
+        $content = (int) ($med?->content ?: 1);
+        $itUnit = strtoupper(trim((string) ($it['unit'] ?? '')));
+        $medPack = strtoupper(trim((string) ($med?->packaging ?? '')));
+        $medUnit = strtoupper(trim((string) ($med?->unit ?? '')));
+
+        $returType = $it['retur_type'] ?? 'unit';
+        $factor = (int) ($it['stock_unit_factor'] ?? 1);
+
+        if ($returType === 'packaging' && $factor <= 1 && $content > 1) {
+            $factor = $content;
+        } elseif ($returType === 'unit' && $content > 1) {
+            if ($itUnit === $medPack || in_array($itUnit, ['BOX', 'DUS', 'PACK', 'KEMASAN'])) {
+                $returType = 'packaging';
+                $factor = $content;
+            } elseif (!empty($itUnit) && $itUnit !== $medUnit && !in_array($itUnit, ['TAB', 'KAPS', 'CAP', 'PCS', 'BTL', 'VIAL', 'AMP', 'TUBE', 'POT', 'SACHET', 'STRIP'])) {
+                $returType = 'packaging';
+                $factor = $content;
+            } else {
+                $factor = 1;
+            }
+        }
+
+        return [$returType, max(1, $factor)];
+    }
+
+    /**
+     * Kembalikan response error JSON 422 atau redirect back sesuai jenis request.
+     */
+    private function jsonOrBackError(Request $request, array $errors, string $message, int $status = 422)
+    {
+        if ($request->wantsJson() || $request->ajax() || $request->isJson() || $request->header('Accept') === 'application/json') {
+            return response()->json([
+                'success' => false,
+                'message' => $message,
+                'errors' => $errors,
+            ], $status);
+        }
+
+        return back()->withErrors($errors);
+    }
+
+    /**
+     * Format angka stok ringkas untuk pesan error validasi.
+     */
+    private function formatStockNumber(float $value): string
+    {
+        $formatted = number_format($value, 2, '.', '');
+        return str_contains($formatted, '.') ? rtrim(rtrim($formatted, '0'), '.') : $formatted;
     }
 
     /**

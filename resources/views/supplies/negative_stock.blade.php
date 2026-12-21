@@ -492,14 +492,14 @@
                                                 </button>
                                             @endif
                                             @if ($canReviseStock)
-                                                <a href="{{ route('supplies.revision.index', ['medicine_id' => $g['medicine_id']]) }}"
+                                                <a href="{{ route('supplies.revision.index', ['medicine_id' => $g['medicine_id'], 'target_mode' => $g['scope'] === 'batches' ? 'gudang' : 'pelayanan']) }}"
                                                    class="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition">
                                                     Buka Revisi Stok
                                                 </a>
                                             @endif
                                         @else
                                             @if ($canReviseStock)
-                                                <a href="{{ route('supplies.revision.index', ['medicine_id' => $g['medicine_id']]) }}"
+                                                <a href="{{ route('supplies.revision.index', ['medicine_id' => $g['medicine_id'], 'target_mode' => $g['scope'] === 'batches' ? 'gudang' : 'pelayanan']) }}"
                                                    class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold text-center transition shadow-2xs">
                                                     Revisi Stok
                                                 </a>

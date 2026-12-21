@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Http\Controllers\Finance\PurchaseReturnController;
+use App\Http\Controllers\StockRevisionController;
 use App\Models\Batches;
 use App\Models\MedicineTransferItems;
 use App\Models\Medicines;
@@ -173,10 +174,18 @@ class NegativeStockSafeguardsTest extends TestCase
             $table->id();
             $table->string('return_no')->nullable();
             $table->unsignedBigInteger('pharmacy_id')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable();
             $table->unsignedBigInteger('receiving_id')->nullable();
             $table->string('creditor_code')->nullable();
             $table->string('invoice_number')->nullable();
+            $table->string('invoice_date')->nullable();
+            $table->string('received_date')->nullable();
+            $table->decimal('total_amount', 15, 2)->default(0);
             $table->string('status')->default('dikonfirmasi');
+            $table->string('status_date')->nullable();
+            $table->string('confirmed_date')->nullable();
+            $table->text('notes')->nullable();
+            $table->boolean('is_manual')->default(false);
             $table->timestamps();
         });
         Schema::create('purchase_return_items', function (Blueprint $table) {
@@ -185,10 +194,37 @@ class NegativeStockSafeguardsTest extends TestCase
             $table->unsignedBigInteger('medicine_id')->nullable();
             $table->unsignedBigInteger('batch_id')->nullable();
             $table->string('medicine_name')->nullable();
-            $table->decimal('qty', 15, 2)->default(0);
             $table->string('unit')->nullable();
+            $table->string('retur_type')->default('unit');
+            $table->integer('stock_unit_factor')->default(1);
+            $table->string('batch_number')->nullable();
+            $table->string('expired_date')->nullable();
+            $table->decimal('qty', 15, 2)->default(0);
+            $table->decimal('unit_price', 15, 2)->default(0);
+            $table->decimal('subtotal', 15, 2)->default(0);
             $table->string('status')->default('dikonfirmasi');
+            $table->string('status_date')->nullable();
+            $table->string('confirmed_date')->nullable();
             $table->boolean('stock_deducted')->default(true);
+            $table->string('reason')->nullable();
+            $table->string('pickup_date')->nullable();
+            $table->string('deduction_note')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('items_log', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_code')->nullable();
+            $table->string('code')->nullable();
+            $table->string('type')->nullable();
+            $table->unsignedBigInteger('medicine_id')->nullable();
+            $table->decimal('qty', 15, 3)->default(0);
+            $table->decimal('qty_before', 15, 3)->default(0);
+            $table->decimal('qty_after', 15, 3)->default(0);
+            $table->decimal('total', 15, 2)->default(0);
+            $table->string('date')->nullable();
+            $table->integer('status')->default(4);
+            $table->unsignedBigInteger('batches_id')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable();
             $table->timestamps();
         });
     }
@@ -490,5 +526,138 @@ class NegativeStockSafeguardsTest extends TestCase
         $this->assertSame(-10.0, (float) $initMti->fresh()->qty);
         $this->assertSame(17.0, (float) $incomingMti->fresh()->qty);
         $this->assertSame(20.0, (float) $incomingMti->fresh()->original_qty);
+    }
+
+    public function test_purchase_return_store_blocks_empty_batch_when_positive_batch_exists_and_allows_switched_or_only_batch(): void
+    {
+        DB::table('creditors')->insert(['code' => 'PBF-ENS', 'name' => 'ENSEVAL', 'ppn_type' => 'TANPA']);
+        $med = Medicines::create([
+            'code' => '000200060',
+            'name' => 'INTERDOXIN KAPS 100 MG @20',
+            'unit' => 'KAPS',
+            'packaging' => 'BOX',
+            'content' => '20',
+            'raw_price' => 100000,
+            'stock' => 60,
+        ]);
+
+        $emptyBatch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'K0650002',
+            'expired_date' => '2027-01-31',
+            'stock' => 0,
+        ]);
+        $opnBatch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'OPN-20270101',
+            'expired_date' => '2027-01-01',
+            'stock' => 60,
+        ]);
+
+        $controller = app(PurchaseReturnController::class);
+
+        $blockedReq = Request::create('/finance/purchase-returns', 'POST', [
+            'invoice_number' => 'INV-ENS-01',
+            'creditor_code' => 'PBF-ENS',
+            'source' => 'manual',
+            'items' => [[
+                'medicine_id' => $med->id,
+                'batch_id' => $emptyBatch->id,
+                'batch_number' => $emptyBatch->name,
+                'medicine_name' => $med->name,
+                'unit' => 'BOX',
+                'retur_type' => 'packaging',
+                'stock_unit_factor' => 20,
+                'qty' => 3,
+                'unit_price' => 100000,
+            ]],
+        ], [], [], ['HTTP_ACCEPT' => 'application/json']);
+
+        $blockedResp = $controller->store($blockedReq);
+        $this->assertSame(422, $blockedResp->getStatusCode());
+        $this->assertStringContainsString('OPN-20270101', $blockedResp->getData(true)['message']);
+        $this->assertSame(0.0, (float) $emptyBatch->fresh()->stock);
+        $this->assertSame(60.0, (float) $opnBatch->fresh()->stock);
+
+        $okReq = Request::create('/finance/purchase-returns', 'POST', [
+            'invoice_number' => 'INV-ENS-01',
+            'creditor_code' => 'PBF-ENS',
+            'source' => 'manual',
+            'items' => [[
+                'medicine_id' => $med->id,
+                'batch_id' => $opnBatch->id,
+                'batch_number' => $opnBatch->name,
+                'medicine_name' => $med->name,
+                'unit' => 'BOX',
+                'retur_type' => 'packaging',
+                'stock_unit_factor' => 20,
+                'qty' => 3,
+                'unit_price' => 100000,
+            ]],
+        ], [], [], ['HTTP_ACCEPT' => 'application/json']);
+
+        $okResp = $controller->store($okReq);
+        $this->assertSame(200, $okResp->getStatusCode());
+        $this->assertSame(0.0, (float) $opnBatch->fresh()->stock);
+        $this->assertSame(0.0, (float) $emptyBatch->fresh()->stock);
+
+        // When NO other positive batch exists in the branch, returning against the batch is still permitted
+        $onlyMed = Medicines::create([
+            'code' => 'ONLY01',
+            'name' => 'SINGLE BATCH MED',
+            'unit' => 'PCS',
+            'packaging' => 'PCS',
+            'content' => '1',
+            'raw_price' => 5000,
+            'stock' => 0,
+        ]);
+        $onlyBatch = Batches::create([
+            'medicine_id' => $onlyMed->id,
+            'pharmacy_id' => 9,
+            'name' => 'SINGLE-ZERO',
+            'expired_date' => '2027-06-01',
+            'stock' => 0,
+        ]);
+
+        $fallbackReq = Request::create('/finance/purchase-returns', 'POST', [
+            'invoice_number' => 'INV-ENS-02',
+            'creditor_code' => 'PBF-ENS',
+            'source' => 'manual',
+            'items' => [[
+                'medicine_id' => $onlyMed->id,
+                'batch_id' => $onlyBatch->id,
+                'batch_number' => $onlyBatch->name,
+                'medicine_name' => $onlyMed->name,
+                'unit' => 'PCS',
+                'retur_type' => 'unit',
+                'stock_unit_factor' => 1,
+                'qty' => 5,
+                'unit_price' => 5000,
+            ]],
+        ], [], [], ['HTTP_ACCEPT' => 'application/json']);
+
+        $fallbackResp = $controller->store($fallbackReq);
+        $this->assertSame(200, $fallbackResp->getStatusCode());
+        $this->assertSame(-5.0, (float) $onlyBatch->fresh()->stock);
+    }
+
+    public function test_stock_revision_index_honors_target_mode_query_parameter(): void
+    {
+        $controller = app(StockRevisionController::class);
+
+        $pelayananView = $controller->index(Request::create('/supplies/revision', 'GET', [
+            'medicine_id' => 123,
+            'target_mode' => 'pelayanan',
+        ]));
+        $pelayananData = $pelayananView->getData();
+        $this->assertSame('pelayanan', $pelayananData['defaultMode']);
+        $this->assertSame(123, $pelayananData['preselectedMedId']);
+
+        $defaultView = $controller->index(Request::create('/supplies/revision', 'GET', [
+            'medicine_id' => 123,
+        ]));
+        $this->assertSame('gudang', $defaultView->getData()['defaultMode']);
     }
 }
