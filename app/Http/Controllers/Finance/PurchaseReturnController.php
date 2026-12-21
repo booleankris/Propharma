@@ -1928,6 +1928,7 @@ class PurchaseReturnController extends Controller
                     'expired_date' => $isoDate,
                     'expired_date_label' => $isoDate ? Carbon::parse($isoDate)->format('d/m/Y') : ($b->expired_date ? (string) $b->expired_date : '-'),
                     'stock' => round($stockQty, 3),
+                    'has_pharmacy' => $b->pharmacy_id !== null,
                     'is_current' => $currentBatchId !== null && (int) $b->id === $currentBatchId,
                 ];
             })->sort(function ($a, $b) {
@@ -1935,6 +1936,9 @@ class PurchaseReturnController extends Controller
                 $bPos = $b['stock'] > 0 ? 0 : 1;
                 if ($aPos !== $bPos) {
                     return $aPos <=> $bPos;
+                }
+                if ($a['has_pharmacy'] !== $b['has_pharmacy']) {
+                    return $a['has_pharmacy'] ? -1 : 1;
                 }
                 $aEd = $a['expired_date'] ?: '9999-12-31';
                 $bEd = $b['expired_date'] ?: '9999-12-31';
@@ -2044,6 +2048,17 @@ class PurchaseReturnController extends Controller
                 }
             }
 
+            // Jangan menghapus expired_date lama bila user hanya menyimpan field lain tanpa mengganti batch
+            $targetBatchId = array_key_exists('batch_id', $validated) ? ($validated['batch_id'] ? (int) $validated['batch_id'] : null) : $oldBatchId;
+            $sameBatchSelected = ($targetBatchId !== null && $oldBatchId !== null && $targetBatchId === $oldBatchId)
+                || ($targetBatchId === null && $oldBatchId === null && (
+                    !array_key_exists('batch_number', $validated)
+                    || strcasecmp(trim((string) ($validated['batch_number'] ?? '')), trim((string) ($item->batch_number ?? ''))) === 0
+                ));
+            if ($sameBatchSelected && array_key_exists('expired_date', $validated) && empty($validated['expired_date']) && !empty($item->expired_date)) {
+                unset($validated['expired_date']);
+            }
+
             // Terapkan perubahan data item terlebih dahulu sebelum kalkulasi/potong stok
             $item->fill($validated);
 
@@ -2065,6 +2080,7 @@ class PurchaseReturnController extends Controller
 
             // Jika stok sebelumnya sudah dipotong, selaraskan perubahan qty / batch / subtotal ke stok fisik & ItemsLog
             if ($wasDeducted && $med) {
+                $med = Medicines::whereKey($med->id)->lockForUpdate()->first() ?? $med;
                 $newFactor = $this->resolveStockFactor($item, $med);
                 if ($newFactor > 1) {
                     $item->retur_type = 'packaging';
@@ -2119,20 +2135,18 @@ class PurchaseReturnController extends Controller
                 $loggedOldQty = $matchingLog ? (float) $matchingLog->qty : $oldDeductedQty;
                 $deltaQty = $newDeductedQty - $loggedOldQty;
 
-                if ($loggedOldBatchId && $loggedOldBatchId !== $newBatchId) {
-                    $oldBatch = Batches::find($loggedOldBatchId);
-                    if ($oldBatch) {
-                        $oldBatch->increment('stock', $loggedOldQty);
-                        $this->adjustOutletTransferStock($oldBatch, $pharmacyId, $loggedOldQty);
+                if ($loggedOldBatchId !== $newBatchId) {
+                    if ($loggedOldBatchId) {
+                        $oldBatch = Batches::find($loggedOldBatchId);
+                        if ($oldBatch) {
+                            $this->adjustBatchStockSafe($oldBatch, $loggedOldQty);
+                            $this->adjustOutletTransferStock($oldBatch, $pharmacyId, $loggedOldQty);
+                        }
                     }
-                    $newBatch->decrement('stock', $newDeductedQty);
+                    $this->adjustBatchStockSafe($newBatch, -$newDeductedQty);
                     $this->adjustOutletTransferStock($newBatch, $pharmacyId, -$newDeductedQty);
                 } elseif (abs($deltaQty) >= 0.0001) {
-                    if ($deltaQty > 0) {
-                        $newBatch->decrement('stock', $deltaQty);
-                    } else {
-                        $newBatch->increment('stock', abs($deltaQty));
-                    }
+                    $this->adjustBatchStockSafe($newBatch, -$deltaQty);
                     $this->adjustOutletTransferStock($newBatch, $pharmacyId, -$deltaQty);
                 }
 
@@ -2204,6 +2218,25 @@ class PurchaseReturnController extends Controller
         }
 
         return redirect()->back()->with('success', $msg);
+    }
+
+    /**
+     * Tambah/kurangi stok pada baris batch dengan aman (menghindari NULL + qty = NULL atau koma desimal).
+     */
+    protected function adjustBatchStockSafe(Batches $batch, float $delta): void
+    {
+        if (abs($delta) < 0.0001) {
+            return;
+        }
+        $locked = Batches::whereKey($batch->id)->lockForUpdate()->first() ?? $batch;
+        $raw = str_replace(',', '.', trim((string) ($locked->stock ?? '0')));
+        $current = is_numeric($raw) ? (float) $raw : 0.0;
+        $next = round($current + $delta, 3);
+        if (abs($next - round($next)) < 0.0001) {
+            $next = (float) round($next);
+        }
+        $locked->update(['stock' => $next]);
+        $batch->stock = $next;
     }
 
     /**

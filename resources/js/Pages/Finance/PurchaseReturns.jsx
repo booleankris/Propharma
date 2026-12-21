@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Head, router } from '@inertiajs/react';
 import FinanceLayout from './Layouts/FinanceLayout';
 import {
@@ -195,6 +195,8 @@ export default function PurchaseReturns({
     const [editBatchState, setEditBatchState] = useState(null);
     const [editBatchLoading, setEditBatchLoading] = useState(false);
     const [editBatchMode, setEditBatchMode] = useState('select');
+    const [editModalError, setEditModalError] = useState('');
+    const editBatchReqSeqRef = useRef(0);
     const [editItemForm, setEditItemForm] = useState({
         pickup_date: '',
         deduction_note: '',
@@ -533,10 +535,12 @@ export default function PurchaseReturns({
     };
 
     const openEditItemModal = (item) => {
+        const reqSeq = ++editBatchReqSeqRef.current;
         setEditingItem(item);
         setEditBatchState(null);
         setEditBatchLoading(true);
         setEditBatchMode('select');
+        setEditModalError('');
         setEditItemForm({
             pickup_date: item.pickup_date || '',
             deduction_note: item.deduction_note || '',
@@ -560,6 +564,7 @@ export default function PurchaseReturns({
                 return data;
             })
             .then((data) => {
+                if (editBatchReqSeqRef.current !== reqSeq) return;
                 setEditBatchState(data);
                 const batches = Array.isArray(data.batches) ? data.batches : [];
                 if ((!data.current_batch_id && data.current_batch_number) || batches.length === 0) {
@@ -569,25 +574,80 @@ export default function PurchaseReturns({
                 }
             })
             .catch(() => {
+                if (editBatchReqSeqRef.current !== reqSeq) return;
                 setEditBatchMode('custom');
             })
-            .finally(() => setEditBatchLoading(false));
+            .finally(() => {
+                if (editBatchReqSeqRef.current === reqSeq) {
+                    setEditBatchLoading(false);
+                }
+            });
     };
 
     const handleUpdateItemSubmit = (e) => {
         e.preventDefault();
-        const payload = { ...editItemForm };
-        if (editBatchMode === 'custom') {
-            if (!String(payload.batch_number || '').trim()) {
-                alert('Nomor batch manual wajib diisi atau pilih batch yang tersedia.');
+        if (editBatchLoading) return;
+        setEditModalError('');
+
+        const payload = {
+            pickup_date: editItemForm.pickup_date,
+            deduction_note: editItemForm.deduction_note,
+            reason: editItemForm.reason,
+            qty: editItemForm.qty,
+            unit_price: editItemForm.unit_price,
+        };
+
+        const initialBatchId = editBatchState?.current_batch_id ?? editingItem?.batch_id ?? null;
+        const initialBatchNo = String(editBatchState?.current_batch_number ?? editingItem?.batch_number ?? '').trim();
+
+        if (!editBatchState) {
+            // Jika daftar batch gagal dimuat, biarkan mode custom hanya mengirim perubahan batch bila nomornya benar-benar diubah
+            if (editBatchMode === 'custom') {
+                const manualNo = String(editItemForm.batch_number || '').trim();
+                if (!manualNo) {
+                    setEditModalError('Nomor batch manual wajib diisi.');
+                    return;
+                }
+                if (!initialBatchId || manualNo.toUpperCase() !== initialBatchNo.toUpperCase()) {
+                    payload.batch_id = null;
+                    payload.batch_number = manualNo;
+                    if (editItemForm.expired_date) payload.expired_date = editItemForm.expired_date;
+                }
+            }
+        } else if (editBatchMode === 'custom') {
+            const manualNo = String(editItemForm.batch_number || '').trim();
+            if (!manualNo) {
+                setEditModalError('Nomor batch manual wajib diisi atau pilih batch yang tersedia.');
                 return;
             }
-            payload.batch_id = null;
-            payload.batch_number = String(payload.batch_number).trim();
-            payload.expired_date = payload.expired_date || null;
+            const sameAsInitial = initialBatchId && initialBatchNo !== '' && manualNo.toUpperCase() === initialBatchNo.toUpperCase();
+            payload.batch_id = sameAsInitial ? initialBatchId : null;
+            payload.batch_number = manualNo;
+            if (editItemForm.expired_date) {
+                payload.expired_date = editItemForm.expired_date;
+            } else if (!sameAsInitial) {
+                payload.expired_date = null;
+            }
+        } else {
+            const found = (editBatchState.batches || []).find((b) => String(b.id) === String(editItemForm.batch_id));
+            if (found) {
+                payload.batch_id = found.id;
+                payload.batch_number = found.name;
+                const isSameBatch = initialBatchId && String(found.id) === String(initialBatchId);
+                if (!isSameBatch) {
+                    if (found.expired_date) payload.expired_date = found.expired_date;
+                } else if (found.expired_date || editBatchState.current_expired_date) {
+                    payload.expired_date = found.expired_date || editBatchState.current_expired_date;
+                }
+            }
         }
+
         router.put(`/finance/purchase-returns/items/${editingItem.id}`, payload, {
             onSuccess: () => setEditItemModalOpen(false),
+            onError: (errors) => {
+                const msg = errors ? Object.values(errors).flat()[0] : '';
+                if (msg) setEditModalError(msg);
+            },
         });
     };
 
@@ -2074,6 +2134,12 @@ export default function PurchaseReturns({
                                 </div>
                             </div>
 
+                            {editModalError && (
+                                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
+                                    {editModalError}
+                                </div>
+                            )}
+
                             <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
                                 <button
                                     type="button"
@@ -2084,9 +2150,10 @@ export default function PurchaseReturns({
                                 </button>
                                 <button
                                     type="submit"
-                                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow-xs transition-all"
+                                    disabled={editBatchLoading}
+                                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold shadow-xs transition-all"
                                 >
-                                    Simpan Perubahan
+                                    {editBatchLoading ? 'Memuat Batch...' : 'Simpan Perubahan'}
                                 </button>
                             </div>
                         </form>

@@ -30,7 +30,7 @@ class PurchaseReturnStockSyncTest extends TestCase
             $table->string('unit')->default('BTL');
             $table->string('packaging')->nullable();
             $table->integer('content')->default(1);
-            $table->double('stock')->default(0);
+            $table->double('stock')->nullable()->default(0);
             $table->double('raw_price')->default(0);
             $table->timestamps();
             $table->softDeletes();
@@ -42,7 +42,7 @@ class PurchaseReturnStockSyncTest extends TestCase
             $table->unsignedBigInteger('pharmacy_id')->default(1);
             $table->string('name');
             $table->date('expired_date')->nullable();
-            $table->double('stock')->default(0);
+            $table->double('stock')->nullable()->default(0);
             $table->integer('status')->default(1);
             $table->timestamps();
         });
@@ -609,6 +609,199 @@ class PurchaseReturnStockSyncTest extends TestCase
         $this->assertSame('RET-BATCH', $payload['batches'][1]['name']);
         $this->assertSame(-5.0, (float) $payload['batches'][1]['stock']);
         $this->assertTrue($payload['batches'][1]['is_current']);
+    }
+
+    public function test_update_item_preserves_expired_date_finance_payment_and_restores_new_batch_after_switch(): void
+    {
+        $med = Medicines::create([
+            'code' => 'PRES01',
+            'name' => 'OBAT SAFETY CHECK',
+            'unit' => 'TAB',
+            'content' => 1,
+            'stock' => 20,
+        ]);
+
+        $batchOld = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'OLD-B',
+            'expired_date' => '2027-05-01',
+            'stock' => -10,
+            'status' => 1,
+        ]);
+        $batchNew = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'NEW-OPN',
+            'expired_date' => '2027-09-01',
+            'stock' => 30,
+            'status' => 1,
+        ]);
+
+        $pr = PurchaseReturn::create([
+            'return_no' => 'RET-2612/0555',
+            'invoice_number' => 'INV-555',
+            'creditor_code' => 'MSA',
+            'pharmacy_id' => 9,
+            'total_amount' => 100000,
+            'status' => 'sudah_potong',
+            'status_date' => '2026-12-20',
+            'confirmed_date' => '2026-12-20',
+            'is_manual' => false,
+        ]);
+        $item = PurchaseReturnItem::create([
+            'purchase_return_id' => $pr->id,
+            'medicine_id' => $med->id,
+            'batch_id' => $batchOld->id,
+            'medicine_name' => $med->name,
+            'unit' => 'TAB',
+            'batch_number' => 'OLD-B',
+            'expired_date' => '2027-05-01',
+            'qty' => 10,
+            'unit_price' => 10000,
+            'subtotal' => 100000,
+            'status' => 'sudah_potong',
+            'stock_deducted' => true,
+        ]);
+        $log = ItemsLog::create([
+            'transaction_code' => 'RET-2612/0555',
+            'code' => '2612LOG-0555',
+            'type' => 'RT',
+            'medicine_id' => $med->id,
+            'qty' => 10,
+            'qty_before' => 30,
+            'qty_after' => 20,
+            'total' => 100000,
+            'date' => '2026-12-20 10:00:00',
+            'status' => 4,
+            'batches_id' => $batchOld->id,
+        ]);
+        \App\Models\FinancePayment::create([
+            'reference_number' => 'RET-2612/0555-ITEM-' . $item->id,
+            'amount' => 100000,
+        ]);
+
+        $controller = new class extends PurchaseReturnController {
+            public function __construct() {}
+            public function restoreForTest(PurchaseReturnItem $it, string $date): void
+            {
+                $this->restoreStockForItem($it, $date);
+                $it->save();
+            }
+        };
+
+        // 1. Edit non-batch field with expired_date: null -> MUST keep existing expired_date & stock untouched
+        $metaReq = Request::create("/finance/purchase-returns/items/{$item->id}", 'PUT', [
+            'batch_id' => $batchOld->id,
+            'batch_number' => 'OLD-B',
+            'expired_date' => null,
+            'deduction_note' => 'CN-SAFE-555',
+        ]);
+        $metaReq->headers->set('Accept', 'application/json');
+        $this->assertSame(200, $controller->updateItem($metaReq, $item->id)->getStatusCode());
+
+        $this->assertSame('2027-05-01', substr((string) $item->fresh()->expired_date, 0, 10));
+        $this->assertSame(-10.0, (float) $batchOld->fresh()->stock);
+        $this->assertSame(30.0, (float) $batchNew->fresh()->stock);
+        $this->assertSame(20.0, (float) $med->fresh()->stock);
+
+        // 2. Switch batch from OLD-B -> NEW-OPN while status sudah_potong
+        $switchReq = Request::create("/finance/purchase-returns/items/{$item->id}", 'PUT', [
+            'batch_id' => $batchNew->id,
+            'batch_number' => 'NEW-OPN',
+            'expired_date' => '2027-09-01',
+            'qty' => 10,
+            'unit_price' => 10000,
+        ]);
+        $switchReq->headers->set('Accept', 'application/json');
+        $this->assertSame(200, $controller->updateItem($switchReq, $item->id)->getStatusCode());
+
+        $this->assertSame(0.0, (float) $batchOld->fresh()->stock);
+        $this->assertSame(20.0, (float) $batchNew->fresh()->stock);
+        $this->assertSame(20.0, (float) $med->fresh()->stock);
+        $this->assertSame($batchNew->id, (int) $log->fresh()->batches_id);
+        $this->assertSame(100000.0, (float) \App\Models\FinancePayment::where('reference_number', 'RET-2612/0555-ITEM-' . $item->id)->value('amount'));
+
+        // 3. Subsequent restore (barang kembali PMI) MUST restore NEW-OPN (20 -> 30), NOT OLD-B
+        $item->refresh();
+        $controller->restoreForTest($item, '2026-12-21');
+
+        $this->assertSame(0.0, (float) $batchOld->fresh()->stock);
+        $this->assertSame(30.0, (float) $batchNew->fresh()->stock);
+        $this->assertSame(30.0, (float) $med->fresh()->stock);
+        $this->assertFalse((bool) $item->fresh()->stock_deducted);
+    }
+
+    public function test_update_item_handles_null_batch_stock_and_assigns_unbatched_deducted_return(): void
+    {
+        $med = Medicines::create([
+            'code' => 'NULL01',
+            'name' => 'OBAT NULL STOK',
+            'unit' => 'TAB',
+            'content' => 1,
+            'stock' => 10,
+        ]);
+        $nullStockBatch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'NEW-NULL-STK',
+            'expired_date' => '2028-01-01',
+            'stock' => null,
+            'status' => 1,
+        ]);
+        $pr = PurchaseReturn::create([
+            'return_no' => 'RET-2612/0556',
+            'invoice_number' => 'INV-556',
+            'creditor_code' => 'MSA',
+            'pharmacy_id' => 9,
+            'total_amount' => 50000,
+            'status' => 'dikonfirmasi',
+            'is_manual' => true,
+        ]);
+        $item = PurchaseReturnItem::create([
+            'purchase_return_id' => $pr->id,
+            'medicine_id' => $med->id,
+            'batch_id' => null,
+            'medicine_name' => $med->name,
+            'unit' => 'TAB',
+            'batch_number' => '-',
+            'qty' => 5,
+            'unit_price' => 10000,
+            'subtotal' => 50000,
+            'status' => 'dikonfirmasi',
+            'stock_deducted' => true,
+        ]);
+        $log = ItemsLog::create([
+            'transaction_code' => 'RET-2612/0556',
+            'code' => '2612LOG-0556',
+            'type' => 'RT',
+            'medicine_id' => $med->id,
+            'qty' => 5,
+            'qty_before' => 15,
+            'qty_after' => 10,
+            'total' => 50000,
+            'date' => '2026-12-20 10:00:00',
+            'status' => 4,
+            'batches_id' => null,
+        ]);
+
+        $controller = new class extends PurchaseReturnController {
+            public function __construct() {}
+        };
+
+        $req = Request::create("/finance/purchase-returns/items/{$item->id}", 'PUT', [
+            'batch_id' => $nullStockBatch->id,
+            'batch_number' => 'NEW-NULL-STK',
+            'qty' => 5,
+            'unit_price' => 10000,
+        ]);
+        $req->headers->set('Accept', 'application/json');
+        $this->assertSame(200, $controller->updateItem($req, $item->id)->getStatusCode());
+
+        $this->assertSame(-5.0, (float) $nullStockBatch->fresh()->stock);
+        $this->assertSame(10.0, (float) $med->fresh()->stock);
+        $this->assertSame($nullStockBatch->id, (int) $log->fresh()->batches_id);
+        $this->assertSame('2028-01-01', substr((string) $item->fresh()->expired_date, 0, 10));
     }
 
     public function test_resolve_batch_ignores_stale_batch_id_when_batch_number_differs(): void

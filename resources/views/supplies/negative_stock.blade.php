@@ -465,7 +465,7 @@
                                     <div class="flex flex-col items-stretch gap-1.5">
                                         @if (!empty($g['is_return_wrong_batch']))
                                             @if (!empty($canManagePurchaseReturns) && $primaryReturnNo)
-                                                <a href="{{ route('finance.purchaseReturns.index', ['tab' => 'monitoring', 'search' => $primaryReturnNo]) }}"
+                                                <a href="{{ route('finance.purchaseReturns.index', ['tab' => 'monitoring', 'branch' => $g['pharmacy_id'], 'search' => $primaryReturnNo]) }}"
                                                    class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold text-center transition shadow-2xs">
                                                     Perbaiki di Retur
                                                 </a>
@@ -505,7 +505,7 @@
                                                 </a>
                                             @endif
                                             @if (!empty($g['has_return_deduction']) && !empty($canManagePurchaseReturns) && $primaryReturnNo)
-                                                <a href="{{ route('finance.purchaseReturns.index', ['tab' => 'monitoring', 'search' => $primaryReturnNo]) }}"
+                                                <a href="{{ route('finance.purchaseReturns.index', ['tab' => 'monitoring', 'branch' => $g['pharmacy_id'], 'search' => $primaryReturnNo]) }}"
                                                    class="px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-700 hover:bg-amber-50 transition">
                                                     Cek {{ $primaryReturnNo }}
                                                 </a>
