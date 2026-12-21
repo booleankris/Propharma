@@ -506,12 +506,37 @@ class StockLedgerService
             $incomingItem->original_qty = $availableQty;
         }
 
+        $incomingBatch = Batches::find($incomingItem->batches_id);
+        $incomingName = trim((string) ($incomingBatch?->name ?? ''));
+        $incomingNameLower = ($incomingName !== '' && $incomingName !== '-') ? mb_strtolower($incomingName) : '';
+
+        $otherPositiveStock = (float) MedicineTransferItems::join('batches', 'medicine_transfer_items.batches_id', '=', 'batches.id')
+            ->where('batches.medicine_id', $medicineId)
+            ->where('batches.pharmacy_id', $pharmacyId)
+            ->where('medicine_transfer_items.status', 1)
+            ->where('medicine_transfer_items.id', '!=', $incomingItem->id)
+            ->where('medicine_transfer_items.qty', '>', 0)
+            ->where(function ($q) {
+                $q->whereNull('medicine_transfer_items.source_type')
+                    ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
+            })
+            ->sum('medicine_transfer_items.qty');
+
         $negativeItems = MedicineTransferItems::join('batches', 'medicine_transfer_items.batches_id', '=', 'batches.id')
             ->where('batches.medicine_id', $medicineId)
             ->where('batches.pharmacy_id', $pharmacyId)
             ->where('medicine_transfer_items.status', 1)
             ->where('medicine_transfer_items.id', '!=', $incomingItem->id)
             ->where('medicine_transfer_items.qty', '<', 0)
+            ->where(function ($q) use ($incomingNameLower, $otherPositiveStock) {
+                $q->whereRaw("UPPER(TRIM(COALESCE(batches.name, ''))) = 'MINUS-AUTO'");
+                if ($otherPositiveStock <= 0.0001) {
+                    $q->orWhereRaw("UPPER(TRIM(COALESCE(batches.name, ''))) = 'INITIAL_INSERT'");
+                }
+                if ($incomingNameLower !== '') {
+                    $q->orWhereRaw("LOWER(TRIM(COALESCE(batches.name, ''))) = ?", [$incomingNameLower]);
+                }
+            })
             ->where(function ($q) {
                 $q->whereNull('medicine_transfer_items.source_type')
                     ->orWhere('medicine_transfer_items.source_type', '!=', 'retur_gudang');
@@ -587,9 +612,20 @@ class StockLedgerService
             return 0.0;
         }
 
+        $incomingName = trim((string) ($lockedIncoming->name ?? ''));
+        $incomingNameLower = ($incomingName !== '' && $incomingName !== '-') ? mb_strtolower($incomingName) : '';
+
+        // Hanya offset placeholder MINUS-AUTO atau batch lain bernomor sama persis;
+        // jangan menggerogoti batch fisik baru (mis. ED 01/2028) untuk menutup batch lama berbeda (mis. retur salah batch ED 01/2027).
         $candidateBatches = Batches::where('medicine_id', $medicineId)
             ->where('pharmacy_id', $pharmacyId)
             ->where('id', '!=', $lockedIncoming->id)
+            ->where(function ($q) use ($incomingNameLower) {
+                $q->whereRaw("UPPER(TRIM(COALESCE(name, ''))) = 'MINUS-AUTO'");
+                if ($incomingNameLower !== '') {
+                    $q->orWhereRaw("LOWER(TRIM(COALESCE(name, ''))) = ?", [$incomingNameLower]);
+                }
+            })
             ->orderByRaw("CASE WHEN name = 'MINUS-AUTO' THEN 0 ELSE 1 END ASC")
             ->orderByRaw("CASE WHEN expired_date IS NULL OR expired_date = '' THEN 1 ELSE 0 END ASC")
             ->orderBy('expired_date', 'asc')

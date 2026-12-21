@@ -195,10 +195,11 @@ class NegativeStockSafeguardsTest extends TestCase
 
     public function test_settle_negative_warehouse_stock_offsets_zero_sum_and_prioritizes_minus_auto(): void
     {
-        $med = Medicines::create(['code' => '000600107', 'name' => 'CHLORAMFECORT-H CR 10 G', 'unit' => 'TUBE', 'stock' => 6]);
+        $med = Medicines::create(['code' => '000200060', 'name' => 'INTERDOXIN KAPS 100 MG @20', 'unit' => 'KAPS', 'stock' => 16]);
         $minusAuto = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'MINUS-AUTO', 'expired_date' => '2029-01-01', 'stock' => -4]);
-        $negOld = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'F51592J', 'expired_date' => '2027-06-01', 'stock' => -10]);
-        $incoming = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'NEW-2028', 'expired_date' => '2028-06-01', 'stock' => 20]);
+        $opnOld = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'OPN-20270101', 'expired_date' => '2027-01-01', 'stock' => 60]);
+        $wrongReturnNeg = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'K0650002', 'expired_date' => '2027-01-31', 'stock' => -60]);
+        $incoming = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'K065P001', 'expired_date' => '2028-01-31', 'stock' => 20]);
 
         // Unrelated branch negative batch must stay untouched
         $otherBranch = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 2, 'name' => 'BR-NEG', 'stock' => -5]);
@@ -207,11 +208,22 @@ class NegativeStockSafeguardsTest extends TestCase
             return app(StockLedgerService::class)->settleNegativeWarehouseStock($med->id, 9, $incoming, 20);
         });
 
-        $this->assertSame(14.0, $settled);
+        // MINUS-AUTO (-4) is settled, while unrelated real batch K0650002 (-60, ED 2027) is NOT eaten by new K065P001 (ED 2028)
+        $this->assertSame(4.0, $settled);
         $this->assertSame(0.0, (float) $minusAuto->fresh()->stock);
-        $this->assertSame(0.0, (float) $negOld->fresh()->stock);
-        $this->assertSame(6.0, (float) $incoming->fresh()->stock);
+        $this->assertSame(-60.0, (float) $wrongReturnNeg->fresh()->stock);
+        $this->assertSame(60.0, (float) $opnOld->fresh()->stock);
+        $this->assertSame(16.0, (float) $incoming->fresh()->stock);
         $this->assertSame(-5.0, (float) $otherBranch->fresh()->stock);
+
+        // Same batch name arriving later DOES settle K0650002
+        $sameBatchArriving = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 9, 'name' => 'K0650002', 'expired_date' => '2027-01-31 00:00:00', 'stock' => 60]);
+        $settledSame = DB::transaction(function () use ($med, $sameBatchArriving) {
+            return app(StockLedgerService::class)->settleNegativeWarehouseStock($med->id, 9, $sameBatchArriving, 60);
+        });
+        $this->assertSame(60.0, $settledSame);
+        $this->assertSame(0.0, (float) $wrongReturnNeg->fresh()->stock);
+        $this->assertSame(0.0, (float) $sameBatchArriving->fresh()->stock);
 
         // Calling on non-warehouse pharmacy returns 0
         $this->assertSame(0.0, app(StockLedgerService::class)->settleNegativeWarehouseStock($med->id, 2, $incoming, 10));
@@ -452,5 +464,31 @@ class NegativeStockSafeguardsTest extends TestCase
         $this->assertCount(1, $onlyDef['groups']);
         $this->assertTrue($onlyDef['groups'][0]['has_return_deduction']);
         $this->assertFalse($onlyDef['groups'][0]['is_return_wrong_batch']);
+    }
+
+    public function test_settle_negative_counter_stock_protects_new_batch_from_unrelated_negative_real_batches(): void
+    {
+        $med = Medicines::create(['code' => 'CNT01', 'name' => 'INTERDOXIN KAPS 100 MG @20', 'unit' => 'KAPS']);
+        $opnB = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 2, 'name' => 'OPN-20270101', 'expired_date' => '2027-01-01', 'stock' => 0]);
+        $wrongB = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 2, 'name' => 'K0650002', 'expired_date' => '2027-01-31', 'stock' => 0]);
+        $minusB = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 2, 'name' => 'MINUS-AUTO', 'stock' => 0]);
+        $initB = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 2, 'name' => 'INITIAL_INSERT', 'stock' => 0]);
+        $newB = Batches::create(['medicine_id' => $med->id, 'pharmacy_id' => 2, 'name' => 'K065P001', 'expired_date' => '2028-01-31', 'stock' => 0]);
+
+        MedicineTransferItems::create(['batches_id' => $opnB->id, 'qty' => 60, 'status' => 1]);
+        $wrongMti = MedicineTransferItems::create(['batches_id' => $wrongB->id, 'qty' => -60, 'status' => 1]);
+        $minusMti = MedicineTransferItems::create(['batches_id' => $minusB->id, 'qty' => -3, 'status' => 1]);
+        $initMti = MedicineTransferItems::create(['batches_id' => $initB->id, 'qty' => -10, 'status' => 1]);
+        $incomingMti = MedicineTransferItems::create(['batches_id' => $newB->id, 'qty' => 20, 'status' => 1]);
+
+        $settled = DB::transaction(fn () => app(StockLedgerService::class)->settleNegativeCounterStock($med->id, 2, $incomingMti));
+
+        // Only MINUS-AUTO (-3) is offset; wrong real batch K0650002 (-60) and INITIAL_INSERT (-10 alongside positive OPN) are NOT eaten
+        $this->assertSame(3.0, $settled);
+        $this->assertSame(0.0, (float) $minusMti->fresh()->qty);
+        $this->assertSame(-60.0, (float) $wrongMti->fresh()->qty);
+        $this->assertSame(-10.0, (float) $initMti->fresh()->qty);
+        $this->assertSame(17.0, (float) $incomingMti->fresh()->qty);
+        $this->assertSame(20.0, (float) $incomingMti->fresh()->original_qty);
     }
 }
