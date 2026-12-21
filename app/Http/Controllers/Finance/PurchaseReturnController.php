@@ -632,6 +632,10 @@ class PurchaseReturnController extends Controller
 
         $policies = ReturnPolicy::where('creditor_code', $receivingDetail->creditor_code)->get();
 
+        // Preload batch positif lain per obat untuk peringatan & pilihan alih batch saat stok batch faktur kurang
+        $itemMedicineIds = $items->pluck('medicine_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $availableBatchesByMed = $this->loadAvailablePositiveBatchesMap($itemMedicineIds, (int) $pharmacyId);
+
         // Cari obat yang sudah pernah diretur pada faktur penerimaan ini
         $existingReturns = $this->findExistingReturnedItems(
             (int) $receivingDetail->id,
@@ -643,7 +647,7 @@ class PurchaseReturnController extends Controller
         $returnedMedicineIds = $existingReturns->pluck('medicine_id')->filter()->all();
         $returnedMedicineNames = $existingReturns->pluck('medicine_name')->map(fn($n) => strtoupper(trim($n)))->all();
 
-        $itemsWithPolicy = $items->map(function ($it) use ($receivingDetail, $policies, $returnedMedicineIds, $returnedMedicineNames, $outletBatchStocks) {
+        $itemsWithPolicy = $items->map(function ($it) use ($receivingDetail, $policies, $returnedMedicineIds, $returnedMedicineNames, $outletBatchStocks, $availableBatchesByMed) {
             $policy = $this->findReturnPolicy($receivingDetail->creditor_code, $it->factory_id, $it->factory_name, $policies);
             $evaluation = $this->evaluateReturnEligibility($policy, $it->expired_date);
 
@@ -722,6 +726,7 @@ class PurchaseReturnController extends Controller
                 'factory_name' => $it->factory_name,
                 'return_policy' => $evaluation,
                 'is_already_returned' => $isAlreadyReturned,
+                'available_batches' => $availableBatchesByMed[(int) $it->medicine_id] ?? [],
             ];
         });
 
@@ -762,7 +767,10 @@ class PurchaseReturnController extends Controller
         $policies = $creditorCode ? ReturnPolicy::where('creditor_code', $creditorCode)->get() : collect();
         $targetPharmacyId = function_exists('getActivePharmacyId') ? getActivePharmacyId() : 9;
 
-        $results = $medicines->map(function ($m) use ($creditorCode, $policies, $targetPharmacyId) {
+        $medIds = $medicines->pluck('id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $availableBatchesByMed = $this->loadAvailablePositiveBatchesMap($medIds, (int) $targetPharmacyId);
+
+        $results = $medicines->map(function ($m) use ($creditorCode, $policies, $availableBatchesByMed) {
             $factoryName = $m->factory ? $m->factory->name : null;
             $policy = $creditorCode ? $this->findReturnPolicy($creditorCode, $m->factory_id, $factoryName, $policies) : null;
             $evaluation = $this->evaluateReturnEligibility($policy, null);
@@ -780,23 +788,7 @@ class PurchaseReturnController extends Controller
             $currentStockUnit = (float) ($m->stock ?? 0);
             $currentStockPack = $hasPack ? round($currentStockUnit / $content, 2) : $currentStockUnit;
 
-            // Ambil batch obat yang tersedia di cabang ini dengan stok > 0
-            $availableBatches = Batches::where('medicine_id', $m->id)
-                ->where(function ($q) use ($targetPharmacyId) {
-                    $q->where('pharmacy_id', $targetPharmacyId)
-                      ->orWhereNull('pharmacy_id');
-                })
-                ->where('stock', '>', 0)
-                ->orderBy('expired_date', 'asc')
-                ->get(['id', 'name', 'expired_date', 'stock'])
-                ->map(fn($b) => [
-                    'id' => $b->id,
-                    'name' => $b->name,
-                    'expired_date' => $b->expired_date ? Carbon::parse($b->expired_date)->format('Y-m-d') : null,
-                    'stock' => (float) $b->stock,
-                ])
-                ->values()
-                ->all();
+            $availableBatches = $availableBatchesByMed[(int) $m->id] ?? [];
 
             return [
                 'id' => $m->id,
@@ -823,6 +815,88 @@ class PurchaseReturnController extends Controller
         });
 
         return response()->json($results);
+    }
+
+    /**
+     * Ambil daftar batch bersaldo positif (> 0) per medicine_id untuk Gudang (batches.stock)
+     * maupun cabang outlet (agregasi medicine_transfer_items.qty).
+     *
+     * @param array<int> $medicineIds
+     * @return array<int, array<int, array{id: int, name: string, expired_date: ?string, stock: float}>>
+     */
+    protected function loadAvailablePositiveBatchesMap(array $medicineIds, int $pharmacyId): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $medicineIds))));
+        if (empty($ids) || $pharmacyId <= 0) {
+            return [];
+        }
+
+        $isWarehouse = function_exists('isWarehousePharmacy') ? isWarehousePharmacy($pharmacyId) : ($pharmacyId === 9);
+        $map = [];
+
+        if ($isWarehouse) {
+            $rows = Batches::whereIn('medicine_id', $ids)
+                ->where(function ($q) use ($pharmacyId) {
+                    $q->where('pharmacy_id', $pharmacyId)
+                        ->orWhereNull('pharmacy_id');
+                })
+                ->orderByRaw('CASE WHEN expired_date IS NULL THEN 1 ELSE 0 END ASC')
+                ->orderBy('expired_date', 'asc')
+                ->orderBy('id', 'asc')
+                ->get(['id', 'medicine_id', 'name', 'expired_date', 'stock']);
+
+            foreach ($rows as $b) {
+                $qty = (float) str_replace(',', '.', trim((string) ($b->stock ?? '0')));
+                if ($qty <= 0) {
+                    continue;
+                }
+                $map[(int) $b->medicine_id][] = [
+                    'id' => (int) $b->id,
+                    'name' => (string) $b->name,
+                    'expired_date' => $b->expired_date ? Carbon::parse($b->expired_date)->format('Y-m-d') : null,
+                    'stock' => round($qty, 3),
+                ];
+            }
+
+            return $map;
+        }
+
+        if (!Schema::hasTable('medicine_transfer_items')) {
+            return [];
+        }
+
+        $query = DB::table('medicine_transfer_items as mti')
+            ->join('batches as b', 'b.id', '=', 'mti.batches_id')
+            ->whereIn('b.medicine_id', $ids)
+            ->where('b.pharmacy_id', $pharmacyId);
+        if (Schema::hasColumn('medicine_transfer_items', 'status')) {
+            $query->where('mti.status', 1);
+        }
+        if (Schema::hasColumn('medicine_transfer_items', 'source_type')) {
+            $query->where(function ($q) {
+                $q->whereNull('mti.source_type')->orWhere('mti.source_type', '!=', 'retur_gudang');
+            });
+        }
+
+        $rows = $query
+            ->groupBy('b.id', 'b.medicine_id', 'b.name', 'b.expired_date')
+            ->havingRaw('SUM(mti.qty) > 0')
+            ->orderByRaw('CASE WHEN b.expired_date IS NULL THEN 1 ELSE 0 END ASC')
+            ->orderBy('b.expired_date', 'asc')
+            ->orderBy('b.id', 'asc')
+            ->selectRaw('b.id, b.medicine_id, b.name, b.expired_date, SUM(mti.qty) as stock_qty')
+            ->get();
+
+        foreach ($rows as $b) {
+            $map[(int) $b->medicine_id][] = [
+                'id' => (int) $b->id,
+                'name' => (string) $b->name,
+                'expired_date' => $b->expired_date ? Carbon::parse($b->expired_date)->format('Y-m-d') : null,
+                'stock' => round((float) $b->stock_qty, 3),
+            ];
+        }
+
+        return $map;
     }
 
     /**

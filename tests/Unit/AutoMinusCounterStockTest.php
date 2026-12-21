@@ -675,15 +675,16 @@ class AutoMinusCounterStockTest extends TestCase
         [$status] = $this->performBranchSale($medicine, 30);
         $this->assertSame(200, $status);
 
-        // Must decrement existing OPN row, NOT create MINUS-AUTO
+        // Must keep OPN batch at 0 and route the entire shortage (-30) into MINUS-AUTO
         $opnItem->refresh();
-        $this->assertSame(-30.0, (float) $opnItem->qty);
-        $this->assertDatabaseMissing('batches', [
-            'medicine_id' => $medicine->id,
-            'name' => 'MINUS-AUTO',
-        ]);
+        $this->assertSame(0.0, (float) $opnItem->qty);
+        $minusBatch = Batches::where('medicine_id', $medicine->id)->where('name', 'MINUS-AUTO')->first();
+        $this->assertNotNull($minusBatch);
+        $minusItem = MedicineTransferItems::where('batches_id', $minusBatch->id)->first();
+        $this->assertNotNull($minusItem);
+        $this->assertSame(-30.0, (float) $minusItem->qty);
 
-        // Mutasi Masuk +30 must offset OPN-20261012 (-30 -> 0) and incoming MTI (30 -> 0, original_qty = 30)
+        // Mutasi Masuk +30 must offset MINUS-AUTO (-30 -> 0) and incoming MTI (30 -> 0, original_qty = 30)
         $srcBatch = Batches::create([
             'medicine_id' => $medicine->id,
             'pharmacy_id' => 9,
@@ -723,8 +724,10 @@ class AutoMinusCounterStockTest extends TestCase
         $this->assertSame('Semua item diterima.', $accRes->getSession()->get('success'), (string) $accRes->getSession()->get('message'));
 
         $opnItem->refresh();
+        $minusItem->refresh();
         $incomingItem->refresh();
         $this->assertSame(0.0, (float) $opnItem->qty);
+        $this->assertSame(0.0, (float) $minusItem->qty);
         $this->assertSame(0.0, (float) $incomingItem->qty);
         $this->assertSame(30.0, (float) $incomingItem->original_qty);
         $this->assertSame(0, app(StockLedgerService::class)->calculateRealtimeStock($medicine->id, 1, 'counter'));

@@ -3197,6 +3197,12 @@ class ReceivingController extends Controller
                 ]);
             } elseif ($effectiveQtyToAdd > 0) {
                 Batches::where('id', $batch->id)->increment('stock', $effectiveQtyToAdd);
+                app(StockLedgerService::class)->settleNegativeWarehouseStock(
+                    (int) $medicineId,
+                    (int) $pharmacyId,
+                    $batch,
+                    (float) $effectiveQtyToAdd
+                );
             }
 
             $receivingItem = ReceivingItems::create([
@@ -5209,8 +5215,21 @@ class ReceivingController extends Controller
                 Medicines::where('id', $medicineId)->increment('stock', $qty);
             }
 
+            $stockLedger = app(StockLedgerService::class);
+            $isWarehouseForSettlement = isWarehousePharmacy($pharmacyId);
             foreach ($batchIncrements as $batchId => $qty) {
                 Batches::where('id', $batchId)->increment('stock', $qty);
+                if ($isWarehouseForSettlement && $qty > 0) {
+                    $incBatch = Batches::find($batchId);
+                    if ($incBatch) {
+                        $stockLedger->settleNegativeWarehouseStock(
+                            (int) $incBatch->medicine_id,
+                            (int) ($incBatch->pharmacy_id ?? $pharmacyId),
+                            $incBatch,
+                            (float) $qty
+                        );
+                    }
+                }
             }
 
             if (!empty($transferItemsInserts)) {

@@ -1189,6 +1189,7 @@
                         factory_name: it.factory_name || null,
                         return_policy: it.return_policy || null,
                         is_already_returned: Boolean(it.is_already_returned),
+                        available_batches: Array.isArray(it.available_batches) ? it.available_batches : [],
                     }));
                     renderReturnItemsTable();
                 });
@@ -1313,6 +1314,59 @@
             renderReturnItemsTable();
         };
 
+        window.switchReturnItemBatch = function(idx, batchId) {
+            const it = returnItemsData[idx];
+            if (!it) return;
+            const b = (it.available_batches || []).find(x => String(x.id) === String(batchId));
+            if (!b) return;
+            it.batch_id = b.id;
+            it.batch_number = b.name;
+            it.expired_date = b.expired_date || '';
+            it.current_stock_unit = Number(b.stock || 0);
+            it.current_stock_pack = it.content > 1 ? Math.round((Number(b.stock || 0) / it.content) * 100) / 100 : Number(b.stock || 0);
+            renderReturnItemsTable();
+        };
+
+        function buildBatchShortageWarning(it, idx, isInvoiceMode) {
+            if (!it || it.is_already_returned || !it.selected) return '';
+            const avail = Array.isArray(it.available_batches) ? it.available_batches : [];
+            const qty = Number(it.qty) || 0;
+            if (qty <= 0) return '';
+            const factor = (it.retur_type === 'packaging' && it.has_pack) ? (Number(it.content) || 1) : 1;
+            const qtyBase = Math.round(qty * factor * 1000) / 1000;
+            const batchNameNorm = String(it.batch_number || '').trim().toUpperCase();
+            const matched = avail.find(b =>
+                (it.batch_id && String(b.id) === String(it.batch_id))
+                || (batchNameNorm !== '' && batchNameNorm !== '-' && String(b.name || '').trim().toUpperCase() === batchNameNorm)
+            );
+            const selectedBatchStock = matched
+                ? Number(matched.stock || 0)
+                : (isInvoiceMode ? Number(it.current_stock_unit || 0) : 0);
+
+            if (qtyBase <= selectedBatchStock + 0.0001) return '';
+
+            const shortage = Math.round((qtyBase - selectedBatchStock) * 1000) / 1000;
+            const alternatives = avail.filter(b => !matched || String(b.id) !== String(matched.id));
+            const labelBatch = it.batch_number ? escapeHtml(it.batch_number) : 'tanpa batch';
+            const unitLabel = escapeHtml(it.stock_unit || 'PCS');
+
+            const altButtons = alternatives.slice(0, 4).map(b => `
+                <button type="button"
+                        onclick="switchReturnItemBatch(${idx}, ${b.id})"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 font-mono text-[10px] font-bold transition-colors"
+                        title="Alihkan potongan retur ke batch ${escapeHtml(b.name)} (ED: ${b.expired_date ? formatDateDisplay(b.expired_date) : '-'})">
+                    ${escapeHtml(b.name)} (${b.stock})
+                </button>
+            `).join('');
+
+            return `
+                <div class="mt-1.5 p-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-800 leading-snug">
+                    <div class="font-bold">⚠️ Stok batch ${labelBatch} hanya ${selectedBatchStock} ${unitLabel} (kurang ${shortage}) — akan jadi minus!</div>
+                    ${alternatives.length > 0 ? `<div class="mt-1 flex flex-wrap items-center gap-1"><span class="text-amber-700 font-semibold">Batch tersedia:</span>${altButtons}</div>` : `<div class="mt-0.5 text-amber-700">Tidak ada batch positif lain di cabang ini.</div>`}
+                </div>
+            `;
+        }
+
         window.onSelectManualBatch = function(idx, val) {
             const it = returnItemsData[idx];
             if (!it) return;
@@ -1396,6 +1450,7 @@
                             ${isInvoiceMode ? `
                                 <div class="font-mono text-slate-700 font-semibold text-[11px]">${escapeHtml(it.batch_number || '-')}</div>
                                 <div class="text-[10px] text-rose-600 font-bold mt-0.5">ED: ${it.expired_date ? formatDateDisplay(it.expired_date) : '-'}</div>
+                                ${buildBatchShortageWarning(it, idx, true)}
                             ` : `
                                 ${it.available_batches && it.available_batches.length > 0 ? `
                                     <select onchange="onSelectManualBatch(${idx}, this.value)" class="h-7 text-xs w-32 rounded-lg border border-slate-300 px-1 font-mono bg-white block mb-1">
@@ -1406,8 +1461,8 @@
                                 ` : ''}
                                 ${(!it.available_batches || it.available_batches.length === 0 || !it.batch_id) ? `
                                     <input type="text" value="${escapeHtml(it.batch_number)}" placeholder="No Batch"
-                                           oninput="updateItemField(${idx}, 'batch_number', this.value)"
-                                           onchange="updateItemField(${idx}, 'batch_number', this.value)"
+                                           oninput="updateItemField(${idx}, 'batch_number', this.value, false)"
+                                           onchange="updateItemField(${idx}, 'batch_number', this.value, true)"
                                            class="h-7 text-xs w-28 rounded-lg border border-slate-300 px-2 font-mono">
                                     <input type="date" value="${it.expired_date ? it.expired_date.split('T')[0] : ''}"
                                            onchange="updateItemField(${idx}, 'expired_date', this.value)"
@@ -1415,6 +1470,7 @@
                                 ` : `
                                     <div class="text-[10px] text-rose-600 font-bold mt-0.5">ED: ${it.expired_date ? formatDateDisplay(it.expired_date) : '-'}</div>
                                 `}
+                                ${buildBatchShortageWarning(it, idx, false)}
                             `}
                         </td>
                         <td class="p-2.5 text-center">
@@ -1494,7 +1550,7 @@
             renderReturnItemsTable();
         };
 
-        window.updateItemField = function(idx, field, val) {
+        window.updateItemField = function(idx, field, val, shouldRender = true) {
             returnItemsData[idx][field] = val;
             if (field === 'batch_number') {
                 const trimmed = String(val || '').trim().toUpperCase();
@@ -1505,9 +1561,13 @@
                     if (matched.expired_date) {
                         returnItemsData[idx].expired_date = matched.expired_date;
                     }
+                    returnItemsData[idx].current_stock_unit = Number(matched.stock || 0);
                 } else {
                     returnItemsData[idx].batch_id = null;
                 }
+            }
+            if (shouldRender && (field === 'qty' || field === 'batch_number')) {
+                renderReturnItemsTable();
             }
         };
 

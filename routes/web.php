@@ -422,6 +422,13 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
         Route::post('/', [StockRevisionController::class, 'store'])->name('store');
     });
 
+    // Daftar Stok Minus & Rebalance Zero-Sum
+    Route::prefix('stock-negative')->name('supplies.negative.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\NegativeStockController::class, 'index'])->name('index');
+        Route::post('/rebalance', [\App\Http\Controllers\NegativeStockController::class, 'rebalance'])->name('rebalance');
+        Route::post('/rebalance-all', [\App\Http\Controllers\NegativeStockController::class, 'rebalanceAll'])->name('rebalanceAll');
+    });
+
     // Stock Detail
     Route::get('/stock-detail', [SuppliesController::class, 'stockDetail'])->name('supplies.stockDetail');
     Route::get('/getstockdetail', [SuppliesController::class, 'getStockDetail'])->name('supplies.getStockDetail');

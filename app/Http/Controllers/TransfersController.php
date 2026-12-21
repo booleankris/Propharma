@@ -1765,6 +1765,14 @@ class TransfersController extends Controller
             // Return to gudang: increment batches.stock
             $destQtyBefore = $destBatch->stock;
             $destBatch->increment('stock', $item->qty);
+            if (isWarehousePharmacy($destPharmacyId) && $incomingQty > 0) {
+                app(StockLedgerService::class)->settleNegativeWarehouseStock(
+                    (int) $medicine->id,
+                    (int) $destPharmacyId,
+                    $destBatch,
+                    $incomingQty
+                );
+            }
             $destQtyAfter = $destBatch->fresh()->stock;
 
             $itemUpdate = [

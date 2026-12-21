@@ -1773,17 +1773,10 @@ class SalesController extends Controller
                 }
 
                 // 2. Jika stok fisik habis namun sistem mengizinkan minus:
-                //    - Jika sudah ada baris MTI di cabang, potong baris terakhir (atau MINUS-AUTO)
-                //    - Jika cabang belum punya MTI sama sekali, buat/kurangi batch virtual MINUS-AUTO
+                //    - Jangan potong batch fisik/OPN sampai negatif.
+                //    - Selalu tampung seluruh kekurangan qty ke 1 baris virtual MINUS-AUTO per obat × cabang.
                 if ($qty_bought > 0) {
-                    $lastTransfer = $transfers->last();
-                    if ($lastTransfer) {
-                        $deductedQty = (float) $qty_bought;
-                        $lastTransfer->qty -= $qty_bought;
-                        $lastTransfer->save();
-                        $batchDeductions[$lastTransfer->batches_id] = ($batchDeductions[$lastTransfer->batches_id] ?? 0) + $deductedQty;
-                        $qty_bought = 0;
-                    } elseif (!isWarehousePharmacy($pharmacyId)) {
+                    if (!isWarehousePharmacy($pharmacyId)) {
                         $minusItem = app(StockLedgerService::class)->recordNegativeCounterSale(
                             (int) $medicine_id,
                             (int) $pharmacyId,

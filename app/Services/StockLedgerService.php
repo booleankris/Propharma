@@ -560,6 +560,85 @@ class StockLedgerService
     }
 
     /**
+     * Kompensasikan stok batch minus di Gudang (batches.stock) secara zero-sum
+     * saat ada barang masuk (Receiving Gudang / Mutasi Balik ke Gudang).
+     */
+    public function settleNegativeWarehouseStock(
+        int $medicineId,
+        int $pharmacyId,
+        Batches $incomingBatch,
+        float $incomingQty
+    ): float {
+        if (!isWarehousePharmacy($pharmacyId) || $incomingQty <= 0) {
+            return 0.0;
+        }
+
+        // Konsistenkan hirarki lock: kunci baris medicines terlebih dulu.
+        Medicines::whereKey($medicineId)->lockForUpdate()->first();
+
+        $lockedIncoming = Batches::whereKey($incomingBatch->id)->lockForUpdate()->first();
+        if (!$lockedIncoming) {
+            return 0.0;
+        }
+
+        $incomingStock = $this->parseSignedStock($lockedIncoming->stock);
+        $availableQty = min($incomingQty, max(0.0, $incomingStock));
+        if ($availableQty <= 0) {
+            return 0.0;
+        }
+
+        $candidateBatches = Batches::where('medicine_id', $medicineId)
+            ->where('pharmacy_id', $pharmacyId)
+            ->where('id', '!=', $lockedIncoming->id)
+            ->orderByRaw("CASE WHEN name = 'MINUS-AUTO' THEN 0 ELSE 1 END ASC")
+            ->orderByRaw("CASE WHEN expired_date IS NULL OR expired_date = '' THEN 1 ELSE 0 END ASC")
+            ->orderBy('expired_date', 'asc')
+            ->orderBy('id', 'asc')
+            ->lockForUpdate()
+            ->get();
+
+        $negativeBatches = $candidateBatches->filter(fn ($b) => $this->parseSignedStock($b->stock) < -0.0001)->values();
+        if ($negativeBatches->isEmpty()) {
+            return 0.0;
+        }
+
+        $settledTotal = 0.0;
+        foreach ($negativeBatches as $negBatch) {
+            if ($availableQty <= 0) {
+                break;
+            }
+
+            $negStock = $this->parseSignedStock($negBatch->stock);
+            $deficit = abs($negStock);
+            if ($deficit <= 0) {
+                continue;
+            }
+
+            $offset = min($availableQty, $deficit);
+            $newNegStock = $negStock + $offset;
+            $negBatch->stock = abs($newNegStock) < 0.0001 ? 0 : round($newNegStock, 3);
+            $negBatch->save();
+
+            $availableQty -= $offset;
+            $settledTotal += $offset;
+        }
+
+        if ($settledTotal > 0) {
+            $newIncomingStock = $incomingStock - $settledTotal;
+            $lockedIncoming->stock = abs($newIncomingStock) < 0.0001 ? 0 : round($newIncomingStock, 3);
+            $lockedIncoming->save();
+        }
+
+        return round($settledTotal, 3);
+    }
+
+    private function parseSignedStock($value): float
+    {
+        $normalized = str_replace(',', '.', trim((string) ($value ?? '0')));
+        return is_numeric($normalized) ? (float) $normalized : 0.0;
+    }
+
+    /**
      * Bersihkan sisa offset hapus-terima (status = 9, total > 0) untuk obat & apotek yang
      * stok fisiknya dan Kartu Stoknya sudah direkonsiliasi (Stock Opname / Revisi Stok).
      */
