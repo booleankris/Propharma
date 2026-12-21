@@ -53,7 +53,7 @@ class NegativeStockController extends Controller
             'canSwitchBranch' => $canSwitchBranch,
             'selectedPharmacy' => $selectedPharmacy !== null && $selectedPharmacy !== '' ? (string) $selectedPharmacy : (string) $activePharmacyId,
             'scope' => in_array($scope, ['all', 'batches', 'etalase'], true) ? $scope : 'all',
-            'status' => in_array($status, ['all', 'safe', 'deficit', 'return_wrong_batch', 'return_any'], true) ? $status : 'all',
+            'status' => in_array($status, ['all', 'safe', 'other_safe', 'deficit', 'return_wrong_batch', 'return_any'], true) ? $status : 'all',
             'search' => $search,
             'canRebalance' => $this->canRebalance(),
             'canReviseStock' => hasFeatureAccess('supplies.revision', 'General Manager|Koordinator|koordinator|administrator'),

@@ -25,7 +25,7 @@ class NegativeStockService
         string $search = ''
     ): array {
         $scope = in_array($scope, ['all', 'batches', 'etalase'], true) ? $scope : 'all';
-        $status = in_array($status, ['all', 'safe', 'deficit', 'return_wrong_batch', 'return_any'], true) ? $status : 'all';
+        $status = in_array($status, ['all', 'safe', 'other_safe', 'deficit', 'return_wrong_batch', 'return_any'], true) ? $status : 'all';
         $searchLower = mb_strtolower(trim($search));
 
         $groups = [];
@@ -38,11 +38,13 @@ class NegativeStockService
 
         // Tandai grup & batch negatif yang berasal dari pemotongan Retur Beli
         $this->attachPurchaseReturnMarkers($groups);
+        $this->attachRebalancePreviews($groups);
 
         // Hitung summary global dari seluruh grup sesuai cakupan cabang & lokasi (sebelum filter status/search)
         $summary = [
             'total_groups' => count($groups),
             'safe_groups' => 0,
+            'other_safe_groups' => 0,
             'deficit_groups' => 0,
             'warehouse_groups' => 0,
             'etalase_groups' => 0,
@@ -53,6 +55,9 @@ class NegativeStockService
         foreach ($groups as $g) {
             if ($g['classification'] === 'safe') {
                 $summary['safe_groups']++;
+                if (empty($g['is_return_wrong_batch'])) {
+                    $summary['other_safe_groups']++;
+                }
             } else {
                 $summary['deficit_groups']++;
             }
@@ -75,6 +80,10 @@ class NegativeStockService
         $filtered = array_values(array_filter($groups, function (array $g) use ($status, $searchLower) {
             if ($status === 'return_wrong_batch') {
                 if (empty($g['is_return_wrong_batch'])) {
+                    return false;
+                }
+            } elseif ($status === 'other_safe') {
+                if ($g['classification'] !== 'safe' || !empty($g['is_return_wrong_batch'])) {
                     return false;
                 }
             } elseif ($status === 'return_any') {
@@ -395,6 +404,7 @@ class NegativeStockService
                     'batch_id' => isset($row->batch_id) ? (int) $row->batch_id : (int) $row->id,
                     'batch_name' => $batchName,
                     'expired_date' => $row->expired_date ? substr((string) $row->expired_date, 0, 10) : null,
+                    'etalases_id' => !$isBatches && isset($row->etalases_id) && $row->etalases_id !== null ? (int) $row->etalases_id : null,
                     'etalase_name' => $isBatches ? null : ($row->etalase_name ?: (isset($row->etalases_id) && $row->etalases_id ? ('Etalase#' . $row->etalases_id) : null)),
                     'qty' => $qty,
                     'is_minus_auto' => strcasecmp($batchName, 'MINUS-AUTO') === 0,
@@ -532,6 +542,56 @@ class NegativeStockService
                 $g['is_return_wrong_batch'] = ($g['classification'] === 'safe');
                 $g['return_refs'] = array_values($groupRefs);
             }
+        }
+        unset($g);
+    }
+
+    /**
+     * Lampirkan pratinjau hasil perapihan (sebelum -> sesudah) untuk setiap grup bersaldo aman (>= 0)
+     * menggunakan logika computeRebalancePlan yang persis sama dengan eksekusi transaksi.
+     *
+     * @param array<int, array<string, mixed>> $groups
+     */
+    private function attachRebalancePreviews(array &$groups): void
+    {
+        foreach ($groups as &$g) {
+            $g['rebalance_preview'] = [];
+            if (($g['classification'] ?? '') !== 'safe' || empty($g['batches'])) {
+                continue;
+            }
+
+            $scale = ($g['scope'] ?? '') === 'batches' ? self::BATCH_SCALE : self::ETALASE_SCALE;
+            $preferSameEtalase = (($g['scope'] ?? '') === 'etalase');
+
+            $rows = array_map(fn (array $b) => [
+                'id' => (int) $b['id'],
+                'stock_units' => (int) round(((float) $b['qty']) * $scale),
+                'etalases_id' => $b['etalases_id'] ?? null,
+                'label' => (string) ($b['batch_name'] ?: '-'),
+            ], $g['batches']);
+
+            $plan = $this->computeRebalancePlan($rows, $preferSameEtalase);
+            if ($plan === null || empty($plan['updates'])) {
+                continue;
+            }
+
+            $metaById = [];
+            foreach ($g['batches'] as $b) {
+                $metaById[(int) $b['id']] = $b;
+            }
+
+            $preview = [];
+            foreach ($plan['updates'] as $upd) {
+                $orig = $metaById[(int) $upd['id']] ?? [];
+                $preview[] = [
+                    'batch_name' => (string) ($orig['batch_name'] ?? $upd['label']),
+                    'expired_date' => $orig['expired_date'] ?? null,
+                    'etalase_name' => $orig['etalase_name'] ?? null,
+                    'old' => round($upd['old_units'] / $scale, 3),
+                    'new' => round($upd['new_units'] / $scale, 3),
+                ];
+            }
+            $g['rebalance_preview'] = $preview;
         }
         unset($g);
     }

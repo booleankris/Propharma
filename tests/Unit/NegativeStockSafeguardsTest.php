@@ -417,11 +417,24 @@ class NegativeStockSafeguardsTest extends TestCase
             'stock_deducted' => 1,
         ]);
 
+        // 4. Non-return safe group (e.g. sales MINUS-AUTO while OPN stock exists) -> other_safe_groups
+        $medOtherSafe = Medicines::create(['code' => 'OTH01', 'name' => 'OBAT BEDA BATCH NON RETUR', 'unit' => 'TAB']);
+        Batches::create(['medicine_id' => $medOtherSafe->id, 'pharmacy_id' => 9, 'name' => 'MINUS-AUTO', 'stock' => -4]);
+        Batches::create(['medicine_id' => $medOtherSafe->id, 'pharmacy_id' => 9, 'name' => 'OPN-OTH', 'stock' => 10]);
+
         $service = app(NegativeStockService::class);
         $all = $service->getSummaryAndGroups([9], 'batches', 'all', '');
-        $this->assertSame(3, $all['summary']['total_groups']);
+        $this->assertSame(4, $all['summary']['total_groups']);
         $this->assertSame(1, $all['summary']['return_wrong_batch_groups']);
+        $this->assertSame(2, $all['summary']['other_safe_groups']);
+        $this->assertSame(1, $all['summary']['deficit_groups']);
         $this->assertSame(2, $all['summary']['return_any_groups']);
+
+        $onlyOtherSafe = $service->getSummaryAndGroups([9], 'batches', 'other_safe', 'OTH01');
+        $this->assertCount(1, $onlyOtherSafe['groups']);
+        $this->assertNotEmpty($onlyOtherSafe['groups'][0]['rebalance_preview']);
+        $this->assertSame(-4.0, (float) $onlyOtherSafe['groups'][0]['rebalance_preview'][0]['old']);
+        $this->assertSame(0.0, (float) $onlyOtherSafe['groups'][0]['rebalance_preview'][0]['new']);
 
         $onlyWrong = $service->getSummaryAndGroups([9], 'batches', 'return_wrong_batch', 'RET-2612/0047');
         $this->assertCount(1, $onlyWrong['groups']);
@@ -430,6 +443,7 @@ class NegativeStockSafeguardsTest extends TestCase
         $this->assertTrue($g['is_return_wrong_batch']);
         $this->assertTrue($g['has_return_deduction']);
         $this->assertSame('RET-2612/0047', $g['return_refs'][0]['return_no']);
+        $this->assertCount(2, $g['rebalance_preview']);
 
         $negChip = collect($g['batches'])->firstWhere('batch_name', 'TK0SNA53241');
         $this->assertNotEmpty($negChip['return_refs']);
