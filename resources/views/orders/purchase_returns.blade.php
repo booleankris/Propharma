@@ -288,6 +288,7 @@
 
             {{-- ─── Data Table Container ─── --}}
             <div id="monitoringTableContainer" class="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+                <div id="monitoringItemsJson" class="hidden" aria-hidden="true">{{ json_encode($items->items()) }}</div>
                 <div class="overflow-x-auto">
                     <table class="w-full text-left border-collapse">
                         <thead>
@@ -409,7 +410,7 @@
                                                 <button type="button"
                                                         onclick="openEditItemModalById({{ $it->id }})"
                                                         class="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-white transition-all"
-                                                        title="Edit Rincian">
+                                                        title="Edit Rincian / Ganti Batch">
                                                     <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                                                         <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                                     </svg>
@@ -887,11 +888,36 @@
                 <div id="edit_batch_info" class="text-[11px] text-slate-500 mt-0.5"></div>
             </div>
 
+            {{-- Batch pemotong stok --}}
+            <div class="p-3 rounded-2xl border border-blue-200 bg-blue-50/40 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <label for="edit_batch_select" class="block font-bold text-slate-800">Batch Pemotong Stok</label>
+                    <span id="edit_stock_deducted_badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold"></span>
+                </div>
+                <select id="edit_batch_select" onchange="onEditBatchSelectChange(this.value)"
+                        class="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-500">
+                    <option value="">Memuat daftar batch...</option>
+                </select>
+                <div id="edit_batch_manual_fields" class="hidden grid grid-cols-2 gap-2 pt-0.5">
+                    <div>
+                        <label for="edit_batch_number" class="block text-[10px] font-bold text-slate-600 mb-1">No. Batch Manual</label>
+                        <input type="text" id="edit_batch_number" oninput="renderEditBatchPreview()" placeholder="Masukkan no batch..."
+                               class="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 font-mono text-xs">
+                    </div>
+                    <div>
+                        <label for="edit_expired_date" class="block text-[10px] font-bold text-slate-600 mb-1">ED</label>
+                        <input type="date" id="edit_expired_date"
+                               class="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs">
+                    </div>
+                </div>
+                <div id="edit_batch_preview" class="hidden text-[11px] leading-snug rounded-xl px-2.5 py-2 border"></div>
+            </div>
+
             <div class="grid grid-cols-2 gap-3">
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Qty Retur</label>
                     <div class="flex items-center gap-1.5">
-                        <input type="number" step="any" min="0.01" id="edit_qty" required class="w-full h-10 rounded-xl border border-slate-300 px-3 font-bold text-blue-700">
+                        <input type="number" step="any" min="0.01" id="edit_qty" required oninput="renderEditBatchPreview()" class="w-full h-10 rounded-xl border border-slate-300 px-3 font-bold text-blue-700">
                         <span id="edit_unit_label" class="text-xs font-semibold text-slate-500">PCS</span>
                     </div>
                 </div>
@@ -1008,6 +1034,14 @@
                     const newTable = doc.getElementById('monitoringTableContainer');
                     if (newTable && tableContainer) {
                         tableContainer.innerHTML = newTable.innerHTML;
+                        const jsonEl = tableContainer.querySelector('#monitoringItemsJson');
+                        if (jsonEl) {
+                            try {
+                                window.monitoringItems = JSON.parse(jsonEl.textContent || '[]');
+                            } catch (e) {
+                                console.error('Failed to sync monitoring items:', e);
+                            }
+                        }
                     }
                     const newCards = doc.getElementById('monitoringSummaryCards');
                     const oldCards = document.getElementById('monitoringSummaryCards');
@@ -1811,7 +1845,110 @@
         };
 
         // Modal Edit Item
+        let editItemBatchState = null;
+
+        function formatQtyTrim(val) {
+            const n = Math.round((Number(val) || 0) * 1000) / 1000;
+            return String(n);
+        }
+
+        window.onEditBatchSelectChange = function(val) {
+            const manualBox = document.getElementById('edit_batch_manual_fields');
+            const batchInput = document.getElementById('edit_batch_number');
+            const edInput = document.getElementById('edit_expired_date');
+
+            if (val === 'custom') {
+                if (manualBox) manualBox.classList.remove('hidden');
+                if (batchInput && !batchInput.value && editItemBatchState) {
+                    batchInput.value = '';
+                }
+            } else {
+                if (manualBox) manualBox.classList.add('hidden');
+                const found = (editItemBatchState?.batches || []).find(b => String(b.id) === String(val));
+                if (found) {
+                    if (batchInput) batchInput.value = found.name || '';
+                    if (edInput) edInput.value = found.expired_date || '';
+                }
+            }
+            renderEditBatchPreview();
+        };
+
+        window.renderEditBatchPreview = function() {
+            const previewEl = document.getElementById('edit_batch_preview');
+            if (!previewEl || !editItemBatchState) return;
+
+            const sel = document.getElementById('edit_batch_select');
+            const selVal = sel ? sel.value : '';
+            const qtyInput = parseFloat(document.getElementById('edit_qty')?.value || '0') || 0;
+            const factor = Number(editItemBatchState.stock_unit_factor || 1);
+            const newDeductedQty = Math.round(qtyInput * factor * 1000) / 1000;
+            const oldDeductedQty = Number(editItemBatchState.current_deducted_qty || 0);
+            const unitLabel = escapeHtml(editItemBatchState.stock_unit || 'PCS');
+            const stockDeducted = Boolean(editItemBatchState.stock_deducted);
+            const currentBatch = (editItemBatchState.batches || []).find(b => b.is_current);
+            const selectedBatch = (selVal && selVal !== 'custom')
+                ? (editItemBatchState.batches || []).find(b => String(b.id) === String(selVal))
+                : null;
+            const manualBatchNo = (document.getElementById('edit_batch_number')?.value || '').trim();
+
+            if (selVal === 'custom' && !manualBatchNo) {
+                previewEl.className = 'text-[11px] leading-snug rounded-xl px-2.5 py-2 border bg-amber-50 border-amber-200 text-amber-800';
+                previewEl.innerHTML = 'Isi nomor batch baru atau pilih batch yang tersedia di dropdown.';
+                return;
+            }
+
+            const lines = [];
+            let isNegativeWarning = false;
+
+            if (selectedBatch) {
+                const isSameBatch = currentBatch && String(currentBatch.id) === String(selectedBatch.id);
+                const newStockAfter = isSameBatch
+                    ? Math.round((Number(selectedBatch.stock) + (stockDeducted ? oldDeductedQty - newDeductedQty : -newDeductedQty)) * 1000) / 1000
+                    : Math.round((Number(selectedBatch.stock) - newDeductedQty) * 1000) / 1000;
+
+                if (stockDeducted && currentBatch && !isSameBatch) {
+                    const oldStockAfter = Math.round((Number(currentBatch.stock) + oldDeductedQty) * 1000) / 1000;
+                    lines.push(
+                        `<div>Saat disimpan: <span class="font-mono font-bold">${escapeHtml(currentBatch.name)}</span> (${formatQtyTrim(currentBatch.stock)} → <b>${formatQtyTrim(oldStockAfter)}</b>) dipulihkan, lalu <span class="font-mono font-bold">${escapeHtml(selectedBatch.name)}</span> (${formatQtyTrim(selectedBatch.stock)} → <b>${formatQtyTrim(newStockAfter)}</b> ${unitLabel}) dipotong.</div>`
+                    );
+                } else if (stockDeducted && isSameBatch) {
+                    lines.push(
+                        `<div>Batch tetap <span class="font-mono font-bold">${escapeHtml(selectedBatch.name)}</span> • Proyeksi stok: ${formatQtyTrim(selectedBatch.stock)} → <b>${formatQtyTrim(newStockAfter)}</b> ${unitLabel}.</div>`
+                    );
+                } else {
+                    lines.push(
+                        `<div>Stok belum dipotong. Jika dikonfirmasi nanti, akan memotong <span class="font-mono font-bold">${escapeHtml(selectedBatch.name)}</span> (${formatQtyTrim(selectedBatch.stock)} → <b>${formatQtyTrim(newStockAfter)}</b> ${unitLabel}).</div>`
+                    );
+                }
+
+                if (newStockAfter < -0.0001) {
+                    isNegativeWarning = true;
+                    lines.push(`<div class="font-bold mt-1">⚠️ Setelah dipotong, stok batch ${escapeHtml(selectedBatch.name)} akan menjadi minus (${formatQtyTrim(newStockAfter)} ${unitLabel}).</div>`);
+                }
+            } else if (selVal === 'custom' && manualBatchNo) {
+                const afterVal = Math.round((0 - newDeductedQty) * 1000) / 1000;
+                isNegativeWarning = stockDeducted;
+                lines.push(
+                    stockDeducted
+                        ? `<div>⚠️ Batch manual <span class="font-mono font-bold">${escapeHtml(manualBatchNo)}</span> akan dipotong ${formatQtyTrim(newDeductedQty)} ${unitLabel} (batch baru mulai dari 0 → ${formatQtyTrim(afterVal)}).</div>`
+                        : `<div>Batch manual <span class="font-mono font-bold">${escapeHtml(manualBatchNo)}</span> akan disimpan.</div>`
+                );
+            }
+
+            if (lines.length === 0) {
+                previewEl.classList.add('hidden');
+                previewEl.innerHTML = '';
+                return;
+            }
+
+            previewEl.className = isNegativeWarning
+                ? 'text-[11px] leading-snug rounded-xl px-2.5 py-2 border bg-amber-50 border-amber-200 text-amber-800'
+                : 'text-[11px] leading-snug rounded-xl px-2.5 py-2 border bg-emerald-50 border-emerald-200 text-emerald-800';
+            previewEl.innerHTML = lines.join('');
+        };
+
         window.openEditItemModal = function(it) {
+            editItemBatchState = null;
             document.getElementById('edit_item_id').value = it.id;
             const medNameEl = document.getElementById('edit_medicine_name');
             if (medNameEl) medNameEl.innerText = it.medicine_name || '-';
@@ -1819,6 +1956,32 @@
             if (batchInfoEl) batchInfoEl.innerText = `Batch: ${it.batch_number || '-'} | ED: ${it.formatted_expired_date || (it.expired_date ? formatDateDisplay(it.expired_date) : '-')}`;
             const unitLabelEl = document.getElementById('edit_unit_label');
             if (unitLabelEl) unitLabelEl.innerText = it.unit || 'PCS';
+
+            const badgeEl = document.getElementById('edit_stock_deducted_badge');
+            if (badgeEl) {
+                badgeEl.classList.remove('hidden', 'bg-emerald-100', 'text-emerald-700', 'bg-amber-100', 'text-amber-700');
+                if (it.stock_deducted) {
+                    badgeEl.classList.add('bg-emerald-100', 'text-emerald-700');
+                    badgeEl.innerText = 'Stok Sudah Dipotong';
+                } else {
+                    badgeEl.classList.add('bg-amber-100', 'text-amber-700');
+                    badgeEl.innerText = 'Belum Dipotong';
+                }
+            }
+
+            const batchSelect = document.getElementById('edit_batch_select');
+            const manualBox = document.getElementById('edit_batch_manual_fields');
+            const batchInput = document.getElementById('edit_batch_number');
+            const edInput = document.getElementById('edit_expired_date');
+            const previewEl = document.getElementById('edit_batch_preview');
+            if (batchSelect) batchSelect.innerHTML = '<option value="">Memuat daftar batch...</option>';
+            if (manualBox) manualBox.classList.add('hidden');
+            if (batchInput) batchInput.value = it.batch_number || '';
+            if (edInput) edInput.value = it.expired_date ? String(it.expired_date).split('T')[0] : '';
+            if (previewEl) {
+                previewEl.classList.add('hidden');
+                previewEl.innerHTML = '';
+            }
 
             document.getElementById('edit_qty').value = it.qty;
             document.getElementById('edit_unit_price').value = it.unit_price;
@@ -1829,9 +1992,62 @@
             const m = document.getElementById('editItemModal');
             m.classList.remove('hidden');
             m.classList.add('flex');
+
+            const requestedId = it.id;
+            fetch(`{{ url('/finance/purchase-returns/items') }}/${it.id}/batches`, {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+            })
+            .then(async res => {
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    throw new Error(data.message || 'Gagal memuat daftar batch.');
+                }
+                return data;
+            })
+            .then(data => {
+                if (String(document.getElementById('edit_item_id')?.value) !== String(requestedId)) {
+                    return;
+                }
+                editItemBatchState = data;
+                if (!batchSelect) return;
+
+                const batches = Array.isArray(data.batches) ? data.batches : [];
+                const unitLabel = data.stock_unit || 'PCS';
+                const currentId = data.current_batch_id ? String(data.current_batch_id) : '';
+
+                const opts = batches.map(b => {
+                    const tag = b.is_current ? ' [Saat ini]' : '';
+                    const stockTxt = `Stok: ${formatQtyTrim(b.stock)} ${unitLabel}`;
+                    return `<option value="${b.id}" ${String(b.id) === currentId ? 'selected' : ''}>${escapeHtml(b.name)} — ED: ${escapeHtml(b.expired_date_label || '-')} (${escapeHtml(stockTxt)})${tag}</option>`;
+                });
+                opts.push('<option value="custom">+ Ketik Nomor Batch Manual</option>');
+
+                batchSelect.innerHTML = opts.join('');
+                if (!currentId && data.current_batch_number) {
+                    batchSelect.value = 'custom';
+                    if (manualBox) manualBox.classList.remove('hidden');
+                    if (batchInput) batchInput.value = data.current_batch_number;
+                    if (edInput) edInput.value = data.current_expired_date || '';
+                } else if (batches.length === 0) {
+                    batchSelect.value = 'custom';
+                    if (manualBox) manualBox.classList.remove('hidden');
+                }
+                renderEditBatchPreview();
+            })
+            .catch(err => {
+                if (batchSelect) {
+                    batchSelect.innerHTML = '<option value="custom">+ Ketik Nomor Batch Manual</option>';
+                    if (manualBox) manualBox.classList.remove('hidden');
+                }
+                if (previewEl) {
+                    previewEl.className = 'text-[11px] leading-snug rounded-xl px-2.5 py-2 border bg-amber-50 border-amber-200 text-amber-800';
+                    previewEl.innerText = err.message || 'Daftar batch gagal dimuat. Anda tetap dapat mengetik batch manual.';
+                }
+            });
         };
 
         window.closeEditItemModal = function() {
+            editItemBatchState = null;
             const m = document.getElementById('editItemModal');
             m.classList.add('hidden');
             m.classList.remove('flex');
@@ -1848,6 +2064,27 @@
                 deduction_note: document.getElementById('edit_deduction_note').value,
             };
 
+            const batchSelect = document.getElementById('edit_batch_select');
+            const selVal = batchSelect ? batchSelect.value : '';
+            if (selVal === 'custom') {
+                const manualBatchNo = (document.getElementById('edit_batch_number')?.value || '').trim();
+                if (!manualBatchNo) {
+                    iziToast.warning({ title: 'Peringatan', message: 'Nomor batch manual wajib diisi atau pilih batch yang tersedia.' });
+                    return;
+                }
+                payload.batch_id = null;
+                payload.batch_number = manualBatchNo;
+                const manualEd = document.getElementById('edit_expired_date')?.value || '';
+                payload.expired_date = manualEd || null;
+            } else if (selVal && editItemBatchState) {
+                const found = (editItemBatchState.batches || []).find(b => String(b.id) === String(selVal));
+                if (found) {
+                    payload.batch_id = found.id;
+                    payload.batch_number = found.name;
+                    payload.expired_date = found.expired_date || null;
+                }
+            }
+
             fetch(`{{ url('/finance/purchase-returns/items') }}/${id}`, {
                 method: 'PUT',
                 headers: {
@@ -1861,7 +2098,8 @@
             .then(async (res) => {
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
-                    throw new Error(data.message || 'Gagal memperbarui rincian retur.');
+                    const validationMsg = data?.errors ? Object.values(data.errors).flat()[0] : null;
+                    throw new Error(validationMsg || data.message || 'Gagal memperbarui rincian retur.');
                 }
                 closeEditItemModal();
                 iziToast.success({ title: 'Berhasil', message: data.message || 'Rincian retur berhasil diperbarui.' });

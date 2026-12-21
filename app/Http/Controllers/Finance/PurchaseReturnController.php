@@ -1851,6 +1851,124 @@ class PurchaseReturnController extends Controller
     }
 
     /**
+     * Normalisasi tanggal ED batch agar aman dipakai pada input type="date" & validasi date.
+     */
+    protected function normalizeBatchIsoDate($rawDate): ?string
+    {
+        if (empty($rawDate)) {
+            return null;
+        }
+        $str = trim((string) $rawDate);
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $str, $m)) {
+            return null;
+        }
+        $year = (int) $m[1];
+        $month = (int) $m[2];
+        $day = (int) $m[3];
+        if ($year < 1970 || $year > 2100 || !checkdate($month, $day, $year)) {
+            return null;
+        }
+        return sprintf('%04d-%02d-%02d', $year, $month, $day);
+    }
+
+    /**
+     * Ambil daftar seluruh batch milik obat & cabang dari suatu item retur
+     * (untuk dropdown edit batch langsung di modal Edit Rincian Item Retur).
+     */
+    public function getItemBatches($id)
+    {
+        $item = PurchaseReturnItem::with(['purchaseReturn', 'medicine'])->findOrFail($id);
+        $parent = $item->purchaseReturn;
+        $med = $item->medicine ?: ($item->medicine_id ? Medicines::find($item->medicine_id) : null);
+        $pharmacyId = (int) ($parent?->pharmacy_id ?: (function_exists('getActivePharmacyId') ? getActivePharmacyId() : 9));
+        $isWarehouse = function_exists('isWarehousePharmacy') ? isWarehousePharmacy($pharmacyId) : ($pharmacyId === 9);
+        $factor = $med ? $this->resolveStockFactor($item, $med) : max(1, (int) ($item->stock_unit_factor ?: 1));
+        $currentBatchId = $item->batch_id ? (int) $item->batch_id : null;
+
+        $batches = [];
+        if ($med) {
+            $batchModels = Batches::where('medicine_id', $med->id)
+                ->where(function ($q) use ($pharmacyId, $isWarehouse, $currentBatchId) {
+                    $q->where('pharmacy_id', $pharmacyId);
+                    if ($isWarehouse) {
+                        $q->orWhereNull('pharmacy_id');
+                    }
+                    if ($currentBatchId) {
+                        $q->orWhere('id', $currentBatchId);
+                    }
+                })
+                ->get(['id', 'medicine_id', 'pharmacy_id', 'name', 'expired_date', 'stock']);
+
+            $outletStocks = collect();
+            if (!$isWarehouse && $batchModels->isNotEmpty() && Schema::hasTable('medicine_transfer_items')) {
+                $transferQuery = DB::table('medicine_transfer_items')
+                    ->whereIn('batches_id', $batchModels->pluck('id')->all());
+                if (Schema::hasColumn('medicine_transfer_items', 'status')) {
+                    $transferQuery->where('status', 1);
+                }
+                if (Schema::hasColumn('medicine_transfer_items', 'source_type')) {
+                    $transferQuery->where(function ($q) {
+                        $q->whereNull('source_type')->orWhere('source_type', '!=', 'retur_gudang');
+                    });
+                }
+                $outletStocks = $transferQuery
+                    ->groupBy('batches_id')
+                    ->selectRaw('batches_id, SUM(qty) as transfer_stock')
+                    ->pluck('transfer_stock', 'batches_id');
+            }
+
+            $batches = $batchModels->map(function ($b) use ($isWarehouse, $outletStocks, $currentBatchId) {
+                $stockQty = $isWarehouse
+                    ? (float) str_replace(',', '.', trim((string) ($b->stock ?? '0')))
+                    : (float) ($outletStocks->get($b->id, 0));
+                $isoDate = $this->normalizeBatchIsoDate($b->expired_date);
+                return [
+                    'id' => (int) $b->id,
+                    'name' => (string) $b->name,
+                    'expired_date' => $isoDate,
+                    'expired_date_label' => $isoDate ? Carbon::parse($isoDate)->format('d/m/Y') : ($b->expired_date ? (string) $b->expired_date : '-'),
+                    'stock' => round($stockQty, 3),
+                    'is_current' => $currentBatchId !== null && (int) $b->id === $currentBatchId,
+                ];
+            })->sort(function ($a, $b) {
+                $aPos = $a['stock'] > 0 ? 0 : 1;
+                $bPos = $b['stock'] > 0 ? 0 : 1;
+                if ($aPos !== $bPos) {
+                    return $aPos <=> $bPos;
+                }
+                $aEd = $a['expired_date'] ?: '9999-12-31';
+                $bEd = $b['expired_date'] ?: '9999-12-31';
+                if ($aEd !== $bEd) {
+                    return strcmp($aEd, $bEd);
+                }
+                return $a['id'] <=> $b['id'];
+            })->values()->all();
+        }
+
+        return response()->json([
+            'success' => true,
+            'item_id' => (int) $item->id,
+            'medicine_id' => $med ? (int) $med->id : null,
+            'medicine_name' => (string) $item->medicine_name,
+            'pharmacy_id' => $pharmacyId,
+            'is_warehouse' => $isWarehouse,
+            'stock_deducted' => (bool) $item->stock_deducted,
+            'retur_type' => (string) ($item->retur_type ?: ($factor > 1 ? 'packaging' : 'unit')),
+            'stock_unit_factor' => $factor,
+            'unit' => (string) ($item->unit ?: 'PCS'),
+            'stock_unit' => (string) ($med?->unit ?: $item->unit ?: 'PCS'),
+            'packaging' => (string) ($med?->packaging ?: 'BOX'),
+            'content' => (int) ($med?->content ?: 1),
+            'current_qty' => (float) $item->qty,
+            'current_deducted_qty' => round((float) $item->qty * $factor, 3),
+            'current_batch_id' => $currentBatchId,
+            'current_batch_number' => (string) ($item->batch_number ?: ''),
+            'current_expired_date' => $this->normalizeBatchIsoDate($item->expired_date),
+            'batches' => $batches,
+        ]);
+    }
+
+    /**
      * Update status item retur (misal update tanggal diambil, qty, harga, batch, atau potong tagihan langsung di tabel)
      * serta menyelaraskan stok fisik (medicines & batches), Kartu Stok (ItemsLog), dan potongan tagihan (FinancePayment).
      */
@@ -1868,6 +1986,40 @@ class PurchaseReturnController extends Controller
             'batch_id' => 'nullable|integer',
             'expired_date' => 'nullable|date',
         ]);
+
+        if (!empty($validated['batch_id'])) {
+            $parentPharmacyId = (int) ($item->purchaseReturn?->pharmacy_id ?: (function_exists('getActivePharmacyId') ? getActivePharmacyId() : 9));
+            $isWarehouse = function_exists('isWarehousePharmacy') ? isWarehousePharmacy($parentPharmacyId) : ($parentPharmacyId === 9);
+            $candidate = Batches::find($validated['batch_id']);
+            $validMedicine = $candidate && (!$item->medicine_id || (int) $candidate->medicine_id === (int) $item->medicine_id);
+            $validPharmacy = $candidate && (
+                $candidate->pharmacy_id === null
+                || (int) $candidate->pharmacy_id === $parentPharmacyId
+                || ($isWarehouse && (int) $candidate->pharmacy_id === 9)
+                || ($item->batch_id && (int) $candidate->id === (int) $item->batch_id)
+            );
+
+            if (!$candidate || !$validMedicine || !$validPharmacy) {
+                $invalidMsg = 'Batch yang dipilih tidak sesuai dengan obat atau cabang retur ini.';
+                if ($request->wantsJson() || $request->ajax() || $request->isJson() || $request->header('Accept') === 'application/json') {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $invalidMsg,
+                        'errors' => ['batch_id' => [$invalidMsg]],
+                    ], 422);
+                }
+                return back()->withErrors(['batch_id' => $invalidMsg]);
+            }
+
+            if ((int) $candidate->id !== (int) $item->batch_id) {
+                if (!array_key_exists('batch_number', $validated) || trim((string) ($validated['batch_number'] ?? '')) === '') {
+                    $validated['batch_number'] = $candidate->name;
+                }
+                if (!array_key_exists('expired_date', $validated) && $candidate->expired_date) {
+                    $validated['expired_date'] = $this->normalizeBatchIsoDate($candidate->expired_date);
+                }
+            }
+        }
 
         DB::transaction(function () use ($item, $validated) {
             $parent = $item->purchaseReturn;
@@ -1994,7 +2146,7 @@ class PurchaseReturnController extends Controller
 
                 $item->batch_id = $newBatch->id;
                 $item->batch_number = $newBatch->name;
-                if (empty($item->expired_date) && $newBatch->expired_date) {
+                if ($newBatch->expired_date && (empty($item->expired_date) || ($loggedOldBatchId !== $newBatchId && empty($validated['expired_date'])))) {
                     $item->expired_date = $newBatch->expired_date;
                 }
 

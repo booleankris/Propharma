@@ -25,7 +25,7 @@ class NegativeStockService
         string $search = ''
     ): array {
         $scope = in_array($scope, ['all', 'batches', 'etalase'], true) ? $scope : 'all';
-        $status = in_array($status, ['all', 'safe', 'deficit'], true) ? $status : 'all';
+        $status = in_array($status, ['all', 'safe', 'deficit', 'return_wrong_batch', 'return_any'], true) ? $status : 'all';
         $searchLower = mb_strtolower(trim($search));
 
         $groups = [];
@@ -36,6 +36,9 @@ class NegativeStockService
             $groups = array_merge($groups, $this->loadNegativeGroupsForScope('etalase', $pharmacyIds));
         }
 
+        // Tandai grup & batch negatif yang berasal dari pemotongan Retur Beli
+        $this->attachPurchaseReturnMarkers($groups);
+
         // Hitung summary global dari seluruh grup sesuai cakupan cabang & lokasi (sebelum filter status/search)
         $summary = [
             'total_groups' => count($groups),
@@ -43,6 +46,8 @@ class NegativeStockService
             'deficit_groups' => 0,
             'warehouse_groups' => 0,
             'etalase_groups' => 0,
+            'return_wrong_batch_groups' => 0,
+            'return_any_groups' => 0,
             'total_negative_qty' => 0.0,
         ];
         foreach ($groups as $g) {
@@ -56,22 +61,41 @@ class NegativeStockService
             } else {
                 $summary['etalase_groups']++;
             }
+            if (!empty($g['is_return_wrong_batch'])) {
+                $summary['return_wrong_batch_groups']++;
+            }
+            if (!empty($g['has_return_deduction'])) {
+                $summary['return_any_groups']++;
+            }
             $summary['total_negative_qty'] += (float) $g['negative_total'];
         }
         $summary['total_negative_qty'] = round($summary['total_negative_qty'], 3);
 
         // Filter status & search
         $filtered = array_values(array_filter($groups, function (array $g) use ($status, $searchLower) {
-            if ($status !== 'all' && $g['classification'] !== $status) {
+            if ($status === 'return_wrong_batch') {
+                if (empty($g['is_return_wrong_batch'])) {
+                    return false;
+                }
+            } elseif ($status === 'return_any') {
+                if (empty($g['has_return_deduction'])) {
+                    return false;
+                }
+            } elseif ($status !== 'all' && $g['classification'] !== $status) {
                 return false;
             }
             if ($searchLower !== '') {
                 $batchLabels = implode(' ', array_map(fn ($b) => $b['batch_name'] ?? '', $g['batches'] ?? []));
+                $returnLabels = implode(' ', array_map(
+                    fn ($r) => ($r['return_no'] ?? '') . ' ' . ($r['invoice_number'] ?? ''),
+                    $g['return_refs'] ?? []
+                ));
                 $haystack = mb_strtolower(
                     ($g['medicine_code'] ?? '') . ' ' .
                     ($g['medicine_name'] ?? '') . ' ' .
                     ($g['pharmacy_name'] ?? '') . ' ' .
-                    $batchLabels
+                    $batchLabels . ' ' .
+                    $returnLabels
                 );
                 if (!str_contains($haystack, $searchLower)) {
                     return false;
@@ -80,10 +104,10 @@ class NegativeStockService
             return true;
         }));
 
-        // Urutkan: yang Kurang Stok (total < 0) paling atas, lalu Siap Rebalance, kemudian nama cabang & obat
+        // Urutkan: yang Kurang Stok (total < 0) paling atas, lalu Retur Salah Batch, lalu Siap Rebalance lainnya
         usort($filtered, function (array $a, array $b) {
-            $prioA = $a['classification'] === 'deficit' ? 0 : 1;
-            $prioB = $b['classification'] === 'deficit' ? 0 : 1;
+            $prioA = $a['classification'] === 'deficit' ? 0 : (!empty($a['is_return_wrong_batch']) ? 1 : 2);
+            $prioB = $b['classification'] === 'deficit' ? 0 : (!empty($b['is_return_wrong_batch']) ? 1 : 2);
             if ($prioA !== $prioB) {
                 return $prioA <=> $prioB;
             }
@@ -254,6 +278,7 @@ class NegativeStockService
                 ->orderBy('b.id', 'asc')
                 ->select([
                     'b.id',
+                    'b.id as batch_id',
                     'b.pharmacy_id',
                     'p.name as pharmacy_name',
                     'b.medicine_id',
@@ -315,6 +340,7 @@ class NegativeStockService
 
             $select = [
                 'mti.id',
+                'b.id as batch_id',
                 'b.pharmacy_id',
                 'p.name as pharmacy_name',
                 'b.medicine_id',
@@ -366,6 +392,7 @@ class NegativeStockService
                 $batchName = trim((string) ($row->batch_name ?? '')) !== '' ? (string) $row->batch_name : '-';
                 $grouped[$key]['batches'][] = [
                     'id' => (int) $row->id,
+                    'batch_id' => isset($row->batch_id) ? (int) $row->batch_id : (int) $row->id,
                     'batch_name' => $batchName,
                     'expired_date' => $row->expired_date ? substr((string) $row->expired_date, 0, 10) : null,
                     'etalase_name' => $isBatches ? null : ($row->etalase_name ?: (isset($row->etalases_id) && $row->etalases_id ? ('Etalase#' . $row->etalases_id) : null)),
@@ -385,6 +412,128 @@ class NegativeStockService
         }
 
         return $result;
+    }
+
+    /**
+     * Deteksi batch negatif yang terpotong oleh Retur Beli aktif (stock_deducted = 1, tidak dibatalkan / tidak kembali PMI).
+     * Jika grup memiliki total_stock >= 0 (masih ada stok di batch lain) => is_return_wrong_batch = true.
+     *
+     * @param array<int, array<string, mixed>> $groups
+     */
+    private function attachPurchaseReturnMarkers(array &$groups): void
+    {
+        foreach ($groups as &$g) {
+            $g['has_return_deduction'] = false;
+            $g['is_return_wrong_batch'] = false;
+            $g['return_refs'] = [];
+            foreach ($g['batches'] as &$b) {
+                $b['return_refs'] = [];
+            }
+            unset($b);
+        }
+        unset($g);
+
+        if (
+            empty($groups)
+            || !Schema::hasTable('purchase_return_items')
+            || !Schema::hasTable('purchase_returns')
+            || !Schema::hasColumn('purchase_return_items', 'batch_id')
+        ) {
+            return;
+        }
+
+        $negBatchIds = [];
+        foreach ($groups as $g) {
+            foreach ($g['batches'] as $b) {
+                if ((float) ($b['qty'] ?? 0) < -0.0001 && !empty($b['batch_id'])) {
+                    $negBatchIds[(int) $b['batch_id']] = (int) $b['batch_id'];
+                }
+            }
+        }
+
+        if (empty($negBatchIds)) {
+            return;
+        }
+
+        $hasPriStatus = Schema::hasColumn('purchase_return_items', 'status');
+        $hasPriDeducted = Schema::hasColumn('purchase_return_items', 'stock_deducted');
+        $hasPriUnit = Schema::hasColumn('purchase_return_items', 'unit');
+        $hasPriQty = Schema::hasColumn('purchase_return_items', 'qty');
+        $hasPrStatus = Schema::hasColumn('purchase_returns', 'status');
+        $hasPrReturnNo = Schema::hasColumn('purchase_returns', 'return_no');
+        $hasPrInvoiceNo = Schema::hasColumn('purchase_returns', 'invoice_number');
+
+        $returnsByBatchId = [];
+        foreach (array_chunk(array_values($negBatchIds), 500) as $chunk) {
+            $query = DB::table('purchase_return_items as pri')
+                ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
+                ->whereIn('pri.batch_id', $chunk);
+
+            if ($hasPrStatus) {
+                $query->where(function ($q) {
+                    $q->whereNull('pr.status')->orWhere('pr.status', '!=', 'dibatalkan');
+                });
+            }
+            if ($hasPriStatus) {
+                $query->where(function ($q) {
+                    $q->whereNull('pri.status')->orWhere('pri.status', '!=', 'barang_kembali_pmi');
+                });
+            }
+            if ($hasPriDeducted) {
+                $query->where('pri.stock_deducted', 1);
+            }
+
+            $rows = $query
+                ->orderByDesc('pri.id')
+                ->get([
+                    'pri.id as item_id',
+                    'pri.batch_id',
+                    $hasPriQty ? 'pri.qty' : DB::raw('NULL as qty'),
+                    $hasPriUnit ? 'pri.unit' : DB::raw('NULL as unit'),
+                    $hasPrReturnNo ? 'pr.return_no' : DB::raw('NULL as return_no'),
+                    $hasPrInvoiceNo ? 'pr.invoice_number' : DB::raw('NULL as invoice_number'),
+                ]);
+
+            foreach ($rows as $row) {
+                $bid = (int) $row->batch_id;
+                $returnsByBatchId[$bid][] = [
+                    'item_id' => (int) $row->item_id,
+                    'return_no' => trim((string) ($row->return_no ?? '')) !== '' ? (string) $row->return_no : ('RET#' . $row->item_id),
+                    'invoice_number' => trim((string) ($row->invoice_number ?? '')),
+                    'qty' => $row->qty !== null ? (float) $row->qty : null,
+                    'unit' => trim((string) ($row->unit ?? '')),
+                ];
+            }
+        }
+
+        if (empty($returnsByBatchId)) {
+            return;
+        }
+
+        foreach ($groups as &$g) {
+            $groupRefs = [];
+            foreach ($g['batches'] as &$b) {
+                if ((float) ($b['qty'] ?? 0) >= -0.0001) {
+                    continue;
+                }
+                $bid = (int) ($b['batch_id'] ?? 0);
+                if (!isset($returnsByBatchId[$bid])) {
+                    continue;
+                }
+                $b['return_refs'] = $returnsByBatchId[$bid];
+                foreach ($returnsByBatchId[$bid] as $ref) {
+                    $groupRefs[$ref['return_no'] . '|' . $ref['item_id']] = $ref;
+                }
+            }
+            unset($b);
+
+            if (!empty($groupRefs)) {
+                $g['has_return_deduction'] = true;
+                $g['is_return_wrong_batch'] = ($g['classification'] === 'safe');
+                $g['return_refs'] = array_values($groupRefs);
+            }
+        }
+        unset($g);
     }
 
     private function loadGroupRows(string $scope, int $pharmacyId, int $medicineId, int $scale, bool $lockForUpdate): array

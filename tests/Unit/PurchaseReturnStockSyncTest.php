@@ -401,6 +401,216 @@ class PurchaseReturnStockSyncTest extends TestCase
         $this->assertEquals(148584.0, (float) $log->total);
     }
 
+    public function test_get_item_batches_and_switch_batch_rebalances_warehouse_stock_and_rejects_invalid_batch(): void
+    {
+        $med = Medicines::create([
+            'code' => 'OSFIT01',
+            'name' => 'OSFIT PLATINUM TAB @30',
+            'unit' => 'TAB',
+            'packaging' => 'BOX',
+            'content' => 30,
+            'stock' => 0,
+        ]);
+        $otherMed = Medicines::create([
+            'code' => 'OTHER01',
+            'name' => 'OBAT LAIN',
+            'unit' => 'TAB',
+            'content' => 1,
+            'stock' => 10,
+        ]);
+
+        // Simulasi kasus RET-2612/0047 di Gudang PMI (pharmacy_id = 9)
+        $wrongBatch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'TK0SNA53241',
+            'expired_date' => '2027-06-01',
+            'stock' => -60,
+            'status' => 1,
+        ]);
+        $opnBatch = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 9,
+            'name' => 'OPN-20270701',
+            'expired_date' => '2027-07-01',
+            'stock' => 60,
+            'status' => 1,
+        ]);
+        $otherMedBatch = Batches::create([
+            'medicine_id' => $otherMed->id,
+            'pharmacy_id' => 9,
+            'name' => 'FOREIGN-01',
+            'expired_date' => '2027-08-01',
+            'stock' => 100,
+            'status' => 1,
+        ]);
+
+        $pr = PurchaseReturn::create([
+            'return_no' => 'RET-2612/0047',
+            'invoice_number' => 'INV-OSFIT',
+            'creditor_code' => 'MSA',
+            'pharmacy_id' => 9,
+            'total_amount' => 180000,
+            'status' => 'dikonfirmasi',
+            'status_date' => '2026-12-21',
+            'confirmed_date' => '2026-12-21',
+            'is_manual' => false,
+        ]);
+
+        $item = PurchaseReturnItem::create([
+            'purchase_return_id' => $pr->id,
+            'medicine_id' => $med->id,
+            'batch_id' => $wrongBatch->id,
+            'medicine_name' => $med->name,
+            'unit' => 'BOX',
+            'retur_type' => 'packaging',
+            'stock_unit_factor' => 30,
+            'batch_number' => 'TK0SNA53241',
+            'expired_date' => '2027-06-01',
+            'qty' => 2,
+            'unit_price' => 90000,
+            'subtotal' => 180000,
+            'status' => 'dikonfirmasi',
+            'stock_deducted' => true,
+        ]);
+
+        $log = ItemsLog::create([
+            'transaction_code' => 'RET-2612/0047',
+            'code' => '2612LOG-0047',
+            'type' => 'RT',
+            'medicine_id' => $med->id,
+            'qty' => 60,
+            'qty_before' => 60,
+            'qty_after' => 0,
+            'total' => 180000,
+            'date' => '2026-12-21 13:22:14',
+            'status' => 4,
+            'batches_id' => $wrongBatch->id,
+        ]);
+
+        $controller = new class extends PurchaseReturnController {
+            public function __construct()
+            {
+                // Bypass auth middleware for unit testing
+            }
+        };
+
+        // 1. Endpoint batches mengurutkan batch positif lebih dulu dan tetap menyertakan batch minus saat ini
+        $batchPayload = $controller->getItemBatches($item->id)->getData(true);
+        $this->assertTrue($batchPayload['success']);
+        $this->assertTrue($batchPayload['stock_deducted']);
+        $this->assertSame(60.0, (float) $batchPayload['current_deducted_qty']);
+        $this->assertCount(2, $batchPayload['batches']);
+        $this->assertSame('OPN-20270701', $batchPayload['batches'][0]['name']);
+        $this->assertSame(60.0, (float) $batchPayload['batches'][0]['stock']);
+        $this->assertFalse($batchPayload['batches'][0]['is_current']);
+        $this->assertSame('TK0SNA53241', $batchPayload['batches'][1]['name']);
+        $this->assertSame(-60.0, (float) $batchPayload['batches'][1]['stock']);
+        $this->assertTrue($batchPayload['batches'][1]['is_current']);
+
+        // 2. Tolak batch milik obat lain (422)
+        $badReq = Request::create("/finance/purchase-returns/items/{$item->id}", 'PUT', [
+            'batch_id' => $otherMedBatch->id,
+            'batch_number' => 'FOREIGN-01',
+        ]);
+        $badReq->headers->set('Accept', 'application/json');
+        $badRes = $controller->updateItem($badReq, $item->id);
+        $this->assertSame(422, $badRes->getStatusCode());
+
+        // 3. Pindahkan batch ke OPN-20270701 -> TK0SNA53241 balik 0, OPN-20270701 terpotong jadi 0
+        $switchReq = Request::create("/finance/purchase-returns/items/{$item->id}", 'PUT', [
+            'batch_id' => $opnBatch->id,
+            'batch_number' => 'OPN-20270701',
+            'expired_date' => '2027-07-01',
+            'qty' => 2,
+            'unit_price' => 90000,
+        ]);
+        $switchReq->headers->set('Accept', 'application/json');
+        $switchRes = $controller->updateItem($switchReq, $item->id);
+        $this->assertSame(200, $switchRes->getStatusCode());
+
+        $this->assertSame(0.0, (float) $wrongBatch->fresh()->stock);
+        $this->assertSame(0.0, (float) $opnBatch->fresh()->stock);
+        $this->assertSame(0.0, (float) $med->fresh()->stock);
+        $this->assertSame($opnBatch->id, (int) $item->fresh()->batch_id);
+        $this->assertSame('OPN-20270701', $item->fresh()->batch_number);
+        $this->assertSame('2027-07-01', substr((string) $item->fresh()->expired_date, 0, 10));
+        $this->assertSame($opnBatch->id, (int) $log->fresh()->batches_id);
+    }
+
+    public function test_get_item_batches_reads_outlet_transfer_stock_for_non_warehouse(): void
+    {
+        $med = Medicines::create([
+            'code' => 'OUTLET01',
+            'name' => 'OBAT OUTLET',
+            'unit' => 'TAB',
+            'content' => 1,
+            'stock' => 20,
+        ]);
+        $batchA = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 1,
+            'name' => 'RET-BATCH',
+            'expired_date' => '2027-06-01',
+            'stock' => 0,
+            'status' => 1,
+        ]);
+        $batchB = Batches::create([
+            'medicine_id' => $med->id,
+            'pharmacy_id' => 1,
+            'name' => 'OPN-OUTLET',
+            'expired_date' => '2027-09-01',
+            'stock' => 0,
+            'status' => 1,
+        ]);
+        MedicineTransferItems::create([
+            'batches_id' => $batchA->id,
+            'qty' => -5,
+            'status' => 1,
+        ]);
+        MedicineTransferItems::create([
+            'batches_id' => $batchB->id,
+            'qty' => 25,
+            'status' => 1,
+        ]);
+
+        $pr = PurchaseReturn::create([
+            'return_no' => 'RET-2612/0099',
+            'invoice_number' => 'INV-OUTLET',
+            'creditor_code' => 'MSA',
+            'pharmacy_id' => 1,
+            'total_amount' => 50000,
+            'status' => 'dikonfirmasi',
+            'is_manual' => false,
+        ]);
+        $item = PurchaseReturnItem::create([
+            'purchase_return_id' => $pr->id,
+            'medicine_id' => $med->id,
+            'batch_id' => $batchA->id,
+            'medicine_name' => $med->name,
+            'unit' => 'TAB',
+            'batch_number' => 'RET-BATCH',
+            'qty' => 5,
+            'unit_price' => 10000,
+            'subtotal' => 50000,
+            'status' => 'dikonfirmasi',
+            'stock_deducted' => true,
+        ]);
+
+        $controller = new class extends PurchaseReturnController {
+            public function __construct()
+            {
+            }
+        };
+
+        $payload = $controller->getItemBatches($item->id)->getData(true);
+        $this->assertSame('OPN-OUTLET', $payload['batches'][0]['name']);
+        $this->assertSame(25.0, (float) $payload['batches'][0]['stock']);
+        $this->assertSame('RET-BATCH', $payload['batches'][1]['name']);
+        $this->assertSame(-5.0, (float) $payload['batches'][1]['stock']);
+        $this->assertTrue($payload['batches'][1]['is_current']);
+    }
+
     public function test_resolve_batch_ignores_stale_batch_id_when_batch_number_differs(): void
     {
         $med = Medicines::create([

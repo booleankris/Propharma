@@ -183,7 +183,12 @@ class NegativeStockSafeguardsTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('purchase_return_id');
             $table->unsignedBigInteger('medicine_id')->nullable();
+            $table->unsignedBigInteger('batch_id')->nullable();
             $table->string('medicine_name')->nullable();
+            $table->decimal('qty', 15, 2)->default(0);
+            $table->string('unit')->nullable();
+            $table->string('status')->default('dikonfirmasi');
+            $table->boolean('stock_deducted')->default(true);
             $table->timestamps();
         });
     }
@@ -307,5 +312,131 @@ class NegativeStockSafeguardsTest extends TestCase
         $this->assertCount(1, $searchRes[0]['available_batches']);
         $this->assertSame('MIM-B1', $searchRes[0]['available_batches'][0]['name']);
         $this->assertSame(12.0, (float) $searchRes[0]['available_batches'][0]['stock']);
+    }
+
+    public function test_negative_stock_controller_paginates_groups_and_clamps_page(): void
+    {
+        for ($i = 1; $i <= 12; $i++) {
+            $med = Medicines::create([
+                'code' => sprintf('NEG%03d', $i),
+                'name' => sprintf('OBAT MINUS %02d', $i),
+                'unit' => 'TAB',
+            ]);
+            Batches::create([
+                'medicine_id' => $med->id,
+                'pharmacy_id' => 9,
+                'name' => 'B' . $i,
+                'stock' => -$i,
+            ]);
+        }
+
+        $controller = app(\App\Http\Controllers\NegativeStockController::class);
+        $service = app(NegativeStockService::class);
+
+        $reqPage2 = Request::create('/stock-negative', 'GET', ['per_page' => 10, 'page' => 2]);
+        $this->app->instance('request', $reqPage2);
+        $view2 = $controller->index($reqPage2, $service);
+        $groups2 = $view2->getData()['groups'];
+
+        $this->assertInstanceOf(\Illuminate\Pagination\LengthAwarePaginator::class, $groups2);
+        $this->assertSame(12, $groups2->total());
+        $this->assertSame(10, $groups2->perPage());
+        $this->assertSame(2, $groups2->currentPage());
+        $this->assertCount(2, $groups2->items());
+        $this->assertSame(12, $view2->getData()['summary']['total_groups']);
+
+        $reqOverflow = Request::create('/stock-negative', 'GET', ['per_page' => 10, 'page' => 99]);
+        $this->app->instance('request', $reqOverflow);
+        $viewOverflow = $controller->index($reqOverflow, $service);
+        $this->assertSame(2, $viewOverflow->getData()['groups']->currentPage());
+        $this->assertCount(2, $viewOverflow->getData()['groups']->items());
+    }
+
+    public function test_negative_stock_service_tags_wrong_batch_returns_and_ignores_cancelled_returns(): void
+    {
+        // 1. Wrong-batch return (total = 0 >= 0) -> is_return_wrong_batch = true
+        $medWrong = Medicines::create(['code' => 'OSF01', 'name' => 'OSFIT PLATINUM TAB @30', 'unit' => 'TAB']);
+        $bWrong = Batches::create(['medicine_id' => $medWrong->id, 'pharmacy_id' => 9, 'name' => 'TK0SNA53241', 'stock' => -60]);
+        Batches::create(['medicine_id' => $medWrong->id, 'pharmacy_id' => 9, 'name' => 'OPN-20270701', 'stock' => 60]);
+
+        $prWrong = DB::table('purchase_returns')->insertGetId([
+            'return_no' => 'RET-2612/0047',
+            'pharmacy_id' => 9,
+            'invoice_number' => 'INV-047',
+            'status' => 'dikonfirmasi',
+        ]);
+        DB::table('purchase_return_items')->insert([
+            'purchase_return_id' => $prWrong,
+            'medicine_id' => $medWrong->id,
+            'batch_id' => $bWrong->id,
+            'medicine_name' => $medWrong->name,
+            'qty' => 2,
+            'unit' => 'BOX',
+            'status' => 'dikonfirmasi',
+            'stock_deducted' => 1,
+        ]);
+
+        // 2. Deficit return (total = -10 < 0) -> has_return_deduction = true, is_return_wrong_batch = false
+        $medDef = Medicines::create(['code' => 'DEF01', 'name' => 'OBAT RETUR KURANG', 'unit' => 'TAB']);
+        $bDef = Batches::create(['medicine_id' => $medDef->id, 'pharmacy_id' => 9, 'name' => 'DEF-B1', 'stock' => -10]);
+        $prDef = DB::table('purchase_returns')->insertGetId([
+            'return_no' => 'RET-2612/0091',
+            'pharmacy_id' => 9,
+            'invoice_number' => 'INV-091',
+            'status' => 'dikonfirmasi',
+        ]);
+        DB::table('purchase_return_items')->insert([
+            'purchase_return_id' => $prDef,
+            'medicine_id' => $medDef->id,
+            'batch_id' => $bDef->id,
+            'medicine_name' => $medDef->name,
+            'qty' => 10,
+            'unit' => 'TAB',
+            'status' => 'dikonfirmasi',
+            'stock_deducted' => 1,
+        ]);
+
+        // 3. Cancelled / barang_kembali_pmi return must NOT be flagged
+        $medCancel = Medicines::create(['code' => 'CAN01', 'name' => 'OBAT BATAL RETUR', 'unit' => 'TAB']);
+        $bCancel = Batches::create(['medicine_id' => $medCancel->id, 'pharmacy_id' => 9, 'name' => 'CAN-B1', 'stock' => -5]);
+        Batches::create(['medicine_id' => $medCancel->id, 'pharmacy_id' => 9, 'name' => 'OPN-CAN', 'stock' => 5]);
+        $prCancel = DB::table('purchase_returns')->insertGetId([
+            'return_no' => 'RET-2612/0092',
+            'pharmacy_id' => 9,
+            'invoice_number' => 'INV-092',
+            'status' => 'dibatalkan',
+        ]);
+        DB::table('purchase_return_items')->insert([
+            'purchase_return_id' => $prCancel,
+            'medicine_id' => $medCancel->id,
+            'batch_id' => $bCancel->id,
+            'medicine_name' => $medCancel->name,
+            'qty' => 5,
+            'unit' => 'TAB',
+            'status' => 'barang_kembali_pmi',
+            'stock_deducted' => 1,
+        ]);
+
+        $service = app(NegativeStockService::class);
+        $all = $service->getSummaryAndGroups([9], 'batches', 'all', '');
+        $this->assertSame(3, $all['summary']['total_groups']);
+        $this->assertSame(1, $all['summary']['return_wrong_batch_groups']);
+        $this->assertSame(2, $all['summary']['return_any_groups']);
+
+        $onlyWrong = $service->getSummaryAndGroups([9], 'batches', 'return_wrong_batch', 'RET-2612/0047');
+        $this->assertCount(1, $onlyWrong['groups']);
+        $g = $onlyWrong['groups'][0];
+        $this->assertSame('OSFIT PLATINUM TAB @30', $g['medicine_name']);
+        $this->assertTrue($g['is_return_wrong_batch']);
+        $this->assertTrue($g['has_return_deduction']);
+        $this->assertSame('RET-2612/0047', $g['return_refs'][0]['return_no']);
+
+        $negChip = collect($g['batches'])->firstWhere('batch_name', 'TK0SNA53241');
+        $this->assertNotEmpty($negChip['return_refs']);
+
+        $onlyDef = $service->getSummaryAndGroups([9], 'batches', 'return_any', 'RET-2612/0091');
+        $this->assertCount(1, $onlyDef['groups']);
+        $this->assertTrue($onlyDef['groups'][0]['has_return_deduction']);
+        $this->assertFalse($onlyDef['groups'][0]['is_return_wrong_batch']);
     }
 }

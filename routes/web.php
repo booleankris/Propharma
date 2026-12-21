@@ -748,6 +748,7 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
             Route::get('/search-medicines', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'searchMedicines'])->name('searchMedicines');
             Route::post('/items/{id}/confirm', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'confirmItem'])->name('confirmItem');
             Route::post('/items/{id}/change-status', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'changeItemStatus'])->name('changeItemStatus');
+            Route::get('/items/{id}/batches', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'getItemBatches'])->name('itemBatches');
             Route::put('/items/{id}', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'updateItem'])->name('updateItem');
             Route::delete('/items/{id}', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'destroyItem'])->name('destroyItem');
             Route::get('/export', [\App\Http\Controllers\Finance\PurchaseReturnController::class, 'export'])->name('export');

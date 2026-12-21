@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Pharmacies;
 use App\Services\NegativeStockService;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use RuntimeException;
 
 class NegativeStockController extends Controller
@@ -22,21 +23,41 @@ class NegativeStockController extends Controller
 
         $data = $service->getSummaryAndGroups($targetPharmacyIds, $scope, $status, $search);
 
+        $perPageInput = (int) $request->query('per_page', 25);
+        $perPage = in_array($perPageInput, [10, 25, 50, 100], true) ? $perPageInput : 25;
+        $allGroups = collect($data['groups']);
+        $total = $allGroups->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = min(max(1, (int) LengthAwarePaginator::resolveCurrentPage()), $lastPage);
+
+        $groups = new LengthAwarePaginator(
+            $allGroups->forPage($page, $perPage)->values(),
+            $total,
+            $perPage,
+            $page,
+            [
+                'path' => $request->url(),
+                'query' => $request->query(),
+            ]
+        );
+
         $pharmacies = $canSwitchBranch
             ? Pharmacies::orderBy('name')->get(['id', 'name'])
             : Pharmacies::whereIn('id', $targetPharmacyIds ?? [])->get(['id', 'name']);
 
         return view('supplies.negative_stock', [
             'summary' => $data['summary'],
-            'groups' => $data['groups'],
+            'groups' => $groups,
+            'perPage' => $perPage,
             'pharmacies' => $pharmacies,
             'canSwitchBranch' => $canSwitchBranch,
             'selectedPharmacy' => $selectedPharmacy !== null && $selectedPharmacy !== '' ? (string) $selectedPharmacy : (string) $activePharmacyId,
             'scope' => in_array($scope, ['all', 'batches', 'etalase'], true) ? $scope : 'all',
-            'status' => in_array($status, ['all', 'safe', 'deficit'], true) ? $status : 'all',
+            'status' => in_array($status, ['all', 'safe', 'deficit', 'return_wrong_batch', 'return_any'], true) ? $status : 'all',
             'search' => $search,
             'canRebalance' => $this->canRebalance(),
             'canReviseStock' => hasFeatureAccess('supplies.revision', 'General Manager|Koordinator|koordinator|administrator'),
+            'canManagePurchaseReturns' => hasFeatureAccess('finance.return_policy', 'administrator|General Manager|Gudang PMI|Koordinator|koordinator'),
         ]);
     }
 

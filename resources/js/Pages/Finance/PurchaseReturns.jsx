@@ -189,15 +189,21 @@ export default function PurchaseReturns({
         });
     };
 
-    // Modal Edit Item Rincian (Update Tgl Diambil & Potong Tagihan)
+    // Modal Edit Item Rincian (Update Tgl Diambil, Batch, & Potong Tagihan)
     const [editItemModalOpen, setEditItemModalOpen] = useState(false);
     const [editingItem, setEditingItem] = useState(null);
+    const [editBatchState, setEditBatchState] = useState(null);
+    const [editBatchLoading, setEditBatchLoading] = useState(false);
+    const [editBatchMode, setEditBatchMode] = useState('select');
     const [editItemForm, setEditItemForm] = useState({
         pickup_date: '',
         deduction_note: '',
         reason: 'ED DEKAT',
         qty: 1,
         unit_price: 0,
+        batch_id: null,
+        batch_number: '',
+        expired_date: '',
     });
 
     const handleSearchSubmit = (e) => {
@@ -528,19 +534,59 @@ export default function PurchaseReturns({
 
     const openEditItemModal = (item) => {
         setEditingItem(item);
+        setEditBatchState(null);
+        setEditBatchLoading(true);
+        setEditBatchMode('select');
         setEditItemForm({
             pickup_date: item.pickup_date || '',
             deduction_note: item.deduction_note || '',
             reason: item.reason || 'ED DEKAT',
             qty: Number(item.qty || 1),
             unit_price: Number(item.unit_price || 0),
+            batch_id: item.batch_id || null,
+            batch_number: item.batch_number || '',
+            expired_date: item.expired_date ? String(item.expired_date).split('T')[0] : '',
         });
         setEditItemModalOpen(true);
+
+        fetch(`/finance/purchase-returns/items/${item.id}/batches`, {
+            headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        })
+            .then(async (res) => {
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    throw new Error(data.message || 'Gagal memuat daftar batch.');
+                }
+                return data;
+            })
+            .then((data) => {
+                setEditBatchState(data);
+                const batches = Array.isArray(data.batches) ? data.batches : [];
+                if ((!data.current_batch_id && data.current_batch_number) || batches.length === 0) {
+                    setEditBatchMode('custom');
+                } else {
+                    setEditBatchMode('select');
+                }
+            })
+            .catch(() => {
+                setEditBatchMode('custom');
+            })
+            .finally(() => setEditBatchLoading(false));
     };
 
     const handleUpdateItemSubmit = (e) => {
         e.preventDefault();
-        router.put(`/finance/purchase-returns/items/${editingItem.id}`, editItemForm, {
+        const payload = { ...editItemForm };
+        if (editBatchMode === 'custom') {
+            if (!String(payload.batch_number || '').trim()) {
+                alert('Nomor batch manual wajib diisi atau pilih batch yang tersedia.');
+                return;
+            }
+            payload.batch_id = null;
+            payload.batch_number = String(payload.batch_number).trim();
+            payload.expired_date = payload.expired_date || null;
+        }
+        router.put(`/finance/purchase-returns/items/${editingItem.id}`, payload, {
             onSuccess: () => setEditItemModalOpen(false),
         });
     };
@@ -1842,6 +1888,90 @@ export default function PurchaseReturns({
                         </div>
 
                         <form onSubmit={handleUpdateItemSubmit} className="p-5 space-y-4 text-xs">
+                            <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/40 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <label className="block font-bold text-slate-800">Batch Pemotong Stok</label>
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${editingItem.stock_deducted ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                                        {editingItem.stock_deducted ? 'Stok Sudah Dipotong' : 'Belum Dipotong'}
+                                    </span>
+                                </div>
+                                <select
+                                    value={editBatchMode === 'custom' ? 'custom' : (editItemForm.batch_id ? String(editItemForm.batch_id) : '')}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        if (val === 'custom') {
+                                            setEditBatchMode('custom');
+                                            setEditItemForm((prev) => ({ ...prev, batch_id: null }));
+                                            return;
+                                        }
+                                        setEditBatchMode('select');
+                                        const found = (editBatchState?.batches || []).find((b) => String(b.id) === String(val));
+                                        if (found) {
+                                            setEditItemForm((prev) => ({
+                                                ...prev,
+                                                batch_id: found.id,
+                                                batch_number: found.name,
+                                                expired_date: found.expired_date || '',
+                                            }));
+                                        }
+                                    }}
+                                    disabled={editBatchLoading}
+                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                >
+                                    {editBatchLoading && <option value="">Memuat daftar batch...</option>}
+                                    {!editBatchLoading && (editBatchState?.batches || []).map((b) => (
+                                        <option key={b.id} value={b.id}>
+                                            {`${b.name} — ED: ${b.expired_date_label || '-'} (Stok: ${b.stock} ${editBatchState?.stock_unit || 'PCS'})${b.is_current ? ' [Saat ini]' : ''}`}
+                                        </option>
+                                    ))}
+                                    {!editBatchLoading && <option value="custom">+ Ketik Nomor Batch Manual</option>}
+                                </select>
+                                {editBatchMode === 'custom' && (
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <input
+                                            type="text"
+                                            placeholder="No. Batch Manual"
+                                            value={editItemForm.batch_number}
+                                            onChange={(e) => setEditItemForm((prev) => ({ ...prev, batch_id: null, batch_number: e.target.value }))}
+                                            className="w-full border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white font-mono text-xs"
+                                        />
+                                        <input
+                                            type="date"
+                                            value={editItemForm.expired_date || ''}
+                                            onChange={(e) => setEditItemForm((prev) => ({ ...prev, expired_date: e.target.value }))}
+                                            className="w-full border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white text-xs"
+                                        />
+                                    </div>
+                                )}
+                                {(() => {
+                                    if (!editBatchState || editBatchLoading) return null;
+                                    const factor = Number(editBatchState.stock_unit_factor || 1);
+                                    const newDeducted = Math.round((Number(editItemForm.qty) || 0) * factor * 1000) / 1000;
+                                    const oldDeducted = Number(editBatchState.current_deducted_qty || 0);
+                                    const currentB = (editBatchState.batches || []).find((b) => b.is_current);
+                                    const selectedB = editBatchMode === 'select'
+                                        ? (editBatchState.batches || []).find((b) => String(b.id) === String(editItemForm.batch_id))
+                                        : null;
+                                    if (!selectedB) return null;
+                                    const isSame = currentB && String(currentB.id) === String(selectedB.id);
+                                    const newAfter = isSame
+                                        ? Math.round((Number(selectedB.stock) + (editBatchState.stock_deducted ? oldDeducted - newDeducted : -newDeducted)) * 1000) / 1000
+                                        : Math.round((Number(selectedB.stock) - newDeducted) * 1000) / 1000;
+                                    const oldAfter = currentB ? Math.round((Number(currentB.stock) + oldDeducted) * 1000) / 1000 : null;
+                                    const u = editBatchState.stock_unit || 'PCS';
+                                    return (
+                                        <div className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${newAfter < -0.0001 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                                            {editBatchState.stock_deducted && currentB && !isSame ? (
+                                                <div>Saat disimpan: <b>{currentB.name}</b> ({currentB.stock} → {oldAfter}) dipulihkan, lalu <b>{selectedB.name}</b> ({selectedB.stock} → {newAfter} {u}) dipotong.</div>
+                                            ) : (
+                                                <div>Proyeksi stok <b>{selectedB.name}</b>: {selectedB.stock} → {newAfter} {u}.</div>
+                                            )}
+                                            {newAfter < -0.0001 && <div className="font-bold mt-0.5">Setelah dipotong, stok batch akan minus.</div>}
+                                        </div>
+                                    );
+                                })()}
+                            </div>
+
                             <div>
                                 <label className="block font-semibold text-slate-700 mb-1">Tanggal Barang Diambil PBF</label>
                                 <input
