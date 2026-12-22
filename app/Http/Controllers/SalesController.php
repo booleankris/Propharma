@@ -400,8 +400,8 @@ class SalesController extends Controller
             ($nowTs - (int) ($lease['updated_at'] ?? 0)) < 300;
 
         if ($isHeldByOtherTab) {
-            // Jika keranjang masih kosong, langsung alihkan tab/PC kedua ke nomor transaksi baru agar tidak tabrakan
-            if ($syncPayload['cart_count'] === 0) {
+            // Jika keranjang dan jasa masih kosong, alihkan tab/PC kedua ke nomor transaksi baru agar tidak tabrakan
+            if ($syncPayload['cart_count'] === 0 && empty($syncPayload['service'])) {
                 return response()->json([
                     'action' => 'redirect_new',
                     'reason' => 'active_in_other_tab',
@@ -442,16 +442,21 @@ class SalesController extends Controller
     }
 
     // Helper: map DB type string back to route slug ───────────────────────────
-    private function dbTypeToRouteType(string $dbType): string
+    public static function routeSlugForTransactionType(?string $dbType): string
     {
-        return match ($dbType) {
+        return match (strtoupper(trim((string) $dbType))) {
             'RESEP TUNAI' => 'resep',
-            'KREDIT' => 'kredit',
+            'KREDIT', 'RESEP KREDIT' => 'kredit',
             'UPDS' => 'upds',
             'HV/OTC' => 'hv',
             'JASA' => 'jasa',
             default => 'resep',
         };
+    }
+
+    private function dbTypeToRouteType(string $dbType): string
+    {
+        return self::routeSlugForTransactionType($dbType);
     }
 
     function generateItemsLogCode(&$nextNumberRef = null, ?string &$prefixRef = null)
@@ -2692,15 +2697,26 @@ class SalesController extends Controller
         }
 
         $result = $query->orderByDesc('created_at')->paginate($perPage);
-        $typeMap = [
-            'RESEP TUNAI' => 'resep',
-            'KREDIT' => 'kredit',
-            'UPDS' => 'upds',
-            'HV/OTC' => 'hv',
-        ];
-        $result->getCollection()->transform(function ($row) use ($typeMap) {
+        $servicePricesByTx = collect();
+        if (Schema::hasTable('transaction_services')) {
+            $jasaTxIds = $result->getCollection()
+                ->filter(fn ($row) => strtoupper(trim((string) ($row->transactions?->transaction_type ?? ''))) === 'JASA')
+                ->pluck('transaction_id')
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+
+            if (!empty($jasaTxIds)) {
+                $servicePricesByTx = TransactionService::whereIn('medicine_transaction_id', $jasaTxIds)
+                    ->pluck('price', 'medicine_transaction_id');
+            }
+        }
+
+        $result->getCollection()->transform(function ($row) use ($servicePricesByTx) {
             $transaction = $row->transactions;
             $type = $transaction?->transaction_type;
+            $servicePrice = (float) ($servicePricesByTx->get($row->transaction_id) ?? 0);
 
             return [
                 'transaction_id' => $row->transaction_id,
@@ -2708,9 +2724,9 @@ class SalesController extends Controller
                 'name' => $transaction?->patients?->name ?? '-',
                 'date' => Carbon::parse($row->created_at)->format('d-m-Y'),
                 'time' => Carbon::parse($row->created_at)->format('H:i:s'),
-                'final_price' => $row->final_price,
+                'final_price' => (float) $row->final_price + $servicePrice,
                 'status' => $transaction?->status ?? null,
-                'type' => $typeMap[$type] ?? strtolower($type ?? ''),
+                'type' => self::routeSlugForTransactionType($type),
             ];
         });
         return response()->json($result);
@@ -2775,17 +2791,23 @@ class SalesController extends Controller
             $transaction->patient_id = $patientId;
         }
 
-        // Update totals from cart if cart items exist
+        // Update totals from cart (+ jasa if transaction_type is JASA)
         $cartSummary = MedicineCart::where('transaction_id', $transaction->id)
             ->selectRaw('SUM(final_price) as final_price, SUM(total_price) as subtotal, SUM(discount) as discount')
             ->first();
 
-        $transaction->subtotal = $cartSummary->subtotal ?? 0;
+        $servicePrice = 0.0;
+        if (strtoupper(trim((string) $transaction->transaction_type)) === 'JASA' && Schema::hasTable('transaction_services')) {
+            $servicePrice = round((float) (TransactionService::where('medicine_transaction_id', $transaction->id)->value('price') ?? 0), 2);
+        }
+
+        $transaction->subtotal = (float) ($cartSummary->subtotal ?? 0) + $servicePrice;
         $transaction->discount = $cartSummary->discount ?? 0;
         $transaction->status = 0;  // Remains pending / visitor
         $transaction->save();
 
         MedicineCart::where('transaction_id', $transaction->id)->update(['updated_at' => now()]);
+        Cache::forget("kasir_tx_lease:{$pharmacyId}:{$transaction->id}");
 
         // Determine type slug
         $typeSlug = $this->dbTypeToRouteType($transaction->transaction_type ?? 'RESEP TUNAI');

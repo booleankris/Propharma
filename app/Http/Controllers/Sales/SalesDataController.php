@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Sales;
 
 use App\Exports\Report\SalesDataExport;
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\SalesController;
 use App\Models\FinanceAccount;
 use App\Models\FinancePayment;
 use App\Models\MedicineCart;
@@ -364,9 +365,19 @@ class SalesDataController extends Controller
             // Jika user dibatasi role online, paksa channel sesuai role mereka
             $channel  = $restrictedChannel ?: $request->input('channel');
 
+            $hasServiceTable = Schema::hasTable('transaction_services');
+            $serviceSelect = $hasServiceTable
+                ? ", COALESCE(MAX(CASE WHEN UPPER(TRIM(COALESCE(medicine_transactions.transaction_type, ''))) = 'JASA' THEN ts.price ELSE 0 END), 0) as service_price"
+                : ', 0 as service_price';
+
             $query = MedicineCart::query()
-                ->join('medicine_transactions', 'medicine_transactions.id', '=', 'medicine_cart.transaction_id')
-                ->with(['transactions.patients', 'transactions.user.roles', 'transactions.transactions.user.roles', 'transactions', 'user.roles'])
+                ->join('medicine_transactions', 'medicine_transactions.id', '=', 'medicine_cart.transaction_id');
+
+            if ($hasServiceTable) {
+                $query->leftJoin('transaction_services as ts', 'ts.medicine_transaction_id', '=', 'medicine_cart.transaction_id');
+            }
+
+            $query->with(['transactions.patients', 'transactions.user.roles', 'transactions.transactions.user.roles', 'transactions', 'user.roles'])
                 ->whereHas('transactions', function ($transaction) {
                     $transaction->where('pharmacy_id', getActivePharmacyId())
                         ->where('status', 0);
@@ -380,7 +391,7 @@ class SalesDataController extends Controller
                 MAX(medicine_cart.status) as status,
                 SUM(final_price) as final_price,
                 SUM(total_price) as subtotal,
-                MAX(medicine_transactions.discount) as cart_discount
+                MAX(medicine_transactions.discount) as cart_discount' . $serviceSelect . '
             ')
                 ->groupBy('transaction_id')
                 ->orderBy('transaction_code');
@@ -518,24 +529,19 @@ class SalesDataController extends Controller
                     return $type;
                 })
                 ->addColumn('type_slug', function ($row) {
-                    $dbType = $row->transactions?->transaction_type ?? '';
-                    return match ($dbType) {
-                        'RESEP TUNAI' => 'resep',
-                        'KREDIT' => 'kredit',
-                        'UPDS' => 'upds',
-                        'HV/OTC' => 'hv',
-                        default => 'resep',
-                    };
+                    return SalesController::routeSlugForTransactionType($row->transactions?->transaction_type);
                 })
                 ->addColumn('name', function ($row) {
                     return $row->transactions?->patients?->name ?? '-';
                 })
                 ->addColumn('final_price', function ($row) {
                     $trxDiscount = is_numeric($row->transactions?->discount) ? (int) round((float) $row->transactions->discount) : 0;
-                    return 'Rp ' . number_format((int) round((float) $row->final_price) - $trxDiscount, 0, ',', '.');
+                    $servicePrice = is_numeric($row->service_price ?? null) ? (int) round((float) $row->service_price) : 0;
+                    return 'Rp ' . number_format((int) round((float) $row->final_price) + $servicePrice - $trxDiscount, 0, ',', '.');
                 })
                 ->addColumn('subtotal', function ($row) {
-                    return 'Rp ' . number_format((int) round((float) $row->subtotal), 0, ',', '.');
+                    $servicePrice = is_numeric($row->service_price ?? null) ? (int) round((float) $row->service_price) : 0;
+                    return 'Rp ' . number_format((int) round((float) $row->subtotal) + $servicePrice, 0, ',', '.');
                 })
                 ->addColumn('totaldiscount', function ($row) {
                     return 'Rp ' . number_format((int) round((float) $row->totaldiscount) + (int) round((float) $row->cart_discount), 0, ',', '.');

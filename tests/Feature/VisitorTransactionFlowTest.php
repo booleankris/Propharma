@@ -120,6 +120,7 @@ class VisitorTransactionFlowTest extends TestCase
             $table->unsignedBigInteger('doctor_id')->nullable();
             $table->unsignedBigInteger('patient_id')->nullable();
             $table->string('transaction_type');
+            $table->string('service_invoice_type')->nullable();
             $table->string('transaction_code')->nullable();
             $table->decimal('subtotal', 15, 2)->nullable();
             $table->decimal('discount', 15, 2)->nullable();
@@ -127,10 +128,56 @@ class VisitorTransactionFlowTest extends TestCase
             $table->decimal('changes', 15, 2)->nullable();
             $table->string('payment_method')->nullable();
             $table->string('transfer_bank_name')->nullable();
+            $table->boolean('is_split_bill')->default(false);
+            $table->decimal('split_cash_amount', 15, 2)->default(0);
+            $table->decimal('split_bank_amount', 15, 2)->default(0);
             $table->unsignedTinyInteger('status')->default(0);
             $table->timestamp('kwitansi_printed_at')->nullable();
             $table->boolean('is_submitted')->default(false);
             $table->unsignedBigInteger('shift_logs_id')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('doctor_services', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->decimal('price', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('transaction_services', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('medicine_transaction_id');
+            $table->unsignedBigInteger('doctor_service_id')->nullable();
+            $table->string('service_name');
+            $table->decimal('price', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('doctors', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->timestamps();
+        });
+
+        Schema::create('debtors', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->timestamps();
+        });
+
+        Schema::create('finance_accounts', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('pharmacy_id')->nullable();
+            $table->string('code')->nullable();
+            $table->string('name')->nullable();
+            $table->string('name_en')->nullable();
+            $table->string('category')->nullable();
+            $table->string('account_type')->nullable();
+            $table->string('bank_name')->nullable();
+            $table->string('account_number')->nullable();
+            $table->decimal('balance', 15, 2)->default(0);
+            $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
 
@@ -403,5 +450,76 @@ class VisitorTransactionFlowTest extends TestCase
 
         $dataAll = $responseAll->json('data');
         $this->assertCount(2, $dataAll);
+    }
+
+    public function test_jasa_with_medicines_marked_as_visitor_preserves_service_and_cart_when_reopened_from_pending(): void
+    {
+        $this->actingAs($this->kasir1);
+
+        $trx = MedicineTransactions::create([
+            'pharmacy_id' => 1,
+            'user_id' => $this->kasir1->id,
+            'transaction_type' => 'JASA',
+            'service_invoice_type' => 'UPDS',
+            'status' => 0,
+        ]);
+
+        \App\Models\TransactionService::create([
+            'medicine_transaction_id' => $trx->id,
+            'doctor_service_id' => null,
+            'service_name' => 'Konsultasi Dokter',
+            'price' => 30000,
+        ]);
+
+        MedicineCart::create([
+            'user_id' => $this->kasir1->id,
+            'medicine_id' => $this->medicine->id,
+            'transaction_id' => $trx->id,
+            'quantity' => 2,
+            'item_price' => 10000,
+            'total_price' => 20000,
+            'final_price' => 20000,
+            'cart_type' => 'UP',
+            'status' => '0',
+        ]);
+
+        // Tandai kunjungan dari halaman transaksi JASA
+        $markResp = $this->postJson(route('transaction.markVisitor'), [
+            'transaction_id' => $trx->id,
+            'visitor_name' => 'Ibu Siti Jasa',
+        ]);
+        $markResp->assertOk()->assertJson([
+            'success' => true,
+            'redirect_url' => route('transaction', ['type' => 'jasa']),
+        ]);
+
+        $trx->refresh();
+        $this->assertSame('JASA', $trx->transaction_type);
+        $this->assertEquals(50000, (float) $trx->subtotal);
+
+        // Data Kunjungan (/data/pending) harus mengembalikan type_slug = 'jasa' dan total Obat + Jasa
+        $pendingResp = $this->getJson(route('salesdata.pending'), [
+            'X-Requested-With' => 'XMLHttpRequest',
+        ]);
+        $pendingResp->assertOk();
+        $row = collect($pendingResp->json('data'))->firstWhere('transaction_id', $trx->id);
+        $this->assertNotNull($row);
+        $this->assertSame('jasa', $row['type_slug']);
+        $this->assertSame('JASA', $row['type']);
+        $this->assertSame('Rp 50.000', $row['final_price']);
+
+        // Buka kembali menggunakan type_slug dari Data Kunjungan (/transaction/jasa/{id})
+        $resumeResp = $this->get(route('transaction', ['type' => $row['type_slug'], 'id' => $trx->id]));
+        $resumeResp->assertOk()
+            ->assertViewHas('type', 'jasa')
+            ->assertViewHas('isServiceTransaction', true)
+            ->assertViewHas('serviceAmount', 30000.0)
+            ->assertViewHas('totaltransaction', 50000.0);
+
+        $this->assertDatabaseHas('transaction_services', [
+            'medicine_transaction_id' => $trx->id,
+            'service_name' => 'Konsultasi Dokter',
+        ]);
+        $this->assertSame(1, MedicineCart::where('transaction_id', $trx->id)->where('status', '0')->count());
     }
 }
