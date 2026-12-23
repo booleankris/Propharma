@@ -3,6 +3,7 @@
 namespace App\Exports\Master;
 
 use App\Models\Pharmacies;
+use App\Support\PlainTextNormalizer;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Concerns\FromArray;
@@ -180,24 +181,26 @@ class MasterMedicinesExport extends DefaultValueBinder implements FromArray, Wit
             $hnaPpn = $hna > 0 ? (float) round($hna * 1.11) : 0.0;
             $resepText = ($m->receipt === 1 || $m->receipt === '1') ? 'Ya' : 'Tidak';
             $statusText = ($m->status === 1 || $m->status === '1') ? 'Aktif' : 'Nonaktif';
+            $packaging = PlainTextNormalizer::decodeHtmlEntities($m->packaging);
+            $unit = PlainTextNormalizer::decodeHtmlEntities($m->unit);
 
             $rows[] = [
                 $index + 1,
-                (string) ($m->code ?? ''),
-                (string) ($m->barcode ?? ''),
-                $m->name ?? '',
-                $m->generic ?? '',
-                $m->category_name ?? '',
-                $m->composition_name ?? '',
-                $m->component ?? '',
-                $m->factory_name ?? '',
-                $m->creditor_name ?? '',
-                $m->packaging ? strtoupper($m->packaging) : '',
-                $m->unit ? strtoupper($m->unit) : '',
-                is_numeric($m->content) ? (float) $m->content : ($m->content ?? ''),
-                is_numeric($m->strip) ? (float) $m->strip : ($m->strip ?? ''),
-                $m->dosage ?? '',
-                $m->preparations ?? '',
+                PlainTextNormalizer::decodeHtmlEntities($m->code),
+                PlainTextNormalizer::decodeHtmlEntities($m->barcode),
+                PlainTextNormalizer::decodeHtmlEntities($m->name),
+                PlainTextNormalizer::decodeHtmlEntities($m->generic),
+                PlainTextNormalizer::decodeHtmlEntities($m->category_name),
+                PlainTextNormalizer::decodeHtmlEntities($m->composition_name),
+                PlainTextNormalizer::decodeHtmlEntities($m->component),
+                PlainTextNormalizer::decodeHtmlEntities($m->factory_name),
+                PlainTextNormalizer::decodeHtmlEntities($m->creditor_name),
+                $packaging !== '' ? strtoupper($packaging) : '',
+                $unit !== '' ? strtoupper($unit) : '',
+                is_numeric($m->content) ? (float) $m->content : PlainTextNormalizer::decodeHtmlEntities($m->content),
+                is_numeric($m->strip) ? (float) $m->strip : PlainTextNormalizer::decodeHtmlEntities($m->strip),
+                PlainTextNormalizer::decodeHtmlEntities($m->dosage),
+                PlainTextNormalizer::decodeHtmlEntities($m->preparations),
                 $hna,
                 $hnaPpn,
                 (float) ($m->net_price ?? 0),

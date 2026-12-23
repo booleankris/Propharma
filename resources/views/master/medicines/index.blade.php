@@ -1006,6 +1006,35 @@
         }
 
         // ════════════════════════════════════════════════
+        // PLAIN TEXT HELPERS – avoid HTML entity leaks in UI & edits
+        // ════════════════════════════════════════════════
+        function decodeHtmlEntities(value) {
+            if (value === null || value === undefined) return '';
+            let text = String(value);
+            if (!text.includes('&')) return text;
+            const entityMap = {
+                '&amp;': '&',
+                '&lt;': '<',
+                '&gt;': '>',
+                '&quot;': '"',
+                '&#039;': "'",
+                '&#39;': "'",
+                '&apos;': "'",
+                '&nbsp;': ' ',
+            };
+            for (let pass = 0; pass < 3; pass++) {
+                const next = text.replace(/&(?:amp|lt|gt|quot|#0?39|apos|nbsp);/gi, (m) => entityMap[m.toLowerCase()] ?? m);
+                if (next === text) break;
+                text = next;
+            }
+            return text;
+        }
+
+        function escapeSafeHtml(value) {
+            return $('<div>').text(decodeHtmlEntities(value)).html();
+        }
+
+        // ════════════════════════════════════════════════
         // SELECT2 HELPER – set value without re-fetching
         // ════════════════════════════════════════════════
         function setSelect2Value(selector, id, text) {
@@ -1014,8 +1043,9 @@
                 $s.val(null).trigger('change');
                 return;
             }
+            const cleanText = decodeHtmlEntities(text);
             if ($s.find(`option[value="${id}"]`).length === 0) {
-                $s.append(new Option(text, id, true, true));
+                $s.append(new Option(cleanText, id, true, true));
             } else {
                 $s.val(id);
             }
@@ -1182,7 +1212,7 @@
                 'minimal_stock', 'strip', 'stock', 'preparations', 'notes'
             ].forEach(key => {
                 const el = document.getElementById(key);
-                if (el) el.value = row[key] ?? '';
+                if (el) el.value = decodeHtmlEntities(row[key] ?? '');
             });
 
             // Price fields are stored per unit. Show the equivalent whole-box HNA when selected.
@@ -1667,13 +1697,17 @@
                         searchable: false
                     },
                     {
-                        data: 'code'
+                        data: 'code',
+                        render: (data) => escapeSafeHtml(data ?? '')
                     },
                     {
-                        data: 'name'
+                        data: 'name',
+                        render: (data) => escapeSafeHtml(data ?? '')
                     },
                     {
-                        data: 'category_name'
+                        data: 'category_name',
+                        defaultContent: '-',
+                        render: (data) => data ? escapeSafeHtml(data) : '-'
                     },
                     {
                         data: 'notes',
@@ -1681,7 +1715,7 @@
                         defaultContent: '-',
                         render: function(data) {
                             if (!data || data === '-') return '<span class="text-slate-300">-</span>';
-                            const escaped = $('<div>').text(data).html();
+                            const escaped = escapeSafeHtml(data);
                             return `<div class="whitespace-pre-line font-mono text-[11px] leading-snug text-slate-700 max-w-[200px]">${escaped}</div>`;
                         }
                     },

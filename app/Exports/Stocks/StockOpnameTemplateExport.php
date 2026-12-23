@@ -5,6 +5,7 @@ namespace App\Exports\Stocks;
 use App\Models\Medicines;
 use App\Models\MedicineTransferItems;
 use App\Models\Batches;
+use App\Support\PlainTextNormalizer;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Concerns\FromCollection;
@@ -87,7 +88,7 @@ class StockOpnameTemplateExport implements FromCollection, WithHeadings, WithSty
                     'Stok Fisik'   => '', // Left empty for user to fill
                     'Expired Date' => $ed ? substr($ed, 0, 10) : '',
                     'Etalase'      => '',
-                    'Nama Obat'    => $med->name,
+                    'Nama Obat'    => PlainTextNormalizer::decodeHtmlEntities($med->name),
                     'Satuan'       => $med->unit,
                 ];
             }
@@ -129,8 +130,8 @@ class StockOpnameTemplateExport implements FromCollection, WithHeadings, WithSty
                     'Kode Barang'  => $med->code,
                     'Stok Fisik'   => '', // Left empty for user to fill
                     'Expired Date' => $latestEd ? substr($latestEd, 0, 10) : '',
-                    'Etalase'      => $etalaseName,
-                    'Nama Obat'    => $med->name,
+                    'Etalase'      => PlainTextNormalizer::decodeHtmlEntities($etalaseName),
+                    'Nama Obat'    => PlainTextNormalizer::decodeHtmlEntities($med->name),
                     'Satuan'       => $med->unit,
                 ];
             }

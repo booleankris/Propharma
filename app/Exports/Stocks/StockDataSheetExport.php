@@ -5,6 +5,7 @@ namespace App\Exports\Stocks;
 use App\Models\Medicines;
 use App\Models\Pharmacies;
 use App\Services\StockDataReportService;
+use App\Support\PlainTextNormalizer;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -313,7 +314,8 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
             $sumQtyCounter += $qtyCounter;
             $sumTotalStok += $totalStok;
 
-            $factoryName = $m->factory_name ?: '-';
+            $medicineName = PlainTextNormalizer::decodeHtmlEntities($m->name);
+            $factoryName = PlainTextNormalizer::decodeHtmlEntities($m->factory_name ?: '-');
             $contentVal = (float) ($m->content ?: 1);
             $rawPriceVal = (float) str_replace(',', '.', trim((string) ($m->raw_price ?? '0')));
 
@@ -321,7 +323,7 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                 $rows[] = [
                     $index + 1,
                     (string) ($m->code ?? '-'),
-                    $m->name,
+                    $medicineName,
                     $factoryName,
                     $m->unit ? strtoupper($m->unit) : '-',
                     $contentVal,
@@ -343,7 +345,7 @@ class StockDataSheetExport extends DefaultValueBinder implements FromArray, With
                 $rows[] = [
                     $index + 1,
                     (string) ($m->code ?? '-'),
-                    $m->name,
+                    $medicineName,
                     $factoryName,
                     $m->unit ? strtoupper($m->unit) : '-',
                     $contentVal,

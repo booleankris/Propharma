@@ -8,6 +8,7 @@ use App\Models\MedicineCreditor;
 use App\Models\MedicinePriceHistory;
 use App\Models\Medicines;
 use App\Services\MedicineImportService;
+use App\Support\PlainTextNormalizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -74,6 +75,7 @@ class MedicineController extends Controller
                         });
                     }
                 })
+                ->escapeColumns([])
                 ->rawColumns(['status_label'])
                 ->make(true);
         }
@@ -127,21 +129,21 @@ class MedicineController extends Controller
 
         // Insert the new medicine record
         $insert = Medicines::create([
-            'code'                 => $request->filled('code') ? $request->code : Medicines::generateCode(),
-            'barcode'              => $request->barcode,
-            'generic'              => $request->generic,
+            'code'                 => $request->filled('code') ? PlainTextNormalizer::decodeHtmlEntities($request->code) : Medicines::generateCode(),
+            'barcode'              => PlainTextNormalizer::decodeNullableHtmlEntities($request->barcode),
+            'generic'              => PlainTextNormalizer::decodeNullableHtmlEntities($request->generic),
             'pharmacy_id'          => $request->pharmacy_id,
             'medicine_category_id' => $request->medicine_category_id,
             'composition_id'       => $request->composition_id,
-            'component'            => $request->component,
+            'component'            => PlainTextNormalizer::decodeNullableHtmlEntities($request->component),
             'factory_id'           => $request->factory_id,
             'creditors_id'         => null,
-            'name'                 => $request->name,
-            'packaging'            => $request->packaging,
-            'unit'                 => $request->unit,
+            'name'                 => PlainTextNormalizer::decodeHtmlEntities($request->name),
+            'packaging'            => PlainTextNormalizer::decodeNullableHtmlEntities($request->packaging),
+            'unit'                 => PlainTextNormalizer::decodeNullableHtmlEntities($request->unit),
             'content'              => $contentValue,  // Store content value (either 1 or user input)
-            'dosage'               => $request->dosage,
-            'strip'                => $request->strip,
+            'dosage'               => PlainTextNormalizer::decodeNullableHtmlEntities($request->dosage),
+            'strip'                => PlainTextNormalizer::decodeNullableHtmlEntities($request->strip),
             'raw_price'            => $unitHna,
             'pharmacy_net_price'   => $unitHna,
             'net_price'            => $unitNetPrice,
@@ -149,14 +151,14 @@ class MedicineController extends Controller
             'minimal_stock'        => $request->minimal_stock ?? 0,
             'stock'                => $request->stock ?? 0,
             'psychotropic'         => $request->boolean('psychotropic') ? 1 : 0,
-            'preparations'         => $request->preparations,
+            'preparations'         => PlainTextNormalizer::decodeNullableHtmlEntities($request->preparations),
             'whole'                => $request->boolean('is_active') ? 1 : 0,
             'precursor'            => $request->boolean('precursor') ? 1 : 0,
             'receipt'              => $request->boolean('receipt') ? 1 : 0,
             'etalase'              => $request->input('etalase'),
             'location'             => $request->input('location'),
             'type'                 => $request->type,
-            'notes'                => $request->input('notes'),
+            'notes'                => PlainTextNormalizer::decodeNullableHtmlEntities($request->input('notes')),
             'status'               => $request->has('status') ? (int) $request->status : 1,
         ]);
 
@@ -223,21 +225,21 @@ class MedicineController extends Controller
 
         // Update the medicine record
         $medicine->update([
-            'code'                 => $request->filled('code') ? $request->code : $medicine->code,
-            'barcode'              => $request->barcode,
-            'generic'              => $request->generic,
+            'code'                 => $request->filled('code') ? PlainTextNormalizer::decodeHtmlEntities($request->code) : $medicine->code,
+            'barcode'              => PlainTextNormalizer::decodeNullableHtmlEntities($request->barcode),
+            'generic'              => PlainTextNormalizer::decodeNullableHtmlEntities($request->generic),
             'pharmacy_id'          => $request->pharmacy_id,
             'medicine_category_id' => $request->medicine_category_id,
             'composition_id'       => $request->composition_id,
-            'component'            => $request->component,
+            'component'            => PlainTextNormalizer::decodeNullableHtmlEntities($request->component),
             'factory_id'           => $request->factory_id,
             'creditors_id'         => null,
-            'name'                 => $request->name,
-            'packaging'            => $request->packaging,
-            'unit'                 => $request->unit,
+            'name'                 => PlainTextNormalizer::decodeHtmlEntities($request->name),
+            'packaging'            => PlainTextNormalizer::decodeNullableHtmlEntities($request->packaging),
+            'unit'                 => PlainTextNormalizer::decodeNullableHtmlEntities($request->unit),
             'content'              => $contentValue,  // Store the content value (either 1 or user input)
-            'dosage'               => $request->dosage,
-            'strip'                => $request->strip,
+            'dosage'               => PlainTextNormalizer::decodeNullableHtmlEntities($request->dosage),
+            'strip'                => PlainTextNormalizer::decodeNullableHtmlEntities($request->strip),
             'raw_price'            => $unitHna,
             'pharmacy_net_price'   => $unitHna,
             'net_price'            => $unitNetPrice,
@@ -245,14 +247,14 @@ class MedicineController extends Controller
             'minimal_stock'        => $request->minimal_stock ?? 0,
             'stock'                => $request->stock ?? 0,
             'psychotropic'         => $request->boolean('psychotropic') ? 1 : 0,
-            'preparations'         => $request->preparations,
+            'preparations'         => PlainTextNormalizer::decodeNullableHtmlEntities($request->preparations),
             'whole'                => $request->boolean('is_active') ? 1 : 0,
             'precursor'            => $request->boolean('precursor') ? 1 : 0,
             'receipt'              => $request->boolean('receipt') ? 1 : 0,
             'etalase'              => $request->input('etalase'),
             'location'             => $request->input('location'),
             'type'                 => $request->type,
-            'notes'                => $request->input('notes'),
+            'notes'                => PlainTextNormalizer::decodeNullableHtmlEntities($request->input('notes')),
             'status'               => $request->has('status') ? (int) $request->status : 1,
         ]);
         // Add Medicine Price History

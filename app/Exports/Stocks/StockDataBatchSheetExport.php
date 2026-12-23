@@ -4,6 +4,7 @@ namespace App\Exports\Stocks;
 
 use App\Models\Pharmacies;
 use App\Services\StockDataReportService;
+use App\Support\PlainTextNormalizer;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromArray;
@@ -248,7 +249,8 @@ class StockDataBatchSheetExport extends DefaultValueBinder implements FromArray,
             $sumCounter += $qtyCounter;
             $sumTotalStok += $totalStok;
 
-            $factoryName = $m->factory_name ?: '-';
+            $medicineName = PlainTextNormalizer::decodeHtmlEntities($m->name);
+            $factoryName = PlainTextNormalizer::decodeHtmlEntities($m->factory_name ?: '-');
             $unit = $m->unit ? strtoupper((string) $m->unit) : '-';
             $contentVal = (float) ($m->content ?: 1);
             $rawPriceVal = (float) str_replace(',', '.', trim((string) ($m->raw_price ?? '0')));
@@ -273,7 +275,7 @@ class StockDataBatchSheetExport extends DefaultValueBinder implements FromArray,
                 $row = [
                     $rowNum,
                     (string) ($m->code ?? '-'),
-                    $m->name,
+                    $medicineName,
                     $factoryName,
                     $unit,
                     $contentVal,

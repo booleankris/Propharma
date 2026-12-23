@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\ExportJob;
 use App\Models\Medicines;
+use App\Support\PlainTextNormalizer;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -90,12 +91,12 @@ class ProcessMedicinesExport implements ShouldQueue
                     foreach ($rows as $m) {
                         fputcsv($file, [
                             $m->id,
-                            $m->name,
-                            $m->generic_name,
-                            $m->factory->name ?? "-",
-                            $m->category->name ?? "-",
-                            $m->composition->name ?? "-",
-                            $m->package,
+                            PlainTextNormalizer::decodeHtmlEntities($m->name),
+                            PlainTextNormalizer::decodeHtmlEntities($m->generic_name),
+                            PlainTextNormalizer::decodeHtmlEntities($m->factory->name ?? '-'),
+                            PlainTextNormalizer::decodeHtmlEntities($m->category->name ?? '-'),
+                            PlainTextNormalizer::decodeHtmlEntities($m->composition->name ?? '-'),
+                            PlainTextNormalizer::decodeHtmlEntities($m->package),
                             $m->stock,
                             $m->pharmacy_net_price,
                             $m->created_at,

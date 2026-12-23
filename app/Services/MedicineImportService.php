@@ -8,6 +8,7 @@ use App\Models\Factory;
 use App\Models\MedicineCategory;
 use App\Models\MedicineCreditor;
 use App\Models\Medicines;
+use App\Support\PlainTextNormalizer;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -63,14 +64,14 @@ class MedicineImportService
         $categoryCol = $cols['category'] ?? 'AL';
 
         foreach ($rows as $rowIndex => $row) {
-            $name = trim((string) ($row[$nameCol] ?? ''));
+            $name = trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$nameCol] ?? '')));
             if ($name === '') {
                 continue;
             }
 
             $summary['total_rows']++;
-            $code = trim((string) ($row[$codeCol] ?? ''));
-            $categoryName = trim((string) ($row[$categoryCol] ?? ''));
+            $code = trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$codeCol] ?? '')));
+            $categoryName = trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$categoryCol] ?? '')));
             $categoryId = $this->resolveCategoryId($categoryName, $categoryMap);
             $codeKey = strtoupper($code);
             $exists = $code !== '' && ($existingCodes->has($codeKey) || isset($seenCodes[$codeKey]));
@@ -214,7 +215,7 @@ class MedicineImportService
         DB::beginTransaction();
         try {
             foreach ($rows as $rowIndex => $row) {
-                $name = trim((string) ($row[$nameCol] ?? ''));
+                $name = trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$nameCol] ?? '')));
 
                 // If name is empty, skip row
                 if ($name === '') {
@@ -223,32 +224,33 @@ class MedicineImportService
 
                 $totalRows++;
 
-                $rawCode = trim((string) ($row[$codeCol] ?? ''));
+                $rawCode = trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$codeCol] ?? '')));
                 $barcode = '';
                 if ($barcodeCol) {
                     $barcode = trim((string) $sheet->getCell("{$barcodeCol}{$rowIndex}")->getFormattedValue());
                     if ($barcode === '' && isset($row[$barcodeCol])) {
                         $barcode = trim((string) $row[$barcodeCol]);
                     }
+                    $barcode = PlainTextNormalizer::decodeHtmlEntities($barcode);
                 }
                 $hna = $this->parsePrice($row[$rawPriceCol] ?? null);
                 $het = $this->parsePrice($row[$hetCol] ?? null);
                 $providedNetPrice = $netPriceCol ? $this->parsePrice($row[$netPriceCol] ?? null) : 0.0;
                 $netPrice = $providedNetPrice > 0 ? (string) $providedNetPrice : (string) floor($hna * 1.11);
 
-                $pbfName = $pbfCol ? trim((string) ($row[$pbfCol] ?? '')) : '';
-                $generic = $genericCol ? trim((string) ($row[$genericCol] ?? '')) : '';
-                $spType = $typeCol ? trim((string) ($row[$typeCol] ?? '')) : '';
-                $content = $contentCol ? trim((string) ($row[$contentCol] ?? '')) : '';
-                $strip = $stripCol ? trim((string) ($row[$stripCol] ?? '')) : '';
-                $dosage = $dosageCol ? trim((string) ($row[$dosageCol] ?? '')) : '';
-                $factoryName = $factoryCol ? trim((string) ($row[$factoryCol] ?? '')) : '';
-                $packaging = $packagingCol ? trim((string) ($row[$packagingCol] ?? '')) : '';
-                $unit = $unitCol ? trim((string) ($row[$unitCol] ?? '')) : '';
-                $preparations = $prepCol ? trim((string) ($row[$prepCol] ?? '')) : '';
-                $categoryName = $categoryCol ? trim((string) ($row[$categoryCol] ?? '')) : '';
-                $compositionName = $compCol ? trim((string) ($row[$compCol] ?? '')) : '';
-                $component = $componentCol ? trim((string) ($row[$componentCol] ?? '')) : null;
+                $pbfName = $pbfCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$pbfCol] ?? ''))) : '';
+                $generic = $genericCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$genericCol] ?? ''))) : '';
+                $spType = $typeCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$typeCol] ?? ''))) : '';
+                $content = $contentCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$contentCol] ?? ''))) : '';
+                $strip = $stripCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$stripCol] ?? ''))) : '';
+                $dosage = $dosageCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$dosageCol] ?? ''))) : '';
+                $factoryName = $factoryCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$factoryCol] ?? ''))) : '';
+                $packaging = $packagingCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$packagingCol] ?? ''))) : '';
+                $unit = $unitCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$unitCol] ?? ''))) : '';
+                $preparations = $prepCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$prepCol] ?? ''))) : '';
+                $categoryName = $categoryCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$categoryCol] ?? ''))) : '';
+                $compositionName = $compCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$compCol] ?? ''))) : '';
+                $component = $componentCol ? trim(PlainTextNormalizer::decodeHtmlEntities((string) ($row[$componentCol] ?? ''))) : null;
                 $minimalStock = $minStockCol ? (float) $this->parsePrice($row[$minStockCol] ?? null) : 0;
 
                 // Resolve Foreign Keys
@@ -414,7 +416,7 @@ class MedicineImportService
     {
         $map = [];
         foreach (Factory::all() as $f) {
-            $key = mb_strtoupper(trim((string) $f->name));
+            $key = $this->normalizeLookupKey((string) $f->name);
             if ($key !== '') {
                 $map[$key] = $f;
             }
@@ -612,8 +614,9 @@ class MedicineImportService
 
     private function normalizeLookupKey(string $value): string
     {
-        $value = preg_replace('/\s+/u', ' ', trim($value)) ?? trim($value);
-        return mb_strtoupper($value);
+        $decoded = PlainTextNormalizer::decodeHtmlEntities($value);
+        $normalized = preg_replace('/\s+/u', ' ', trim($decoded)) ?? trim($decoded);
+        return mb_strtoupper($normalized);
     }
 
     /**
@@ -623,7 +626,7 @@ class MedicineImportService
     {
         $map = [];
         foreach (Composition::all() as $cp) {
-            $key = mb_strtoupper(trim((string) $cp->name));
+            $key = $this->normalizeLookupKey((string) $cp->name);
             if ($key !== '') {
                 $map[$key] = $cp;
             }
@@ -675,7 +678,7 @@ class MedicineImportService
         ];
 
         foreach (Creditor::all() as $cr) {
-            $exactKey = mb_strtoupper(trim((string) $cr->name));
+            $exactKey = $this->normalizeLookupKey((string) $cr->name);
             if ($exactKey !== '') {
                 $map['exact'][$exactKey] = $cr;
                 $clean = preg_replace('/[^A-Z0-9]/', '', $exactKey);

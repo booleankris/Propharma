@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Master;
 use App\Exports\Master\MasterMedicinesExport;
 use App\Http\Controllers\Controller;
 use App\Models\Pharmacies;
+use App\Support\PlainTextNormalizer;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -115,7 +116,7 @@ class MasterDataExportController extends Controller
             return '';
         }
 
-        $value = (string) $value;
+        $value = PlainTextNormalizer::decodeHtmlEntities((string) $value);
 
         // Keep medicine codes and barcodes with leading zeroes intact in Excel CSV.
         if ($forceText) {
