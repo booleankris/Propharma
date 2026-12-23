@@ -11,6 +11,7 @@ class KasBankMutationQuery
     private const EXCLUDED_TYPES = [
         'KREDIT CUTOFF',
         'PIUTANG CUTOFF',
+        'CASH CUTOFF',
         'PENYESUAIAN HUTANG',
         'PENYESUAIAN PIUTANG',
         'RETUR',

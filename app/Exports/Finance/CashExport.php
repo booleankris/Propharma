@@ -52,6 +52,7 @@ class CashExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
         if (!empty($this->filters['account_status'])) {
             if ($this->filters['account_status'] === 'ASSIGNED') $filterAkun = 'Sudah Pilih Akun';
             elseif ($this->filters['account_status'] === 'UNASSIGNED') $filterAkun = 'Belum Pilih Akun';
+            elseif ($this->filters['account_status'] === 'CUTOFF') $filterAkun = 'Pra-Cut-off (Non-Kas)';
         }
 
         $rows = [
@@ -127,14 +128,18 @@ class CashExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                     }
                 }
 
-                $payment = $detail->payments->first();
-                $hasAccount = ($payment && $payment->account);
+                $payment = $detail->payments->last();
+                $isCutoffPayment = $payment && $payment->payment_type === 'CASH CUTOFF';
+                $hasAccount = ($payment && ($isCutoffPayment || $payment->account));
 
                 if (!empty($this->filters['account_status']) && $this->filters['account_status'] !== 'ALL') {
-                    if ($this->filters['account_status'] === 'ASSIGNED' && !$hasAccount) {
+                    if ($this->filters['account_status'] === 'ASSIGNED' && (!$hasAccount || $isCutoffPayment)) {
                         continue;
                     }
                     if ($this->filters['account_status'] === 'UNASSIGNED' && $hasAccount) {
+                        continue;
+                    }
+                    if ($this->filters['account_status'] === 'CUTOFF' && !$isCutoffPayment) {
                         continue;
                     }
                 }
@@ -150,7 +155,10 @@ class CashExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
                 $nominal = (float) ($detail->nominal ?? $calculatedTotal);
                 $finalTotal = $nominal > 0 ? $nominal : $calculatedTotal;
 
-                if ($hasAccount) {
+                if ($isCutoffPayment) {
+                    $accountName = 'Cut-off (Non-Kas)';
+                    $statusText = 'CUT-OFF (TANPA POTONG KAS & NILAI PEMBELIAN)';
+                } elseif ($hasAccount) {
                     $accountName = $payment->account->name . ($payment->account->code ? " ({$payment->account->code})" : '');
                     $statusText = 'LUNAS (AKUN SIAP)';
                 } else {
@@ -160,9 +168,11 @@ class CashExport implements FromArray, WithStyles, WithColumnWidths, WithTitle
 
                 $tglBeli = $this->safeFormatDate($rcv->date);
 
-                $totalSubtotalSemua += $subtotal;
-                $totalPpnSemua += $ppn;
-                $totalPembelianSemua += $finalTotal;
+                if (!$isCutoffPayment) {
+                    $totalSubtotalSemua += $subtotal;
+                    $totalPpnSemua += $ppn;
+                    $totalPembelianSemua += $finalTotal;
+                }
 
                 $rows[] = [
                     $no++,

@@ -81,7 +81,9 @@ class FinanceAccountBalanceResolver
 
     /**
      * Hitung saldo akun per tanggal tertentu mulai dari hasil Opname (real_balance)
-     * yang dianggap sebagai saldo penutup (akhir hari) pada adjustment_date.
+     * yang dianggap sebagai saldo per momen pencatatan Opname pada adjustment_date.
+     * Mutasi bertanggal sesudah adjustment_date serta mutasi pada tanggal yang sama
+     * yang dibuat sesudah momen Opname tetap dihitung berjalan sampai $asOfDate.
      */
     public static function calculateFromOpnameAnchor(int $accountId, FinanceBalanceAdjustment $opname, string $asOfDate): float
     {
@@ -91,14 +93,10 @@ class FinanceAccountBalanceResolver
         }
 
         $balance = (float) $opname->real_balance;
-        if ($asOfDate === $anchorDate) {
-            return round($balance, 2);
-        }
 
-        $payments = FinancePayment::where('account_id', $accountId)
-            ->whereDate('payment_date', '>', $anchorDate)
-            ->whereDate('payment_date', '<=', $asOfDate)
-            ->get(['payment_type', 'amount', 'transfer_account_id', 'reference_number']);
+        $paymentsQuery = FinancePayment::where('account_id', $accountId);
+        self::applyAfterOpnameAnchorScope($paymentsQuery, $opname, $asOfDate);
+        $payments = $paymentsQuery->get(['payment_type', 'amount', 'transfer_account_id', 'reference_number']);
 
         foreach ($payments as $payment) {
             if (in_array($payment->payment_type, self::INFLOW_TYPES, true)) {
@@ -114,13 +112,96 @@ class FinanceAccountBalanceResolver
             }
         }
 
-        $balance += (float) FinancePayment::whereIn('payment_type', self::TRANSFER_TYPES)
-            ->where('transfer_account_id', $accountId)
-            ->whereDate('payment_date', '>', $anchorDate)
-            ->whereDate('payment_date', '<=', $asOfDate)
-            ->sum('amount');
+        $transfersInQuery = FinancePayment::whereIn('payment_type', self::TRANSFER_TYPES)
+            ->where('transfer_account_id', $accountId);
+        self::applyAfterOpnameAnchorScope($transfersInQuery, $opname, $asOfDate);
+        $balance += (float) $transfersInQuery->sum('amount');
 
         return round($balance, 2);
+    }
+
+    /**
+     * Filter mutasi yang terjadi sesudah momen snapshot Opname sampai $asOfDate (inklusif).
+     */
+    private static function applyAfterOpnameAnchorScope($query, FinanceBalanceAdjustment $opname, string $asOfDate): void
+    {
+        $anchorDate = $opname->adjustment_date?->format('Y-m-d');
+        $anchorPaymentId = (int) ($opname->finance_payment_id ?? 0);
+        $cutoffTimestamp = self::resolveOpnameCutoffTimestamp($opname);
+
+        $query->whereDate('payment_date', '<=', $asOfDate)
+            ->where(function ($q) use ($anchorDate, $anchorPaymentId, $cutoffTimestamp) {
+                $q->whereDate('payment_date', '>', $anchorDate);
+
+                if ($anchorPaymentId > 0 || $cutoffTimestamp !== null) {
+                    $q->orWhere(function ($sameDay) use ($anchorDate, $anchorPaymentId, $cutoffTimestamp) {
+                        $sameDay->whereDate('payment_date', '=', $anchorDate);
+                        if ($anchorPaymentId > 0) {
+                            $sameDay->where('id', '>', $anchorPaymentId);
+                        } else {
+                            $sameDay->where('created_at', '>', $cutoffTimestamp);
+                        }
+                    });
+                }
+            });
+    }
+
+    private static function resolveOpnameCutoffTimestamp(FinanceBalanceAdjustment $opname): ?Carbon
+    {
+        $adjustedAt = $opname->adjusted_at ? Carbon::parse($opname->adjusted_at) : null;
+        $createdAt = $opname->created_at ? Carbon::parse($opname->created_at) : null;
+
+        if ($adjustedAt && $createdAt) {
+            return $createdAt->gt($adjustedAt) ? $createdAt : $adjustedAt;
+        }
+
+        return $adjustedAt ?? $createdAt;
+    }
+
+    /**
+     * Sinkronkan saldo buku (finance_accounts.balance) akun terdampak mutasi
+     * agar selalu selaras dengan SALDO AWAL / Opname (atau fallback delta jika belum punya anchor).
+     *
+     * @param  array<int, float>  $fallbackDeltasByAccountId
+     */
+    public static function syncLiveBalances(array $fallbackDeltasByAccountId, ?string $asOfDate = null): void
+    {
+        if (empty($fallbackDeltasByAccountId)) {
+            return;
+        }
+
+        $targetDate = $asOfDate ?: now()->toDateString();
+        ksort($fallbackDeltasByAccountId);
+
+        foreach ($fallbackDeltasByAccountId as $accountId => $fallbackDelta) {
+            $lockedAccount = FinanceAccount::lockForUpdate()->find((int) $accountId);
+            if (!$lockedAccount) {
+                continue;
+            }
+
+            $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
+                ->where('account_id', $lockedAccount->id)
+                ->first();
+
+            if ($opening) {
+                $lockedAccount->update([
+                    'balance' => self::calculateFromOpening($lockedAccount->id, $opening, $targetDate),
+                ]);
+                continue;
+            }
+
+            $latestOpname = self::latestOpnameOnOrBefore($lockedAccount->id, $targetDate);
+            if ($latestOpname) {
+                $lockedAccount->update([
+                    'balance' => self::calculateFromOpnameAnchor($lockedAccount->id, $latestOpname, $targetDate),
+                ]);
+                continue;
+            }
+
+            $lockedAccount->update([
+                'balance' => round((float) $lockedAccount->balance + (float) $fallbackDelta, 2),
+            ]);
+        }
     }
 
     /**

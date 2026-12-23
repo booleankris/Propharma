@@ -692,6 +692,155 @@ class FinanceSaldoAwalOpnameTest extends TestCase
             ->assertJsonPath("accounts.{$this->kasAccount->id}.running_net_after", 2500000);
     }
 
+    public function test_same_day_transactions_created_after_opname_affect_closing_and_match_live_balance(): void
+    {
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        $expenseAccount = FinanceAccount::create([
+            'code' => '6-10001',
+            'pharmacy_id' => null,
+            'name' => 'Biaya Operasional',
+            'category' => 'Beban Operasional',
+            'account_type' => 'bank',
+            'balance' => 0,
+            'is_active' => true,
+        ]);
+
+        // 1. Mutasi pra-opname pagi hari (21 Des jam 09:00): sudah masuk angka opname, tidak boleh double-count
+        Carbon::setTestNow(Carbon::create(2026, 12, 21, 9, 0, 0));
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->bankAccount->id,
+            'payment_type' => 'PENJUALAN NON TUNAI',
+            'payment_date' => '2026-12-21',
+            'amount' => 2000000,
+            'created_by' => $this->financeUser->id,
+        ]);
+        $this->kasAccount->update(['balance' => 1000000]);
+        $this->bankAccount->update(['balance' => 2000000]);
+
+        // 2. Opname pada 21 Des jam 11:07 -> saldo riil Rp 30.374.441
+        Carbon::setTestNow(Carbon::create(2026, 12, 21, 11, 7, 26));
+        $this->post('/finance/kas-bank/adjust-balance', [
+            'account_id' => $this->bankAccount->id,
+            'real_balance' => 30374441,
+            'adjustment_date' => '2026-12-21',
+            'as_opening_balance' => false,
+        ])->assertRedirect();
+
+        $freshBank = $this->bankAccount->fresh();
+        $this->assertSame(30374441.0, (float) $freshBank->balance);
+        $this->assertSame(
+            30374441.0,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($freshBank, '2026-12-21', '2026-12-21')
+        );
+
+        // 3. Penjualan & setoran di tanggal SAMA (21 Des jam 15:00) sesudah jam opname (+8.377.413 & +500.000)
+        Carbon::setTestNow(Carbon::create(2026, 12, 21, 15, 0, 0));
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->bankAccount->id,
+            'payment_type' => 'PENJUALAN NON TUNAI',
+            'payment_date' => '2026-12-21',
+            'amount' => 8377413,
+            'created_by' => $this->financeUser->id,
+        ]);
+        $this->bankAccount->increment('balance', 8377413);
+
+        $this->post('/finance/setoran', [
+            'transfer_account_id' => $this->bankAccount->id,
+            'payment_date' => '2026-12-21',
+            'amount' => 500000,
+        ])->assertRedirect();
+
+        // 4. Keesokan harinya (22 Des jam 13:36): pengeluaran diinput dengan tanggal bayar 21 Des (21.348.323,07)
+        // serta pengeluaran historis pra-opname bertanggal 19 Des (1.000.000) yang tidak boleh memotong saldo opname
+        Carbon::setTestNow(Carbon::create(2026, 12, 22, 13, 36, 20));
+        $this->post('/finance/biaya', [
+            'account_id' => $this->bankAccount->id,
+            'expense_account_id' => $expenseAccount->id,
+            'payment_date' => '2026-12-21',
+            'amount' => 21348323.07,
+        ])->assertRedirect();
+
+        $this->post('/finance/biaya', [
+            'account_id' => $this->bankAccount->id,
+            'expense_account_id' => $expenseAccount->id,
+            'payment_date' => '2026-12-19',
+            'amount' => 1000000,
+        ])->assertRedirect();
+
+        // Harapan: 30.374.441 + 8.377.413 + 500.000 - 21.348.323,07 = 17.903.530,93 (db_balance === Saldo 22/12 === Saldo 21/12)
+        $freshBank = $this->bankAccount->fresh();
+        $expectedBalance = 17903530.93;
+        $this->assertSame($expectedBalance, (float) $freshBank->balance);
+        $this->assertSame(
+            $expectedBalance,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($freshBank, '2026-12-22', '2026-12-22')
+        );
+        $this->assertSame(
+            $expectedBalance,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($freshBank, '2026-12-21', '2026-12-22')
+        );
+        $this->assertSame(
+            $expectedBalance,
+            FinanceAccountBalanceResolver::resolveOpeningBalanceAtStartDate($freshBank, '2026-12-22', '2026-12-22')
+        );
+    }
+
+    public function test_zero_diff_opname_uses_cutoff_timestamp_for_same_day_post_opname_transactions(): void
+    {
+        $this->withoutMiddleware();
+        $this->actingAs($this->financeUser);
+
+        $expenseAccount = FinanceAccount::create([
+            'code' => '6-10002',
+            'pharmacy_id' => null,
+            'name' => 'Biaya Listrik',
+            'category' => 'Beban Operasional',
+            'account_type' => 'bank',
+            'balance' => 0,
+            'is_active' => true,
+        ]);
+
+        Carbon::setTestNow(Carbon::create(2026, 12, 22, 10, 0, 0));
+        FinancePayment::create([
+            'pharmacy_id' => 1,
+            'account_id' => $this->bankAccount->id,
+            'payment_type' => 'PENJUALAN NON TUNAI',
+            'payment_date' => '2026-12-22',
+            'amount' => 1000000,
+            'created_by' => $this->financeUser->id,
+        ]);
+        $this->bankAccount->update(['balance' => 1000000]);
+
+        // Opname diff = 0 (finance_payment_id = null) pada jam 10:05:00
+        Carbon::setTestNow(Carbon::create(2026, 12, 22, 10, 5, 0));
+        $this->post('/finance/kas-bank/adjust-balance', [
+            'account_id' => $this->bankAccount->id,
+            'real_balance' => 1000000,
+            'adjustment_date' => '2026-12-22',
+            'as_opening_balance' => false,
+        ])->assertRedirect();
+
+        // Pengeluaran sesudah opname pada tanggal yang sama (jam 14:00:00)
+        Carbon::setTestNow(Carbon::create(2026, 12, 22, 14, 0, 0));
+        $this->post('/finance/biaya', [
+            'account_id' => $this->bankAccount->id,
+            'expense_account_id' => $expenseAccount->id,
+            'payment_date' => '2026-12-22',
+            'amount' => 250000,
+        ])->assertRedirect();
+
+        $freshBank = $this->bankAccount->fresh();
+        $this->assertSame(750000.0, (float) $freshBank->balance);
+        $this->assertSame(
+            750000.0,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($freshBank, '2026-12-22', '2026-12-22')
+        );
+    }
+
     protected function tearDown(): void
     {
         Carbon::setTestNow();

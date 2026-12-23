@@ -528,8 +528,10 @@ class FinanceController extends Controller
                 'notes' => $validated['notes'] ?? 'Setoran tunai kasir ke rekening bank',
                 'created_by' => Auth::id(),
             ]);
-            $source->decrement('balance', $validated['amount']);
-            $target->increment('balance', $validated['amount']);
+            $this->syncAccountsAfterPaymentMutation([
+                $source->id => -(float) $validated['amount'],
+                $target->id => (float) $validated['amount'],
+            ]);
             $this->clearStatsCache();
         });
 
@@ -574,40 +576,14 @@ class FinanceController extends Controller
                 'created_by' => Auth::id(),
             ]);
 
-            $source->decrement('balance', $validated['amount']);
-            $target->increment('balance', $validated['amount']);
+            $this->syncAccountsAfterPaymentMutation([
+                $source->id => -(float) $validated['amount'],
+                $target->id => (float) $validated['amount'],
+            ]);
             $this->clearStatsCache();
         });
 
         return back()->with('success', 'Penarikan tunai dari rekening bank ke kas apotek berhasil dicatat.');
-    }
-
-    /**
-     * Tentukan apakah mutasi pada payment_date memengaruhi saldo buku live saat ini
-     * berdasarkan anchor SALDO AWAL / Opname akun.
-     */
-    private function shouldTransferAffectLiveBalance(int $accountId, string $paymentDate): bool
-    {
-        $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
-            ->where('account_id', $accountId)
-            ->orderByDesc('payment_date')
-            ->orderByDesc('id')
-            ->first();
-
-        if ($opening && $opening->payment_date) {
-            return $paymentDate >= $opening->payment_date->format('Y-m-d');
-        }
-
-        $latestOpname = FinanceAccountBalanceResolver::latestOpnameOnOrBefore($accountId, now()->toDateString());
-        if ($latestOpname && $latestOpname->adjustment_date) {
-            $anchorDate = $latestOpname->adjustment_date->format('Y-m-d');
-            if ($anchorDate < now()->toDateString()) {
-                return $paymentDate > $anchorDate;
-            }
-            return $paymentDate >= $anchorDate;
-        }
-
-        return true;
     }
 
     /**
@@ -669,12 +645,10 @@ class FinanceController extends Controller
                 'created_by' => Auth::id(),
             ]);
 
-            if ($this->shouldTransferAffectLiveBalance($source->id, $paymentDate)) {
-                $source->decrement('balance', $amount);
-            }
-            if ($this->shouldTransferAffectLiveBalance($target->id, $paymentDate)) {
-                $target->increment('balance', $amount);
-            }
+            $this->syncAccountsAfterPaymentMutation([
+                $source->id => -$amount,
+                $target->id => $amount,
+            ]);
             $this->clearStatsCache();
         });
 
@@ -2251,10 +2225,9 @@ class FinanceController extends Controller
             ]);
 
             if (!$isDiskon) {
-                $opening = FinancePayment::where('payment_type', 'SALDO AWAL')->where('account_id', $account->id)->first();
-                if (!$opening || $validated['payment_date'] >= $opening->payment_date->format('Y-m-d')) {
-                    FinanceAccount::whereKey($account->id)->increment('balance', $validated['amount']);
-                }
+                $this->syncAccountsAfterPaymentMutation([
+                    $account->id => (float) $validated['amount'],
+                ]);
             }
             $this->clearStatsCache();
         });
@@ -2298,23 +2271,8 @@ class FinanceController extends Controller
 
         DB::transaction(function () use ($payment, $validated, $newAccount, $incomeAccount, $isDiskon) {
             $wasPendapatan = $payment->payment_type === 'PENDAPATAN';
-
-            if ($wasPendapatan && $payment->account_id) {
-                $oldOpening = FinancePayment::where('payment_type', 'SALDO AWAL')->where('account_id', $payment->account_id)->first();
-                $oldDate = $payment->payment_date instanceof \Carbon\Carbon
-                    ? $payment->payment_date->format('Y-m-d')
-                    : (string) $payment->payment_date;
-                if (!$oldOpening || $oldDate >= $oldOpening->payment_date->format('Y-m-d')) {
-                    FinanceAccount::whereKey($payment->account_id)->decrement('balance', $payment->amount);
-                }
-            }
-
-            if (!$isDiskon) {
-                $newOpening = FinancePayment::where('payment_type', 'SALDO AWAL')->where('account_id', $newAccount->id)->first();
-                if (!$newOpening || $validated['payment_date'] >= $newOpening->payment_date->format('Y-m-d')) {
-                    FinanceAccount::whereKey($newAccount->id)->increment('balance', $validated['amount']);
-                }
-            }
+            $oldAccountId = $payment->account_id ? (int) $payment->account_id : null;
+            $oldAmount = (float) $payment->amount;
 
             $payment->update([
                 'account_id' => $newAccount->id,
@@ -2327,6 +2285,15 @@ class FinanceController extends Controller
                 'reference_number' => $validated['reference_number'] ?? null,
                 'notes' => $validated['notes'] ?? null,
             ]);
+
+            $fallbackDeltas = [];
+            if ($wasPendapatan && $oldAccountId) {
+                $fallbackDeltas[$oldAccountId] = ($fallbackDeltas[$oldAccountId] ?? 0.0) - $oldAmount;
+            }
+            if (!$isDiskon) {
+                $fallbackDeltas[$newAccount->id] = ($fallbackDeltas[$newAccount->id] ?? 0.0) + (float) $validated['amount'];
+            }
+            $this->syncAccountsAfterPaymentMutation($fallbackDeltas);
 
             $this->clearStatsCache();
         });
@@ -2342,17 +2309,15 @@ class FinanceController extends Controller
         $payment = FinancePayment::whereIn('payment_type', ['PENDAPATAN', 'DISKON'])->findOrFail($id);
 
         DB::transaction(function () use ($payment) {
-            if ($payment->payment_type === 'PENDAPATAN' && $payment->account_id) {
-                $opening = FinancePayment::where('payment_type', 'SALDO AWAL')->where('account_id', $payment->account_id)->first();
-                $oldDate = $payment->payment_date instanceof \Carbon\Carbon
-                    ? $payment->payment_date->format('Y-m-d')
-                    : (string) $payment->payment_date;
-                if (!$opening || $oldDate >= $opening->payment_date->format('Y-m-d')) {
-                    FinanceAccount::whereKey($payment->account_id)->decrement('balance', $payment->amount);
-                }
-            }
+            $wasPendapatan = $payment->payment_type === 'PENDAPATAN';
+            $oldAccountId = $payment->account_id ? (int) $payment->account_id : null;
+            $oldAmount = (float) $payment->amount;
 
             $payment->delete();
+
+            if ($wasPendapatan && $oldAccountId) {
+                $this->syncAccountsAfterPaymentMutation([$oldAccountId => -$oldAmount]);
+            }
 
             $this->clearStatsCache();
         });
@@ -2372,42 +2337,7 @@ class FinanceController extends Controller
      */
     private function syncAccountsAfterPaymentMutation(array $fallbackDeltasByAccountId, ?string $asOfDate = null): void
     {
-        if (empty($fallbackDeltasByAccountId)) {
-            return;
-        }
-
-        $targetDate = $asOfDate ?: now()->toDateString();
-        ksort($fallbackDeltasByAccountId);
-
-        foreach ($fallbackDeltasByAccountId as $accountId => $fallbackDelta) {
-            $lockedAccount = FinanceAccount::lockForUpdate()->find((int) $accountId);
-            if (!$lockedAccount) {
-                continue;
-            }
-
-            $opening = FinancePayment::where('payment_type', 'SALDO AWAL')
-                ->where('account_id', $lockedAccount->id)
-                ->first();
-
-            if ($opening) {
-                $lockedAccount->update([
-                    'balance' => $this->calculateBalanceFromOpening($lockedAccount->id, $opening, $targetDate),
-                ]);
-                continue;
-            }
-
-            $latestOpname = FinanceAccountBalanceResolver::latestOpnameOnOrBefore($lockedAccount->id, $targetDate);
-            if ($latestOpname) {
-                $lockedAccount->update([
-                    'balance' => FinanceAccountBalanceResolver::calculateFromOpnameAnchor($lockedAccount->id, $latestOpname, $targetDate),
-                ]);
-                continue;
-            }
-
-            $lockedAccount->update([
-                'balance' => round((float) $lockedAccount->balance + (float) $fallbackDelta, 2),
-            ]);
-        }
+        FinanceAccountBalanceResolver::syncLiveBalances($fallbackDeltasByAccountId, $asOfDate);
     }
 
     /**
@@ -3375,18 +3305,21 @@ class FinanceController extends Controller
                 $total = $invoiceAmounts['total'];
 
                 $latestPayment = $detail->payments->last();
+                $isCutoffPayment = $latestPayment && $latestPayment->payment_type === 'CASH CUTOFF';
                 $akunPembayaran = null;
-                if ($latestPayment && $latestPayment->account) {
+                if ($latestPayment && ($isCutoffPayment || $latestPayment->account)) {
                     $akunPembayaran = [
-                        'id' => $latestPayment->account->id,
-                        'nama' => $latestPayment->account->name,
-                        'kode' => $latestPayment->account->code,
-                        'kategori' => $latestPayment->account->category,
-                        'noRekening' => $latestPayment->account->account_number,
+                        'id' => $isCutoffPayment ? null : $latestPayment->account->id,
+                        'nama' => $isCutoffPayment ? 'Cut-off (Non-Kas)' : $latestPayment->account->name,
+                        'kode' => $isCutoffPayment ? 'CUTOFF' : $latestPayment->account->code,
+                        'kategori' => $isCutoffPayment ? 'Non-Kas (Pra-Cut-off)' : $latestPayment->account->category,
+                        'noRekening' => $isCutoffPayment ? null : $latestPayment->account->account_number,
                         'noReferensi' => $latestPayment->reference_number,
                         'tanggal' => \Carbon\Carbon::parse($latestPayment->payment_date)->format('d/m/Y'),
                         'rawTanggal' => $latestPayment->payment_date ? \Carbon\Carbon::parse($latestPayment->payment_date)->format('Y-m-d') : null,
+                        'catatan' => $latestPayment->notes,
                         'diprosesOleh' => $latestPayment->creator->name ?? 'Staf',
+                        'is_cutoff' => $isCutoffPayment,
                     ];
                 }
 
@@ -3398,13 +3331,14 @@ class FinanceController extends Controller
                     'referensi' => $detail->receiving_details_code ?: $rec->code,
                     'tanggal' => $detail->invoice_date ? \Carbon\Carbon::parse($detail->invoice_date)->format('d/m/Y') : ($rec->date ?: '-'),
                     'raw_tanggal' => $detail->invoice_date ? \Carbon\Carbon::parse($detail->invoice_date)->format('Y-m-d') : ($rec->date ?: null),
-                    'status' => 'Lunas (Cash)',
+                    'status' => $isCutoffPayment ? 'Cut-off (Non-Kas)' : 'Lunas (Cash)',
                     'subtotal' => $subtotal,
                     'ppn' => $ppnNominal,
                     'total' => $total,
                     'gudang' => $rec->pharmacy->name ?? 'Gudang Utama',
                     'akunPembayaran' => $akunPembayaran,
                     'has_account' => !empty($akunPembayaran),
+                    'is_cutoff' => $isCutoffPayment,
                     'items' => $itemsList,
                     'lastModified' => \Carbon\Carbon::parse($rec->updated_at)->format('d M Y H:i'),
                 ];
@@ -3702,7 +3636,7 @@ class FinanceController extends Controller
     protected function applyMutasiBranchScope($query, array $targetPharmacyIds)
     {
         return $query
-            ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF', 'PENYESUAIAN HUTANG', 'PENYESUAIAN PIUTANG', 'RETUR'])
+            ->whereNotIn('payment_type', ['KREDIT CUTOFF', 'PIUTANG CUTOFF', 'CASH CUTOFF', 'PENYESUAIAN HUTANG', 'PENYESUAIAN PIUTANG', 'RETUR'])
             ->where(function ($q) use ($targetPharmacyIds) {
                 $q
                     ->whereHas('receiving', function ($sub) use ($targetPharmacyIds) {
@@ -4939,20 +4873,29 @@ class FinanceController extends Controller
             ? $this->payablesReceivablesService()->getHutangDataset($targetPharmacyIds, [], false)['stats']
             : ($isPrecomputedHutangStats ? $hutang : $this->summarizeHutangStats($hutang));
 
-        // Cash Stats
-        $totalCashPurchases = array_sum(array_column($cash, 'total'));
+        // Cash Stats (faktur CASH CUTOFF tidak menambah Total Pembelian Cash)
+        $totalCashPurchases = 0.0;
         $totalCashCount = count($cash);
         $countSudahPilihAkun = 0;
         $countBelumPilihAkun = 0;
-        $totalNominalBelumPilihAkun = 0;
+        $countCutoffCash = 0;
+        $totalNominalBelumPilihAkun = 0.0;
         foreach ($cash as $c) {
-            if (!empty($c['akunPembayaran'])) {
+            $isCutoffCash = !empty($c['is_cutoff']);
+            if (!$isCutoffCash) {
+                $totalCashPurchases += (float) ($c['total'] ?? 0);
+            }
+            if ($isCutoffCash) {
+                $countCutoffCash++;
+                $countSudahPilihAkun++;
+            } elseif (!empty($c['akunPembayaran'])) {
                 $countSudahPilihAkun++;
             } else {
                 $countBelumPilihAkun++;
                 $totalNominalBelumPilihAkun += (float) ($c['total'] ?? 0);
             }
         }
+        $totalCashPurchases = round($totalCashPurchases, 2);
 
         // Piutang Stats
         $piutangStats = $piutang === null
@@ -5024,6 +4967,7 @@ class FinanceController extends Controller
             'totalCashCount' => $totalCashCount,
             'countSudahPilihAkun' => $countSudahPilihAkun,
             'countBelumPilihAkun' => $countBelumPilihAkun,
+            'countCutoffCash' => $countCutoffCash,
             'totalNominalBelumPilihAkun' => $totalNominalBelumPilihAkun,
             'totalBiaya' => $kasKeluarBiaya,
             'countBiayaTotal' => $countBiayaTotal,
@@ -5325,7 +5269,7 @@ class FinanceController extends Controller
                 }
 
                 if (!$isCutoff && $account && $netCashAmount >= 0.005) {
-                    $account->decrement('balance', $netCashAmount);
+                    $this->syncAccountsAfterPaymentMutation([$account->id => -$netCashAmount]);
                 }
             });
 
@@ -5397,7 +5341,7 @@ class FinanceController extends Controller
 
             // 2. Kurangi saldo akun Kas & Bank sesuai nominal kas/bank riil
             if (!$isCutoff && $account && $netCashAmount >= 0.005) {
-                $account->decrement('balance', $netCashAmount);
+                $this->syncAccountsAfterPaymentMutation([$account->id => -$netCashAmount]);
             }
 
             // 3. Hitung akumulasi pembayaran yang sudah masuk
@@ -5471,7 +5415,7 @@ class FinanceController extends Controller
                 'created_by' => Auth::id(),
             ]);
 
-            $lockedAccount->decrement('balance', $amount);
+            $this->syncAccountsAfterPaymentMutation([$lockedAccount->id => -$amount]);
         });
 
         $this->clearStatsCache();
@@ -5536,7 +5480,7 @@ class FinanceController extends Controller
                 ]);
                 $totalPaid += $due;
             }
-            $lockedAccount->decrement('balance', $totalPaid);
+            $this->syncAccountsAfterPaymentMutation([$lockedAccount->id => -$totalPaid]);
         });
 
         $this->clearStatsCache();
@@ -5544,96 +5488,147 @@ class FinanceController extends Controller
     }
 
     /**
-     * Tetapkan atau ubah akun Kas & Bank untuk Pembelian Cash (Tunai).
+     * Tetapkan atau ubah akun Kas & Bank (atau tandai Pra-Cut-off non-kas) untuk Pembelian Cash (Tunai).
      */
     public function assignCashAccount(Request $request)
     {
+        $isCutoff = $request->boolean('is_cutoff');
+
         $validated = $request->validate([
             'receiving_detail_id' => 'required|exists:receiving_details,id',
-            'account_id' => 'required|exists:finance_accounts,id',
-            'payment_date' => 'nullable|date',
+            'account_id' => $isCutoff ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
+            'payment_date' => $isCutoff ? 'required|date' : 'nullable|date',
             'reference_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:500',
+            'is_cutoff' => 'nullable|boolean',
         ]);
 
-        $detail = ReceivingDetails::with(['receiving_items', 'receiving'])->findOrFail($validated['receiving_detail_id']);
-        $account = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
-
-        if ($account->category !== 'Kas & Bank') {
-            return back()->withErrors(['account_id' => 'Akun pembayaran harus berkategori Kas & Bank.']);
+        $detail = ReceivingDetails::with(['receiving_items', 'receiving', 'creditor'])->findOrFail($validated['receiving_detail_id']);
+        $account = null;
+        if (!$isCutoff) {
+            $account = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
+            if ($account->category !== 'Kas & Bank') {
+                return back()->withErrors(['account_id' => 'Akun pembayaran harus berkategori Kas & Bank.']);
+            }
         }
 
-        DB::transaction(function () use ($validated, $detail, $account) {
-            // Hitung total invoice
-            $subtotal = 0;
-            foreach ($detail->receiving_items as $item) {
-                $qty = (float) ($item->qty_received ?? 0);
-                $harga = (float) ($item->raw_price ?? ($item->order_items->price ?? 0));
-                $totalItem = (float) ($item->total ?? ($qty * $harga));
-                $subtotal += $totalItem;
-            }
-            $ppnType = strtoupper(trim($detail->invoice_ppn ?? $detail->creditor?->ppn_type ?? 'TANPA'));
-            $totalInvoice = ReceivingInvoiceTotals::calculate($detail->receiving_items, $ppnType)['total'];
-
-            // Cek apakah sudah pernah ada payment record untuk detail ini
-            $existingPayment = FinancePayment::lockForUpdate()->where('receiving_detail_id', $detail->id)->first();
+        DB::transaction(function () use ($validated, $detail, $account, $isCutoff) {
             $fallbackDeltas = [];
+            $cutoffAccountId = $isCutoff
+                ? $this->resolveCutoffReferenceAccountId($detail->receiving?->pharmacy_id)
+                : 0;
 
-            if ($existingPayment) {
-                $oldAccountId = $existingPayment->account_id ? (int) $existingPayment->account_id : null;
-                $oldAmount = (float) $existingPayment->amount;
-
-                $lockIds = array_values(array_unique(array_filter([$oldAccountId, (int) $account->id])));
-                sort($lockIds);
-                FinanceAccount::whereIn('id', $lockIds)->orderBy('id')->lockForUpdate()->get();
-
-                $preservedDate = !empty($validated['payment_date'])
-                    ? $validated['payment_date']
-                    : ($existingPayment->payment_date?->format('Y-m-d') ?? now()->toDateString());
-
-                $existingPayment->update([
-                    'pharmacy_id' => $detail->receiving?->pharmacy_id,
-                    'account_id' => $account->id,
-                    'payment_date' => $preservedDate,
-                    'amount' => $totalInvoice,
-                    'reference_number' => $validated['reference_number'] ?? $existingPayment->reference_number,
-                    'notes' => $validated['notes'] ?? $existingPayment->notes,
-                    'created_by' => Auth::id(),
-                ]);
-
-                if ($oldAccountId && $oldAccountId !== (int) $account->id) {
-                    $fallbackDeltas[$oldAccountId] = $oldAmount;
-                    $fallbackDeltas[$account->id] = -$totalInvoice;
-                } else {
-                    $fallbackDeltas[$account->id] = $oldAmount - $totalInvoice;
-                }
-            } else {
-                FinanceAccount::whereKey($account->id)->lockForUpdate()->first();
-                FinancePayment::create([
-                    'pharmacy_id' => $detail->receiving?->pharmacy_id,
-                    'receiving_id' => $detail->receiving_id,
-                    'receiving_detail_id' => $detail->id,
-                    'account_id' => $account->id,
-                    'payment_type' => 'CASH',
-                    'payment_date' => $validated['payment_date'] ?? now()->toDateString(),
-                    'amount' => $totalInvoice,
-                    'reference_number' => $validated['reference_number'] ?? null,
-                    'notes' => $validated['notes'] ?? 'Pembelian Cash via ' . $account->name,
-                    'created_by' => Auth::id(),
-                ]);
-                $fallbackDeltas[$account->id] = -$totalInvoice;
-            }
+            $this->applyCashAssignmentForDetail(
+                $detail,
+                $account,
+                $isCutoff,
+                $cutoffAccountId,
+                $validated['payment_date'] ?? null,
+                $validated['reference_number'] ?? null,
+                $validated['notes'] ?? null,
+                $fallbackDeltas
+            );
 
             $this->syncAccountsAfterPaymentMutation($fallbackDeltas);
-
-            // Pastikan status receiving adalah 3 (Lunas)
-            if ($detail->receiving) {
-                $detail->receiving->update(['status' => 3]);
-            }
         });
 
         $this->clearStatsCache();
-        return back()->with('success', 'Akun pembayaran pembelian cash berhasil disimpan.');
+        return back()->with('success', $isCutoff
+            ? 'Pembelian cash berhasil ditandai sebagai Pra-Cut-off (tanpa potong Kas & Bank dan tanpa menambah nilai pembelian).'
+            : 'Akun pembayaran pembelian cash berhasil disimpan.');
+    }
+
+    /**
+     * Terapkan penetapan akun Kas & Bank atau Pra-Cut-off (CASH CUTOFF) untuk 1 detail pembelian cash.
+     * Menjaga saldo Kas & Bank tetap utuh untuk mode Cut-off, termasuk saat peralihan reguler <-> cut-off.
+     *
+     * @param  array<int, float>  $fallbackDeltas
+     */
+    private function applyCashAssignmentForDetail(
+        ReceivingDetails $detail,
+        ?FinanceAccount $account,
+        bool $isCutoff,
+        int $cutoffAccountId,
+        ?string $paymentDate,
+        ?string $referenceNumber,
+        ?string $notes,
+        array &$fallbackDeltas
+    ): void {
+        $ppnType = strtoupper(trim($detail->invoice_ppn ?? $detail->creditor?->ppn_type ?? 'TANPA'));
+        $totalInvoice = ReceivingInvoiceTotals::calculate($detail->receiving_items, $ppnType)['total'];
+
+        $existingPayment = FinancePayment::lockForUpdate()->where('receiving_detail_id', $detail->id)->first();
+        $oldAccountId = ($existingPayment && $existingPayment->account_id) ? (int) $existingPayment->account_id : null;
+        $oldAmount = $existingPayment ? (float) $existingPayment->amount : 0.0;
+        $oldWasRegularCash = $existingPayment && $existingPayment->payment_type === 'CASH';
+
+        $lockIds = [];
+        if ($oldWasRegularCash && $oldAccountId) {
+            $lockIds[] = $oldAccountId;
+        }
+        if (!$isCutoff && $account) {
+            $lockIds[] = (int) $account->id;
+        }
+        $lockIds = array_values(array_unique(array_filter($lockIds)));
+        if (!empty($lockIds)) {
+            sort($lockIds);
+            FinanceAccount::whereIn('id', $lockIds)->orderBy('id')->lockForUpdate()->get();
+        }
+
+        $targetAccountId = $isCutoff ? $cutoffAccountId : (int) $account->id;
+        $targetPaymentType = $isCutoff ? 'CASH CUTOFF' : 'CASH';
+        $resolvedDate = !empty($paymentDate)
+            ? $paymentDate
+            : ($existingPayment?->payment_date?->format('Y-m-d') ?? now()->toDateString());
+        $resolvedRef = $referenceNumber !== null && trim($referenceNumber) !== ''
+            ? trim($referenceNumber)
+            : ($isCutoff ? 'CUTOFF-CASH' : $existingPayment?->reference_number);
+
+        $rawNotes = trim((string) ($notes ?? ''));
+        if ($isCutoff) {
+            $resolvedNotes = $rawNotes !== ''
+                ? (str_contains(strtolower($rawNotes), 'cut-off') ? $rawNotes : '[Pra-Cut-off] ' . $rawNotes)
+                : 'Pembelian Cash Pra-Cut-off (Tanpa Potong Kas & Bank & Nilai Pembelian)';
+        } else {
+            $resolvedNotes = $rawNotes !== '' ? $rawNotes : ('Pembelian Cash via ' . $account->name);
+        }
+
+        if ($existingPayment) {
+            $existingPayment->update([
+                'pharmacy_id' => $detail->receiving?->pharmacy_id,
+                'account_id' => $targetAccountId,
+                'payment_type' => $targetPaymentType,
+                'payment_date' => $resolvedDate,
+                'amount' => $totalInvoice,
+                'reference_number' => $resolvedRef,
+                'notes' => $resolvedNotes,
+                'created_by' => Auth::id(),
+            ]);
+        } else {
+            FinancePayment::create([
+                'pharmacy_id' => $detail->receiving?->pharmacy_id,
+                'receiving_id' => $detail->receiving_id,
+                'receiving_detail_id' => $detail->id,
+                'account_id' => $targetAccountId,
+                'payment_type' => $targetPaymentType,
+                'payment_date' => $resolvedDate,
+                'amount' => $totalInvoice,
+                'reference_number' => $resolvedRef,
+                'notes' => $resolvedNotes,
+                'created_by' => Auth::id(),
+            ]);
+        }
+
+        if ($oldWasRegularCash && $oldAccountId) {
+            $fallbackDeltas[$oldAccountId] = ($fallbackDeltas[$oldAccountId] ?? 0.0) + $oldAmount;
+        }
+        if (!$isCutoff && $account) {
+            $fallbackDeltas[(int) $account->id] = ($fallbackDeltas[(int) $account->id] ?? 0.0) - $totalInvoice;
+        }
+
+        if ($detail->receiving) {
+            $detail->receiving->update(['status' => 3]);
+        }
     }
 
     /**
@@ -5905,7 +5900,7 @@ class FinanceController extends Controller
             }
 
             if (!$isCutoff && $account && $netCashAmount >= 0.005) {
-                $account->decrement('balance', $netCashAmount);
+                $this->syncAccountsAfterPaymentMutation([$account->id => -$netCashAmount]);
             }
         });
 
@@ -6003,88 +5998,59 @@ class FinanceController extends Controller
     }
 
     /**
-     * Tetapkan akun Kas & Bank massal (multi) untuk Pembelian Cash (Maksimal 10 item).
+     * Tetapkan akun Kas & Bank massal (atau tandai Pra-Cut-off non-kas) untuk Pembelian Cash (Maksimal 10 item).
      */
     public function assignBulkCashAccount(Request $request)
     {
+        $isCutoff = $request->boolean('is_cutoff');
+
         $validated = $request->validate([
             'receiving_detail_ids' => 'required|array|min:1|max:10',
             'receiving_detail_ids.*' => 'required|exists:receiving_details,id',
-            'account_id' => 'required|exists:finance_accounts,id',
-            'payment_date' => 'nullable|date',
+            'account_id' => $isCutoff ? 'nullable|exists:finance_accounts,id' : 'required|exists:finance_accounts,id',
+            'payment_date' => $isCutoff ? 'required|date' : 'nullable|date',
             'reference_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:500',
+            'is_cutoff' => 'nullable|boolean',
         ]);
 
-        $account = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
-        if ($account->category !== 'Kas & Bank') {
-            return back()->withErrors(['account_id' => 'Akun pembayaran harus berkategori Kas & Bank.']);
+        $account = null;
+        if (!$isCutoff) {
+            $account = $this->branchKasBankAccountsQuery()->findOrFail($validated['account_id']);
+            if ($account->category !== 'Kas & Bank') {
+                return back()->withErrors(['account_id' => 'Akun pembayaran harus berkategori Kas & Bank.']);
+            }
         }
 
         $processedCount = 0;
         $explicitPaymentDate = !empty($validated['payment_date']) ? $validated['payment_date'] : null;
 
-        DB::transaction(function () use ($validated, $account, $explicitPaymentDate, &$processedCount) {
+        DB::transaction(function () use ($validated, $account, $isCutoff, $explicitPaymentDate, &$processedCount) {
             $fallbackDeltas = [];
+            $defaultCutoffRefId = $isCutoff ? $this->resolveCutoffReferenceAccountId() : 0;
 
             foreach ($validated['receiving_detail_ids'] as $detailId) {
-                $detail = ReceivingDetails::with(['receiving_items', 'receiving'])->find($detailId);
-                if (!$detail || $detail->invoice_payment !== 'TUNAI')
+                $detail = ReceivingDetails::with(['receiving_items', 'receiving', 'creditor'])->find($detailId);
+                if (!$detail || $detail->invoice_payment !== 'TUNAI') {
                     continue;
-
-                $subtotal = 0;
-                foreach ($detail->receiving_items as $item) {
-                    $qty = (float) ($item->qty_received ?? 0);
-                    $harga = (float) ($item->raw_price ?? ($item->order_items->price ?? 0));
-                    $totalItem = (float) ($item->total ?? ($qty * $harga));
-                    $subtotal += $totalItem;
-                }
-                $ppnType = strtoupper(trim($detail->invoice_ppn ?? $detail->creditor?->ppn_type ?? 'TANPA'));
-                $totalInvoice = ReceivingInvoiceTotals::calculate($detail->receiving_items, $ppnType)['total'];
-
-                $existingPayment = FinancePayment::lockForUpdate()->where('receiving_detail_id', $detail->id)->first();
-                if ($existingPayment) {
-                    $oldAccountId = $existingPayment->account_id ? (int) $existingPayment->account_id : null;
-                    $oldAmount = (float) $existingPayment->amount;
-
-                    $resolvedDate = $explicitPaymentDate
-                        ?? ($existingPayment->payment_date?->format('Y-m-d') ?? now()->toDateString());
-
-                    $existingPayment->update([
-                        'pharmacy_id' => $detail->receiving?->pharmacy_id,
-                        'account_id' => $account->id,
-                        'payment_date' => $resolvedDate,
-                        'amount' => $totalInvoice,
-                        'reference_number' => $validated['reference_number'] ?? $existingPayment->reference_number,
-                        'notes' => $validated['notes'] ?? $existingPayment->notes,
-                        'created_by' => Auth::id(),
-                    ]);
-
-                    if ($oldAccountId && $oldAccountId !== (int) $account->id) {
-                        $fallbackDeltas[$oldAccountId] = ($fallbackDeltas[$oldAccountId] ?? 0.0) + $oldAmount;
-                        $fallbackDeltas[$account->id] = ($fallbackDeltas[$account->id] ?? 0.0) - $totalInvoice;
-                    } else {
-                        $fallbackDeltas[$account->id] = ($fallbackDeltas[$account->id] ?? 0.0) + ($oldAmount - $totalInvoice);
-                    }
-                } else {
-                    FinancePayment::create([
-                        'pharmacy_id' => $detail->receiving?->pharmacy_id,
-                        'receiving_id' => $detail->receiving_id,
-                        'receiving_detail_id' => $detail->id,
-                        'account_id' => $account->id,
-                        'payment_type' => 'CASH',
-                        'payment_date' => $explicitPaymentDate ?? now()->toDateString(),
-                        'amount' => $totalInvoice,
-                        'reference_number' => $validated['reference_number'] ?? null,
-                        'notes' => $validated['notes'] ?? ('Pembelian Cash via ' . $account->name),
-                        'created_by' => Auth::id(),
-                    ]);
-                    $fallbackDeltas[$account->id] = ($fallbackDeltas[$account->id] ?? 0.0) - $totalInvoice;
                 }
 
-                if ($detail->receiving) {
-                    $detail->receiving->update(['status' => 3]);
-                }
+                $cutoffAccountId = $isCutoff
+                    ? ($detail->receiving?->pharmacy_id
+                        ? $this->resolveCutoffReferenceAccountId($detail->receiving->pharmacy_id)
+                        : $defaultCutoffRefId)
+                    : 0;
+
+                $this->applyCashAssignmentForDetail(
+                    $detail,
+                    $account,
+                    $isCutoff,
+                    $cutoffAccountId,
+                    $explicitPaymentDate,
+                    $validated['reference_number'] ?? null,
+                    $validated['notes'] ?? null,
+                    $fallbackDeltas
+                );
 
                 $processedCount++;
             }
@@ -6093,7 +6059,9 @@ class FinanceController extends Controller
         });
 
         $this->clearStatsCache();
-        return back()->with('success', "Berhasil menetapkan akun {$account->name} untuk {$processedCount} transaksi pembelian cash.");
+        return back()->with('success', $isCutoff
+            ? "Berhasil menandai {$processedCount} pembelian cash sebagai Pra-Cut-off (tanpa potong Kas & Bank dan tanpa menambah nilai pembelian)."
+            : "Berhasil menetapkan akun {$account->name} untuk {$processedCount} transaksi pembelian cash.");
     }
 
     /**
@@ -6386,7 +6354,7 @@ class FinanceController extends Controller
                 }
 
                 if (!$isCutoff && $account && $netCashAmount >= 0.005) {
-                    $account->increment('balance', $netCashAmount);
+                    $this->syncAccountsAfterPaymentMutation([$account->id => $netCashAmount]);
                 }
 
                 DB::commit();
@@ -6461,7 +6429,7 @@ class FinanceController extends Controller
 
             // Tambah saldo akun Kas & Bank sesuai nominal kas/bank riil
             if (!$isCutoff && $account && $netCashAmount >= 0.005) {
-                $account->increment('balance', $netCashAmount);
+                $this->syncAccountsAfterPaymentMutation([$account->id => $netCashAmount]);
             }
 
             DB::commit();
@@ -6660,7 +6628,7 @@ class FinanceController extends Controller
                 }
 
                 if (!$isCutoff && $account && $netCashAmount >= 0.005) {
-                    $account->increment('balance', $netCashAmount);
+                    $this->syncAccountsAfterPaymentMutation([$account->id => $netCashAmount]);
                 }
             }
 
@@ -6899,8 +6867,10 @@ class FinanceController extends Controller
                 'created_by' => Auth::id(),
             ]);
 
-            if (!$isNonCash) {
-                FinanceAccount::whereKey($accountId)->lockForUpdate()->firstOrFail()->decrement('balance', $validated['amount']);
+            if (!$isNonCash && $accountId) {
+                $this->syncAccountsAfterPaymentMutation([
+                    (int) $accountId => -(float) $validated['amount'],
+                ]);
             }
 
             $this->clearStatsCache();
@@ -6928,14 +6898,8 @@ class FinanceController extends Controller
         DB::transaction(function () use ($payment, $validated, $newAccountId, $isNonCash) {
             $lockedPayment = FinancePayment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $wasCashExpense = $lockedPayment->payment_type === 'BIAYA';
-
-            if ($wasCashExpense && $lockedPayment->account_id) {
-                FinanceAccount::whereKey($lockedPayment->account_id)->lockForUpdate()->first()?->increment('balance', $lockedPayment->amount);
-            }
-
-            if (!$isNonCash) {
-                FinanceAccount::whereKey($newAccountId)->lockForUpdate()->firstOrFail()->decrement('balance', $validated['amount']);
-            }
+            $oldAccountId = $lockedPayment->account_id ? (int) $lockedPayment->account_id : null;
+            $oldAmount = (float) $lockedPayment->amount;
 
             $lockedPayment->update([
                 'account_id' => $newAccountId,
@@ -6947,6 +6911,15 @@ class FinanceController extends Controller
                 'reference_number' => $validated['reference_number'] ?? null,
                 'notes' => $validated['notes'] ?? null,
             ]);
+
+            $fallbackDeltas = [];
+            if ($wasCashExpense && $oldAccountId) {
+                $fallbackDeltas[$oldAccountId] = ($fallbackDeltas[$oldAccountId] ?? 0.0) + $oldAmount;
+            }
+            if (!$isNonCash && $newAccountId) {
+                $fallbackDeltas[(int) $newAccountId] = ($fallbackDeltas[(int) $newAccountId] ?? 0.0) - (float) $validated['amount'];
+            }
+            $this->syncAccountsAfterPaymentMutation($fallbackDeltas);
 
             $this->clearStatsCache();
         });
@@ -6970,12 +6943,14 @@ class FinanceController extends Controller
         DB::transaction(function () use ($payment, &$wasCashExpense) {
             $lockedPayment = FinancePayment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $wasCashExpense = $lockedPayment->payment_type === 'BIAYA';
-
-            if ($wasCashExpense && $lockedPayment->account_id) {
-                FinanceAccount::whereKey($lockedPayment->account_id)->lockForUpdate()->first()?->increment('balance', $lockedPayment->amount);
-            }
+            $oldAccountId = $lockedPayment->account_id ? (int) $lockedPayment->account_id : null;
+            $oldAmount = (float) $lockedPayment->amount;
 
             $lockedPayment->delete();
+
+            if ($wasCashExpense && $oldAccountId) {
+                $this->syncAccountsAfterPaymentMutation([$oldAccountId => $oldAmount]);
+            }
 
             $this->clearStatsCache();
         });

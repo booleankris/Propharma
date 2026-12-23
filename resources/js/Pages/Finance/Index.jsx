@@ -342,6 +342,12 @@ export default function Index({
     });
     const [isSubmittingBulkPayment, setIsSubmittingBulkPayment] = useState(false);
 
+    const getDefaultCutoffDate = () => {
+        const now = new Date();
+        const prevEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+        return `${prevEnd.getFullYear()}-${String(prevEnd.getMonth() + 1).padStart(2, '0')}-${String(prevEnd.getDate()).padStart(2, '0')}`;
+    };
+
     // State Modal Atur Akun Massal (Pembelian Cash)
     const [isBulkCashModalOpen, setIsBulkCashModalOpen] = useState(false);
     const [bulkCashForm, setBulkCashForm] = useState({
@@ -349,6 +355,7 @@ export default function Index({
         payment_date: new Date().toISOString().split('T')[0],
         reference_number: '',
         notes: '',
+        is_cutoff: false,
     });
     const [isSubmittingBulkCash, setIsSubmittingBulkCash] = useState(false);
 
@@ -383,6 +390,7 @@ export default function Index({
         invoice_number: '',
         vendor: '',
         total: 0,
+        is_cutoff: false,
     });
     const [isSubmittingCash, setIsSubmittingCash] = useState(false);
 
@@ -780,7 +788,9 @@ export default function Index({
 
         let totalCashPurchases = 0;
         pembelianCash.forEach((item) => {
-            totalCashPurchases += (item.total || 0);
+            if (!item.is_cutoff) {
+                totalCashPurchases += (item.total || 0);
+            }
         });
 
         let totalPiutangNominal = 0;
@@ -1106,6 +1116,7 @@ export default function Index({
             payment_date: new Date().toISOString().split('T')[0],
             reference_number: '',
             notes: `Penetapan akun massal untuk ${selectedCashIds.length} pembelian cash`,
+            is_cutoff: false,
         });
         setIsBulkCashModalOpen(true);
     };
@@ -1113,7 +1124,7 @@ export default function Index({
     // Submit Penetapan Akun Massal Cash
     const handleBulkCashSubmit = (e) => {
         e.preventDefault();
-        if (!bulkCashForm.account_id) {
+        if (!bulkCashForm.is_cutoff && !bulkCashForm.account_id) {
             alert('Silakan pilih akun Kas & Bank.');
             return;
         }
@@ -1122,6 +1133,8 @@ export default function Index({
         router.post('/finance/bulk-cash-payment', {
             receiving_detail_ids: selectedCashIds,
             ...bulkCashForm,
+            account_id: bulkCashForm.is_cutoff ? null : bulkCashForm.account_id,
+            is_cutoff: Boolean(bulkCashForm.is_cutoff),
         }, {
             preserveScroll: true,
             onSuccess: () => {
@@ -1188,16 +1201,18 @@ export default function Index({
 
     // Buka Modal Pilih Akun Pembelian Cash
     const openCashModal = (item) => {
+        const isExistingCutoff = Boolean(item.is_cutoff);
         const defaultAccount = item.akunPembayaran?.id || kasBankAccounts[0]?.id || '';
         setCashForm({
             receiving_detail_id: item.id,
             account_id: defaultAccount,
-            payment_date: new Date().toISOString().split('T')[0],
+            payment_date: item.akunPembayaran?.rawTanggal || item.raw_tanggal || (isExistingCutoff ? getDefaultCutoffDate() : new Date().toISOString().split('T')[0]),
             reference_number: item.akunPembayaran?.noReferensi || '',
-            notes: `Pembelian Cash via transfer/tunai`,
+            notes: item.akunPembayaran?.catatan || `Pembelian Cash via transfer/tunai`,
             invoice_number: item.nomor,
             vendor: item.vendor,
             total: item.total,
+            is_cutoff: isExistingCutoff,
         });
         setIsCashModalOpen(true);
     };
@@ -1205,13 +1220,17 @@ export default function Index({
     // Submit Akun Pembelian Cash
     const handleCashSubmit = (e) => {
         e.preventDefault();
-        if (!cashForm.account_id) {
+        if (!cashForm.is_cutoff && !cashForm.account_id) {
             alert('Pilih akun kas & bank yang digunakan.');
             return;
         }
 
         setIsSubmittingCash(true);
-        router.post('/finance/cash-payment', cashForm, {
+        router.post('/finance/cash-payment', {
+            ...cashForm,
+            account_id: cashForm.is_cutoff ? null : cashForm.account_id,
+            is_cutoff: Boolean(cashForm.is_cutoff),
+        }, {
             preserveScroll: true,
             onSuccess: () => {
                 setIsCashModalOpen(false);
@@ -2678,12 +2697,17 @@ export default function Index({
                                                                 </td>
                                                                 <td className="px-4 py-3.5 text-slate-600">{item.tanggal}</td>
                                                                 <td className="px-4 py-3.5">
-                                                                    <span className="font-semibold text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-600">
-                                                                        Lunas (Cash)
+                                                                    <span className={`font-semibold text-[11px] px-2.5 py-0.5 rounded-full ${item.is_cutoff ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-600'}`}>
+                                                                        {item.is_cutoff ? 'Cut-off (Non-Kas)' : 'Lunas (Cash)'}
                                                                     </span>
                                                                 </td>
                                                                 <td className="px-4 py-3.5">
-                                                                    {item.akunPembayaran ? (
+                                                                    {item.is_cutoff ? (
+                                                                        <div className="flex items-center gap-1.5">
+                                                                            <Landmark className="w-3.5 h-3.5 text-indigo-600" />
+                                                                            <span className="font-semibold text-indigo-900">Cut-off (Non-Kas)</span>
+                                                                        </div>
+                                                                    ) : item.akunPembayaran ? (
                                                                         <div className="flex items-center gap-1.5">
                                                                             <Landmark className="w-3.5 h-3.5 text-blue-500" />
                                                                             <span className="font-semibold text-slate-800">
@@ -4112,36 +4136,67 @@ export default function Index({
                         </div>
 
                         <form onSubmit={handleCashSubmit} className="p-6 space-y-4 text-xs">
-                            <div className="p-3.5 bg-emerald-50/60 border border-emerald-100 rounded-xl flex items-center justify-between text-emerald-900">
+                            <div className={`p-3.5 border rounded-xl flex items-center justify-between ${cashForm.is_cutoff ? 'bg-indigo-50/70 border-indigo-200 text-indigo-900' : 'bg-emerald-50/60 border-emerald-100 text-emerald-900'}`}>
                                 <span>Total Pembelian Tunai</span>
                                 <span className="font-bold text-sm">{formatRupiah(cashForm.total)}</span>
                             </div>
 
+                            <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${cashForm.is_cutoff ? 'bg-indigo-50 border-indigo-300' : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'}`}>
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(cashForm.is_cutoff)}
+                                    onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setCashForm({
+                                            ...cashForm,
+                                            is_cutoff: checked,
+                                            payment_date: checked ? getDefaultCutoffDate() : new Date().toISOString().split('T')[0],
+                                        });
+                                    }}
+                                    className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <div>
+                                    <div className="font-bold text-slate-800">Pembelian Cash Pra-Cut-off (Tanpa Potong Kas &amp; Nilai Pembelian)</div>
+                                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                        Aktifkan untuk faktur tunai lama sebelum tanggal cut-off. Tidak mengurangi saldo Kas &amp; Bank dan tidak menambah nilai pembelian.
+                                    </div>
+                                </div>
+                            </label>
+
                             {/* Pilihan Akun Kas & Bank */}
-                            <div>
-                                <label className="block text-slate-700 font-semibold mb-1">
-                                    Metode / Akun Pembayaran (Kas & Bank) <span className="text-red-500">*</span>
-                                </label>
-                                <select
-                                    value={cashForm.account_id}
-                                    onChange={(e) => setCashForm({ ...cashForm, account_id: e.target.value })}
-                                    required
-                                    className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                                >
-                                    <option value="">-- Pilih Akun Pembayaran (BCA, Mandiri, BNI, BTN, Kas) --</option>
-                                    {kasBankAccounts.map((acc) => (
-                                        <option key={acc.id} value={acc.id}>
-                                            {acc.name} ({acc.code}) {acc.account_number ? `- ${acc.account_number}` : ''}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
+                            {cashForm.is_cutoff ? (
+                                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
+                                    <strong>Mode Pra-Cut-off aktif:</strong> Faktur ditandai selesai tanpa memotong saldo Kas &amp; Bank dan tidak masuk ke nilai pembelian.
+                                </div>
+                            ) : (
+                                <div>
+                                    <label className="block text-slate-700 font-semibold mb-1">
+                                        Metode / Akun Pembayaran (Kas &amp; Bank) <span className="text-red-500">*</span>
+                                    </label>
+                                    <select
+                                        value={cashForm.account_id}
+                                        onChange={(e) => setCashForm({ ...cashForm, account_id: e.target.value })}
+                                        required
+                                        className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                                    >
+                                        <option value="">-- Pilih Akun Pembayaran (BCA, Mandiri, BNI, BTN, Kas) --</option>
+                                        {kasBankAccounts.map((acc) => (
+                                            <option key={acc.id} value={acc.id}>
+                                                {acc.name} ({acc.code}) {acc.account_number ? `- ${acc.account_number}` : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
 
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-slate-700 font-semibold mb-1">Tanggal Transaksi</label>
+                                    <label className="block text-slate-700 font-semibold mb-1">
+                                        Tanggal Transaksi {cashForm.is_cutoff ? <span className="text-red-500">*</span> : null}
+                                    </label>
                                     <input
                                         type="date"
+                                        required={Boolean(cashForm.is_cutoff)}
                                         value={cashForm.payment_date}
                                         onChange={(e) => setCashForm({ ...cashForm, payment_date: e.target.value })}
                                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -4151,7 +4206,7 @@ export default function Index({
                                     <label className="block text-slate-700 font-semibold mb-1">No. Referensi Transfer</label>
                                     <input
                                         type="text"
-                                        placeholder="Contoh: REF-CASH-001"
+                                        placeholder={cashForm.is_cutoff ? 'CUTOFF-CASH' : 'Contoh: REF-CASH-001'}
                                         value={cashForm.reference_number}
                                         onChange={(e) => setCashForm({ ...cashForm, reference_number: e.target.value })}
                                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -4170,9 +4225,9 @@ export default function Index({
                                 <button
                                     type="submit"
                                     disabled={isSubmittingCash}
-                                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold transition disabled:opacity-50"
+                                    className={`px-4 py-2 text-white rounded-xl text-xs font-semibold transition disabled:opacity-50 ${cashForm.is_cutoff ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}
                                 >
-                                    {isSubmittingCash ? 'Menyimpan...' : 'Simpan Akun Pembayaran'}
+                                    {isSubmittingCash ? 'Menyimpan...' : (cashForm.is_cutoff ? 'Simpan Cut-off (Non-Kas)' : 'Simpan Akun Pembayaran')}
                                 </button>
                             </div>
                         </form>
@@ -4769,30 +4824,58 @@ export default function Index({
                             </div>
 
                             {/* Total Transaksi */}
-                            <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between">
-                                <span className="font-semibold text-emerald-900">Total Nominal Pembelian:</span>
-                                <span className="text-lg font-bold text-emerald-700">{formatRupiah(totalSelectedCashNominal)}</span>
+                            <div className={`p-3.5 border rounded-xl flex items-center justify-between ${bulkCashForm.is_cutoff ? 'bg-indigo-50/70 border-indigo-200' : 'bg-emerald-50/70 border-emerald-200'}`}>
+                                <span className={`font-semibold ${bulkCashForm.is_cutoff ? 'text-indigo-900' : 'text-emerald-900'}`}>Total Nominal Pembelian:</span>
+                                <span className={`text-lg font-bold ${bulkCashForm.is_cutoff ? 'text-indigo-700' : 'text-emerald-700'}`}>{formatRupiah(totalSelectedCashNominal)}</span>
                             </div>
 
+                            <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${bulkCashForm.is_cutoff ? 'bg-indigo-50 border-indigo-300' : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'}`}>
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(bulkCashForm.is_cutoff)}
+                                    onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setBulkCashForm({
+                                            ...bulkCashForm,
+                                            is_cutoff: checked,
+                                            payment_date: checked ? getDefaultCutoffDate() : new Date().toISOString().split('T')[0],
+                                        });
+                                    }}
+                                    className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <div>
+                                    <div className="font-bold text-slate-800">Pembelian Cash Pra-Cut-off (Tanpa Potong Kas &amp; Nilai Pembelian)</div>
+                                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                        Aktifkan untuk faktur tunai lama sebelum cut-off. Tidak mengurangi saldo Kas &amp; Bank dan tidak menambah nilai pembelian.
+                                    </div>
+                                </div>
+                            </label>
+
                             {/* Akun Kas & Bank */}
-                            <div>
-                                <label className="block text-slate-700 font-semibold mb-1">
-                                    <span className="text-red-500">*</span> Tetapkan Akun Pembayaran (Kas & Bank)
-                                </label>
-                                <select
-                                    value={bulkCashForm.account_id}
-                                    onChange={(e) => setBulkCashForm({ ...bulkCashForm, account_id: e.target.value })}
-                                    required
-                                    className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                                >
-                                    <option value="">-- Pilih Akun Kas & Bank --</option>
-                                    {kasBankAccounts.map((acc) => (
-                                        <option key={acc.id} value={acc.id}>
-                                            {acc.code} - {acc.name} {acc.account_number ? `(${acc.account_number})` : ''} - Saldo: {formatRupiah(acc.balance)}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
+                            {bulkCashForm.is_cutoff ? (
+                                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
+                                    <strong>Mode Pra-Cut-off aktif:</strong> {selectedCashIds.length} faktur terpilih ditandai selesai tanpa memotong saldo Kas &amp; Bank dan tidak masuk ke nilai pembelian.
+                                </div>
+                            ) : (
+                                <div>
+                                    <label className="block text-slate-700 font-semibold mb-1">
+                                        <span className="text-red-500">*</span> Tetapkan Akun Pembayaran (Kas &amp; Bank)
+                                    </label>
+                                    <select
+                                        value={bulkCashForm.account_id}
+                                        onChange={(e) => setBulkCashForm({ ...bulkCashForm, account_id: e.target.value })}
+                                        required
+                                        className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                    >
+                                        <option value="">-- Pilih Akun Kas &amp; Bank --</option>
+                                        {kasBankAccounts.map((acc) => (
+                                            <option key={acc.id} value={acc.id}>
+                                                {acc.code} - {acc.name} {acc.account_number ? `(${acc.account_number})` : ''} - Saldo: {formatRupiah(acc.balance)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
 
                             {/* Tanggal & No Referensi */}
                             <div className="grid grid-cols-2 gap-4">

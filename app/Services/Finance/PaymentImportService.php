@@ -7,6 +7,7 @@ use App\Models\FinanceOpeningInvoice;
 use App\Models\FinancePayment;
 use App\Models\MedicineTransactions;
 use App\Models\ReceivingDetails;
+use App\Support\FinanceAccountBalanceResolver;
 use App\Support\LiphTransactionScope;
 use App\Support\ReceivingInvoiceTotals;
 use Carbon\Carbon;
@@ -120,6 +121,8 @@ class PaymentImportService
                 &$processedRows,
                 &$skippedRows
             ) {
+                $fallbackDeltas = [];
+
                 foreach ($entriesToProcess as $entry) {
                     $row = $entry['row'];
                     $entryIsCutoff = !empty($entry['is_cutoff']);
@@ -140,11 +143,17 @@ class PaymentImportService
                         continue;
                     }
 
+                    if ($account && abs((float) ($result['account_delta'] ?? 0)) >= 0.005) {
+                        $fallbackDeltas[(int) $account->id] = ($fallbackDeltas[(int) $account->id] ?? 0.0) + (float) $result['account_delta'];
+                    }
+
                     $row['amount'] = $result['amount'];
                     $processedRows[] = $row;
                     $processedCount++;
                     $totalAmount += $result['amount'];
                 }
+
+                FinanceAccountBalanceResolver::syncLiveBalances($fallbackDeltas);
             });
         }
 
@@ -924,11 +933,11 @@ class PaymentImportService
                     : 'Pelunasan Saldo Awal Piutang melalui impor file',
                 'created_by' => Auth::id(),
             ]);
-            if (!$entryIsCutoff && $account) {
-                $account->increment('balance', $remaining);
-            }
-
-            return ['status' => 'processed', 'amount' => $remaining];
+            return [
+                'status' => 'processed',
+                'amount' => $remaining,
+                'account_delta' => (!$entryIsCutoff && $account) ? $remaining : 0.0,
+            ];
         }
 
         $tx = MedicineTransactions::whereKey($entry['transaction']->id)->lockForUpdate()->firstOrFail();
@@ -969,11 +978,12 @@ class PaymentImportService
         ]);
         $tx->paid = (string) round($alreadyPaid + $remaining, 2);
         $tx->save();
-        if (!$entryIsCutoff && $account) {
-            $account->increment('balance', $remaining);
-        }
 
-        return ['status' => 'processed', 'amount' => $remaining];
+        return [
+            'status' => 'processed',
+            'amount' => $remaining,
+            'account_delta' => (!$entryIsCutoff && $account) ? $remaining : 0.0,
+        ];
     }
 
     protected function processHutangEntry(array $entry, ?FinanceAccount $account, ?int $cutoffAccountId, bool $skipInvalid): array
@@ -1007,11 +1017,11 @@ class PaymentImportService
                     : 'Pelunasan Saldo Awal Hutang Dagang melalui impor file',
                 'created_by' => Auth::id(),
             ]);
-            if (!$entryIsCutoff && $account) {
-                $account->decrement('balance', $remaining);
-            }
-
-            return ['status' => 'processed', 'amount' => $remaining];
+            return [
+                'status' => 'processed',
+                'amount' => $remaining,
+                'account_delta' => (!$entryIsCutoff && $account) ? -$remaining : 0.0,
+            ];
         }
 
         $detail = ReceivingDetails::whereKey($entry['detail']->id)->lockForUpdate()->firstOrFail();
@@ -1044,14 +1054,15 @@ class PaymentImportService
                 : 'Pelunasan Hutang Dagang melalui impor file',
             'created_by' => Auth::id(),
         ]);
-        if (!$entryIsCutoff && $account) {
-            $account->decrement('balance', $remaining);
-        }
         if ($detail->receiving) {
             $detail->receiving->update(['status' => 3]);
         }
 
-        return ['status' => 'processed', 'amount' => $remaining];
+        return [
+            'status' => 'processed',
+            'amount' => $remaining,
+            'account_delta' => (!$entryIsCutoff && $account) ? -$remaining : 0.0,
+        ];
     }
 
     protected function diagnoseMissingPiutang(array $missingInvoices, array $pharmacyIds): array

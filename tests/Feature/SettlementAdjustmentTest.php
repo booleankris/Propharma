@@ -10,6 +10,7 @@ use App\Models\FinancePayment;
 use App\Models\User;
 use App\Services\Finance\CashflowTradeReportService;
 use App\Services\Finance\KeuanganReportService;
+use App\Services\Finance\KinerjaOmzetService;
 use App\Services\Finance\NeracaReportService;
 use App\Services\Finance\PayablesReceivablesService;
 use App\Support\FinanceAccountBalanceResolver;
@@ -20,6 +21,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
+use Inertia\Testing\AssertableInertia as Assert;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 class SettlementAdjustmentTest extends TestCase
@@ -40,6 +43,18 @@ class SettlementAdjustmentTest extends TestCase
         $pdo = DB::connection('sqlite')->getPdo();
         if (method_exists($pdo, 'sqliteCreateFunction')) {
             $pdo->sqliteCreateFunction('GREATEST', fn (...$args) => max($args));
+            $pdo->sqliteCreateFunction('STR_TO_DATE', function (?string $value, string $format): ?string {
+                if ($value === null || trim($value) === '') {
+                    return null;
+                }
+                $phpFormat = str_replace(['%Y', '%m', '%d'], ['Y', 'm', 'd'], $format);
+                try {
+                    $dt = \DateTimeImmutable::createFromFormat($phpFormat, trim($value));
+                    return $dt ? $dt->format('Y-m-d') : null;
+                } catch (\Throwable $e) {
+                    return null;
+                }
+            });
         }
 
         $this->createSchema();
@@ -373,8 +388,217 @@ class SettlementAdjustmentTest extends TestCase
         ]);
     }
 
+    public function test_single_cash_purchase_cutoff_does_not_reduce_kas_bank_or_total_pembelian(): void
+    {
+        [$detailId] = $this->createCashPurchaseDetail('INV-CASH-CO-1', 750000, 9, '2026-10-25');
+
+        $this->post('/finance/cash-payment', [
+            'receiving_detail_id' => $detailId,
+            'account_id' => null,
+            'payment_date' => '2026-12-12',
+            'reference_number' => 'CO-CASH-01',
+            'notes' => 'Faktur tunai pra-cut-off sudah dibayar sebelumnya',
+            'is_cutoff' => true,
+        ])->assertRedirect();
+
+        $payment = FinancePayment::where('receiving_detail_id', $detailId)->first();
+        $this->assertNotNull($payment);
+        $this->assertSame('CASH CUTOFF', $payment->payment_type);
+        $this->assertEquals(750000.0, (float) $payment->amount);
+        $this->assertSame('2026-12-12', $payment->payment_date?->toDateString());
+        $this->assertNotNull($payment->account_id);
+
+        // Saldo Kas & Bank maupun akun referensi cut-off sama sekali tidak berkurang
+        $this->bcaAccount->refresh();
+        $this->assertEquals(5000000.0, (float) $this->bcaAccount->balance);
+        $this->assertEquals(5000000.0, (float) FinanceAccount::sum('balance'));
+        $this->assertEquals(
+            5000000.0,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($this->bcaAccount, '2026-12-12', '2026-12-12')
+        );
+
+        // Tidak muncul di Buku Mutasi Kas & Bank
+        $mutasiQuery = FinancePayment::query();
+        KasBankMutationQuery::apply($mutasiQuery, 1, [1, 9], null, 'OUT', '2026-12-01', '2026-12-31');
+        $this->assertSame(0, $mutasiQuery->count());
+
+        // Tidak masuk Ringkasan Keuangan maupun Kinerja Omzet (Nilai Pembelian Cash = 0)
+        $keuangan = app(KeuanganReportService::class)->build([1, 9], '2026-12-12', '2026-12-12', $this->bcaAccount->id, null);
+        $this->assertEquals(0.0, round((float) $keuangan[0]['pembelian_cash'], 2));
+
+        $kinerjaDays = app(KinerjaOmzetService::class)->build([1], '2026-12-01', '2026-12-31')['days'];
+        $kinerjaSummary = KinerjaOmzetService::summarizeDays($kinerjaDays);
+        $this->assertEquals(0.0, (float) $kinerjaSummary['pembelian_cash']);
+        $this->assertEquals(0.0, (float) $kinerjaSummary['pembelian']);
+
+        // Halaman Pembelian Cash tidak menghitung faktur cut-off dalam totalCashPurchases, namun menandainya sbg Cut-off (Non-Kas)
+        $this->get('/finance/cash?month=10&year=2026')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use ($detailId) {
+                $page->component('Finance/Cash')
+                    ->where('stats.totalCashPurchases', 0)
+                    ->where('stats.countCutoffCash', 1);
+
+                $row = collect($page->toArray()['props']['pembelianCash'])->firstWhere('id', $detailId);
+                $this->assertNotNull($row);
+                $this->assertTrue((bool) $row['is_cutoff']);
+                $this->assertSame('Cut-off (Non-Kas)', $row['status']);
+                $this->assertSame('CUTOFF', $row['akunPembayaran']['kode']);
+            });
+
+        // Export Excel Pembelian Cash mengecualikan nominal cut-off dari TOTAL KESELURUHAN PEMBELIAN TUNAI
+        $exportResponse = $this->get('/finance/export/cash?month=10&year=2026&account_status=CUTOFF');
+        $exportResponse->assertOk();
+        $spreadsheet = IOFactory::load($exportResponse->getFile()->getPathname());
+        $sheetRows = $spreadsheet->getActiveSheet()->toArray();
+        $allFlat = collect($sheetRows)->flatten()->map(fn ($v) => (string) $v);
+        $this->assertTrue($allFlat->contains('INV-CASH-CO-1'));
+        $this->assertTrue($allFlat->contains('Cut-off (Non-Kas)'));
+        $headerRow = collect($sheetRows)->first(fn ($r) => collect($r)->contains(fn ($c) => str_contains(strtoupper((string) $c), 'FAKTUR')));
+        $this->assertNotNull($headerRow, 'Header Faktur harus ditemukan di CashExport');
+        $totalColIndex = collect($headerRow)->search(fn ($h) => str_contains(strtoupper((string) $h), 'TOTAL') && !str_contains(strtoupper((string) $h), 'SUB'));
+        $this->assertNotFalse($totalColIndex, 'Kolom TOTAL harus ditemukan pada header: ' . json_encode($headerRow));
+        $coExportRow = collect($sheetRows)->first(fn ($r) => in_array('INV-CASH-CO-1', $r, true));
+        $this->assertNotNull($coExportRow);
+        $this->assertStringContainsString('Cut-off', (string) ($coExportRow[6] ?? ''));
+        $this->assertStringContainsString('CUT-OFF', (string) ($coExportRow[7] ?? ''));
+        $totalRow = collect($sheetRows)->first(fn ($r) => str_contains((string) ($r[0] ?? ''), 'TOTAL KESELURUHAN'));
+        $this->assertNotNull($totalRow);
+        $this->assertSame(0.0, (float) ($totalRow[$totalColIndex] ?? 0));
+    }
+
+    public function test_bulk_cash_purchase_cutoff_marks_all_selected_without_touching_kas_bank(): void
+    {
+        [$detail1Id] = $this->createCashPurchaseDetail('INV-BULK-CO-1', 300000, 9, '2026-10-20');
+        [$detail2Id] = $this->createCashPurchaseDetail('INV-BULK-CO-2', 450000, 9, '2026-10-22');
+
+        $this->post('/finance/bulk-cash-payment', [
+            'receiving_detail_ids' => [$detail1Id, $detail2Id],
+            'account_id' => null,
+            'payment_date' => '2026-10-31',
+            'notes' => 'Bulk cut-off pembelian cash lama',
+            'is_cutoff' => true,
+        ])->assertRedirect();
+
+        $this->assertSame(2, FinancePayment::where('payment_type', 'CASH CUTOFF')->count());
+        $this->bcaAccount->refresh();
+        $this->assertEquals(5000000.0, (float) $this->bcaAccount->balance);
+        $this->assertEquals(5000000.0, (float) FinanceAccount::sum('balance'));
+
+        $kinerjaDays = app(KinerjaOmzetService::class)->build([1], '2026-10-01', '2026-10-31')['days'];
+        $kinerjaSummary = KinerjaOmzetService::summarizeDays($kinerjaDays);
+        $this->assertEquals(0.0, (float) $kinerjaSummary['pembelian_cash']);
+        $this->assertEquals(0.0, (float) $kinerjaSummary['pembelian']);
+
+        $this->get('/finance/cash?month=10&year=2026')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('stats.totalCashPurchases', 0)
+                ->where('stats.countCutoffCash', 2)
+            );
+    }
+
+    public function test_cash_purchase_state_transitions_between_regular_cash_and_cutoff_keep_balances_accurate(): void
+    {
+        [$detailId] = $this->createCashPurchaseDetail('INV-CASH-TRANS', 600000, 9, '2026-12-10');
+
+        // 1. Belum Ditentukan -> CASH biasa (Kas & Bank berkurang, Nilai Pembelian bertambah)
+        $this->post('/finance/cash-payment', [
+            'receiving_detail_id' => $detailId,
+            'account_id' => $this->bcaAccount->id,
+            'payment_date' => '2026-12-12',
+            'reference_number' => 'CASH-REG-1',
+            'is_cutoff' => false,
+        ])->assertRedirect();
+
+        $this->bcaAccount->refresh();
+        $this->assertEquals(4400000.0, (float) $this->bcaAccount->balance);
+        $kinerjaReg = KinerjaOmzetService::summarizeDays(
+            app(KinerjaOmzetService::class)->build([1], '2026-12-01', '2026-12-31')['days']
+        );
+        $this->assertEquals(600000.0, (float) $kinerjaReg['pembelian_cash']);
+
+        // 2. CASH -> CASH CUTOFF (saldo BCA harus kembali utuh 5.000.000 & Nilai Pembelian jadi 0)
+        $this->post('/finance/cash-payment', [
+            'receiving_detail_id' => $detailId,
+            'account_id' => null,
+            'payment_date' => '2026-12-12',
+            'is_cutoff' => true,
+        ])->assertRedirect();
+
+        $this->bcaAccount->refresh();
+        $this->assertEquals(5000000.0, (float) $this->bcaAccount->balance);
+        $this->assertEquals(
+            5000000.0,
+            FinanceAccountBalanceResolver::resolveClosingBalanceAsOf($this->bcaAccount, '2026-12-12', '2026-12-12')
+        );
+        $kinerjaCutoff = KinerjaOmzetService::summarizeDays(
+            app(KinerjaOmzetService::class)->build([1], '2026-12-01', '2026-12-31')['days']
+        );
+        $this->assertEquals(0.0, (float) $kinerjaCutoff['pembelian_cash']);
+
+        // 3. CASH CUTOFF -> CASH CUTOFF (edit catatan/tanggal tetap tidak menyentuh saldo apa pun)
+        $this->post('/finance/cash-payment', [
+            'receiving_detail_id' => $detailId,
+            'account_id' => null,
+            'payment_date' => '2026-10-31',
+            'notes' => 'Update tanggal cut-off',
+            'is_cutoff' => true,
+        ])->assertRedirect();
+
+        $this->assertEquals(5000000.0, (float) FinanceAccount::sum('balance'));
+
+        // 4. CASH CUTOFF -> CASH biasa (hanya potong BCA terpilih, akun referensi cut-off tetap 0)
+        $this->post('/finance/cash-payment', [
+            'receiving_detail_id' => $detailId,
+            'account_id' => $this->bcaAccount->id,
+            'payment_date' => '2026-12-12',
+            'reference_number' => 'CASH-REG-2',
+            'is_cutoff' => false,
+        ])->assertRedirect();
+
+        $this->bcaAccount->refresh();
+        $this->assertEquals(4400000.0, (float) $this->bcaAccount->balance);
+        $this->assertEquals(
+            0.0,
+            (float) FinanceAccount::where('id', '!=', $this->bcaAccount->id)->sum('balance')
+        );
+        $kinerjaRestored = KinerjaOmzetService::summarizeDays(
+            app(KinerjaOmzetService::class)->build([1], '2026-12-01', '2026-12-31')['days']
+        );
+        $this->assertEquals(600000.0, (float) $kinerjaRestored['pembelian_cash']);
+    }
+
     private function createCreditPurchaseDetail(string $invoiceNumber, float $amount, int $pharmacyId, string $date): array
     {
+        return $this->createPurchaseDetail($invoiceNumber, $amount, $pharmacyId, $date, 'KREDIT', false);
+    }
+
+    private function createCashPurchaseDetail(string $invoiceNumber, float $amount, int $pharmacyId, string $date): array
+    {
+        return $this->createPurchaseDetail($invoiceNumber, $amount, $pharmacyId, $date, 'TUNAI', true);
+    }
+
+    private function createPurchaseDetail(string $invoiceNumber, float $amount, int $pharmacyId, string $date, string $paymentMethod, bool $withOrderItem): array
+    {
+        $orderItemId = null;
+        if ($withOrderItem) {
+            $orderId = DB::table('orders')->insertGetId([
+                'pharmacy_id' => $pharmacyId,
+                'status' => 2,
+                'created_at' => "{$date} 08:00:00",
+                'updated_at' => "{$date} 08:00:00",
+            ]);
+            $orderItemId = DB::table('order_items')->insertGetId([
+                'order_id' => $orderId,
+                'medicine_id' => 1,
+                'creditor_code' => 'PBF-A',
+                'price' => $amount,
+                'created_at' => "{$date} 08:00:00",
+                'updated_at' => "{$date} 08:00:00",
+            ]);
+        }
+
         $recId = DB::table('receiving')->insertGetId([
             'pharmacy_id' => $pharmacyId,
             'code' => 'RCV-' . $invoiceNumber,
@@ -392,7 +616,7 @@ class SettlementAdjustmentTest extends TestCase
             'invoice_due' => Carbon::parse($date)->addDays(30)->toDateString(),
             'creditor_code' => 'PBF-A',
             'invoice_ppn' => 'TANPA',
-            'invoice_payment' => 'KREDIT',
+            'invoice_payment' => $paymentMethod,
             'is_submitted' => 0,
             'created_at' => "{$date} 09:00:00",
             'updated_at' => "{$date} 09:00:00",
@@ -400,6 +624,7 @@ class SettlementAdjustmentTest extends TestCase
 
         DB::table('receiving_items')->insert([
             'receiving_details_id' => $detailId,
+            'order_items_id' => $orderItemId,
             'batches_id' => 1,
             'qty_received' => 1,
             'qty' => 1,
@@ -560,6 +785,7 @@ class SettlementAdjustmentTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('order_id')->nullable();
             $table->unsignedBigInteger('medicine_id')->nullable();
+            $table->string('creditor_code')->nullable();
             $table->decimal('price', 15, 2)->default(0);
             $table->timestamps();
         });
@@ -705,6 +931,7 @@ class SettlementAdjustmentTest extends TestCase
             $table->string('code')->nullable();
             $table->string('name')->nullable();
             $table->string('unit')->nullable();
+            $table->string('raw_price')->nullable();
             $table->integer('status')->default(1);
             $table->timestamps();
         });
@@ -740,6 +967,32 @@ class SettlementAdjustmentTest extends TestCase
             $table->decimal('qty_before', 15, 2)->default(0);
             $table->decimal('qty_after', 15, 2)->default(0);
             $table->string('total')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('transaction_services', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('medicine_transaction_id');
+            $table->unsignedBigInteger('doctor_service_id')->nullable();
+            $table->string('service_name');
+            $table->decimal('price', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('finance_cashbonds', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('pharmacy_id')->nullable();
+            $table->unsignedBigInteger('account_id')->nullable();
+            $table->string('borrower_name')->nullable();
+            $table->decimal('amount', 18, 2)->default(0);
+            $table->date('transaction_date')->nullable();
+            $table->text('purpose')->nullable();
+            $table->string('status')->default('BELUM LUNAS');
+            $table->date('settlement_date')->nullable();
+            $table->text('settlement_notes')->nullable();
+            $table->string('proof_image')->nullable();
+            $table->unsignedBigInteger('created_by')->nullable();
+            $table->unsignedBigInteger('settled_by')->nullable();
             $table->timestamps();
         });
     }
