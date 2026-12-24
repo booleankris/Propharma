@@ -286,34 +286,89 @@ class SalesDataController extends Controller
                 ->addColumn('raw_user_id', function ($row) {
                     return $row->transactions?->user_id ?? $row->user_id;
                 })
+                ->addColumn('raw_effective_user_id', function ($row) {
+                    $cartUsers = $row->transactions?->transactions?->pluck('user')->filter() ?? collect();
+                    $info = MedicineTransactions::resolveChannelInfo($row->user, $row->transactions?->user, $cartUsers);
+                    return $info['effective_user']?->id ?? ($row->transactions?->user_id ?? $row->user_id);
+                })
+                ->addColumn('channel_key', function ($row) {
+                    $cartUsers = $row->transactions?->transactions?->pluck('user')->filter() ?? collect();
+                    return MedicineTransactions::resolveChannelInfo($row->user, $row->transactions?->user, $cartUsers)['key'] ?? 'kasir';
+                })
+                ->addColumn('channel_label', function ($row) {
+                    $cartUsers = $row->transactions?->transactions?->pluck('user')->filter() ?? collect();
+                    return MedicineTransactions::resolveChannelInfo($row->user, $row->transactions?->user, $cartUsers)['label'] ?? 'Kasir (Offline)';
+                })
+                ->addColumn('has_mixed_channel_users', function ($row) {
+                    $txUserId = (int) ($row->transactions?->user_id ?? 0);
+                    $cartUsers = $row->transactions?->transactions?->pluck('user')->filter() ?? collect();
+                    if ($cartUsers->isEmpty() || $txUserId <= 0) {
+                        return false;
+                    }
+                    return $cartUsers->pluck('id')->map(fn ($id) => (int) $id)->unique()->contains(fn ($id) => $id !== $txUserId);
+                })
+                ->addColumn('raw_transaction_type', function ($row) {
+                    return strtoupper(trim((string) ($row->transactions?->transaction_type ?? '')));
+                })
+                ->addColumn('is_split_bill', function ($row) {
+                    $trx = $row->transactions;
+                    return !empty($trx?->is_split_bill) && (float) ($trx?->split_cash_amount ?? 0) > 0;
+                })
+                ->addColumn('split_cash_amount', function ($row) {
+                    return (float) ($row->transactions?->split_cash_amount ?? 0);
+                })
+                ->addColumn('split_bank_amount', function ($row) {
+                    return (float) ($row->transactions?->split_bank_amount ?? 0);
+                })
                 ->rawColumns(['datetime', 'final_price', 'channel', 'doctor_shipping_fee', 'doctor_shipping_payment_method'])
                 ->make(true);
         }
 
         $user = auth()->user();
         $canEditPayment = $user && hasFeatureAccess('sales.update_payment', ['General Manager', 'administrator'], $user);
+        $canEditChannel = $user
+            && empty($restrictedRole)
+            && hasFeatureAccess('sales.update_channel', ['General Manager', 'administrator', 'HO', 'Koordinator', 'koordinator'], $user);
         $pharmacyId = (int) getActivePharmacyId();
 
         $availableBanks = FinanceAccount::getBranchBankOptions($pharmacyId);
 
-        $cashiers = User::with('pharmacy')
+        $allCashierUsers = User::with(['pharmacy', 'roles'])
             ->orderByRaw("CASE WHEN pharmacy_id = ? THEN 0 WHEN pharmacy_id IS NULL THEN 1 ELSE 2 END", [$pharmacyId])
             ->orderBy('name')
-            ->get(['id', 'name', 'username', 'pharmacy_id'])
-            ->groupBy(function ($u) use ($pharmacyId) {
-                if ($u->pharmacy_id == $pharmacyId) {
-                    return 'Cabang Ini (' . ($u->pharmacy->name ?? 'Cabang') . ')';
-                }
-                return $u->pharmacy?->name ?? 'Pusat / Lainnya';
-            });
+            ->get(['id', 'name', 'username', 'pharmacy_id']);
+
+        $cashierChannelMeta = [];
+        foreach ($allCashierUsers as $u) {
+            $ch = MedicineTransactions::resolveChannelInfo(null, $u);
+            $roleNames = $u->roles->pluck('name')->values()->all();
+            $cashierChannelMeta[(string) $u->id] = [
+                'id' => $u->id,
+                'name' => $u->name,
+                'username' => $u->username,
+                'channel_key' => $ch['key'] ?? 'kasir',
+                'channel_label' => $ch['label'] ?? 'Kasir (Offline)',
+                'channel_badge' => $ch['badge_text'] ?? 'Kasir',
+                'roles_label' => !empty($roleNames) ? implode(', ', $roleNames) : 'Staf',
+            ];
+        }
+
+        $cashiers = $allCashierUsers->groupBy(function ($u) use ($pharmacyId) {
+            if ($u->pharmacy_id == $pharmacyId) {
+                return 'Cabang Ini (' . ($u->pharmacy->name ?? 'Cabang') . ')';
+            }
+            return $u->pharmacy?->name ?? 'Pusat / Lainnya';
+        });
 
         return view('sales.salesdata', [
             'restrictedChannel'     => $restrictedChannel,
             'restrictedRole'        => $restrictedRole,
             'restrictedChannelName' => $restrictedRole ? getOnlineChannelName() : null,
             'canEditPayment'        => $canEditPayment,
+            'canEditChannel'        => $canEditChannel,
             'availableBanks'        => $availableBanks,
             'cashiers'              => $cashiers,
+            'cashierChannelMeta'    => $cashierChannelMeta,
         ]);
     }
 
@@ -619,14 +674,66 @@ class SalesDataController extends Controller
         }
 
         $newUserId = (int) $validated['user_id'];
+        $activePharmacyId = (int) getActivePharmacyId();
 
-        return DB::transaction(function () use ($id, $newPaymentMethod, $newBankName, $newUserId, $currentUser, $nonCashMethods) {
+        return DB::transaction(function () use ($id, $newPaymentMethod, $newBankName, $newUserId, $currentUser, $nonCashMethods, $activePharmacyId) {
             $transaction = MedicineTransactions::lockForUpdate()->findOrFail($id);
-            $pharmacyId = (int) ($transaction->pharmacy_id ?: getActivePharmacyId());
+
+            if ($activePharmacyId > 0 && (int) $transaction->pharmacy_id !== $activePharmacyId) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Transaksi ini bukan milik cabang aktif saat ini.',
+                ], 403);
+            }
+
+            if ((int) $transaction->status !== 1) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Hanya transaksi penjualan yang sudah selesai yang dapat diubah.',
+                ], 422);
+            }
+
+            $txTypeUpper = strtoupper(trim((string) $transaction->transaction_type));
+            if (in_array($txTypeUpper, ['RETUR', 'RETUR JUAL', 'RETUR KREDIT', 'RETUR TUNAI'], true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Baris retur penjualan tidak dapat diubah melalui menu ini.',
+                ], 422);
+            }
+
+            $isCreditType = in_array($txTypeUpper, ['KREDIT', 'RESEP KREDIT'], true);
+            if ($isCreditType && $newPaymentMethod !== 'KREDIT') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Transaksi Resep Kredit (UK) pembayarannya dikelola di modul Finance (Piutang Penjualan) dan harus tetap KREDIT.',
+                ], 422);
+            }
+
+            $pharmacyId = (int) ($transaction->pharmacy_id ?: $activePharmacyId);
             $totalAmount = round(max(0, (float) ($transaction->subtotal - ($transaction->discount ?? 0))), 2);
 
-            // Reconcile FinancePayment & Account Balances jika bukan KREDIT
-            if (strtoupper((string) $transaction->transaction_type) !== 'KREDIT') {
+            $oldPaymentMethod = strtoupper(trim((string) ($transaction->payment_method ?? '')));
+            $oldBankShort = FinanceAccount::extractShortBankName($transaction->transfer_bank_name ?? '');
+            $newBankShort = $newBankName ? FinanceAccount::extractShortBankName($newBankName) : '';
+            $paymentChanged = ($newPaymentMethod !== $oldPaymentMethod) || ($newBankShort !== $oldBankShort);
+
+            if (!$isCreditType && $paymentChanged) {
+                $hasSettlementOrRefund = FinancePayment::where('medicine_transaction_id', $transaction->id)
+                    ->whereIn('payment_type', ['PIUTANG', 'RETUR PENJUALAN'])
+                    ->exists();
+                if ($hasSettlementOrRefund) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Metode pembayaran tidak dapat diubah karena transaksi sudah memiliki mutasi Piutang atau Retur Penjualan di Finance. Gunakan Edit Akun / Channel jika hanya ingin memindahkan kasir/channel.',
+                    ], 422);
+                }
+            }
+
+            $splitSummary = MedicineTransactions::resolveSplitBillSummary($transaction, $totalAmount);
+            $preserveSplitBill = !$isCreditType && $splitSummary['is_split_bill'] && !$paymentChanged;
+
+            // Reconcile FinancePayment & Account Balances hanya jika bukan KREDIT dan bukan Split Bill yang metode bayar & bank-nya tidak berubah
+            if (!$isCreditType && !$preserveSplitBill) {
                 $existingPayments = FinancePayment::where('medicine_transaction_id', $transaction->id)
                     ->whereIn('payment_type', ['PENJUALAN TUNAI', 'PENJUALAN NON TUNAI'])
                     ->where(function ($q) {
@@ -749,16 +856,18 @@ class SalesDataController extends Controller
                 Cache::forget('finance_stats_summary_branch_v3_' . $pharmacyId . '_' . $pharmacyId);
             }
 
-            // 4. Update data transaksi (reset status split bill jika metode diubah ke tunggal)
+            // 4. Update data transaksi (pertahankan Split Bill bila metode & bank tidak berubah)
             $txUpdate = [
-                'payment_method' => $newPaymentMethod,
-                'transfer_bank_name' => $newBankName,
                 'user_id' => $newUserId,
             ];
-            if (Schema::hasColumn('medicine_transactions', 'is_split_bill')) {
-                $txUpdate['is_split_bill'] = false;
-                $txUpdate['split_cash_amount'] = 0;
-                $txUpdate['split_bank_amount'] = 0;
+            if (!$preserveSplitBill) {
+                $txUpdate['payment_method'] = $newPaymentMethod;
+                $txUpdate['transfer_bank_name'] = $newBankName;
+                if (Schema::hasColumn('medicine_transactions', 'is_split_bill')) {
+                    $txUpdate['is_split_bill'] = false;
+                    $txUpdate['split_cash_amount'] = 0;
+                    $txUpdate['split_bank_amount'] = 0;
+                }
             }
             $transaction->update($txUpdate);
 
@@ -769,13 +878,152 @@ class SalesDataController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Metode pembayaran dan kasir transaksi berhasil diperbarui.',
+                'message' => $preserveSplitBill
+                    ? 'Kasir / akun transaksi Split Bill berhasil diperbarui (rincian Split Bill dan saldo Kas & Bank tetap dipertahankan).'
+                    : 'Metode pembayaran dan kasir transaksi berhasil diperbarui.',
                 'data' => [
                     'id' => $transaction->id,
                     'transaction_code' => $transaction->transaction_code,
                     'payment_method' => $transaction->payment_method,
                     'transfer_bank_name' => $transaction->transfer_bank_name,
                     'user_id' => $transaction->user_id,
+                ],
+            ]);
+        });
+    }
+
+    /**
+     * Ubah akun pembuat / channel (Kasir, Online WA, Shopee, Grab, Digital) pada 1 transaksi penjualan
+     * tanpa mengubah metode pembayaran, split bill, ataupun mutasi saldo Kas & Bank.
+     */
+    public function updateChannel(Request $request, $id)
+    {
+        if ($denied = $this->authorizeChannelUpdate()) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'user_id' => 'required|integer|exists:users,id',
+        ]);
+
+        return $this->executeChannelUpdate([(int) $id], (int) $validated['user_id']);
+    }
+
+    /**
+     * Ubah akun pembuat / channel secara massal (beberapa transaksi terpilih sekaligus)
+     * tanpa mengubah metode pembayaran ataupun mutasi saldo Kas & Bank.
+     */
+    public function bulkUpdateChannel(Request $request)
+    {
+        if ($denied = $this->authorizeChannelUpdate()) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'transaction_ids'   => 'required|array|min:1|max:100',
+            'transaction_ids.*' => 'required|integer|distinct|exists:medicine_transactions,id',
+            'user_id'           => 'required|integer|exists:users,id',
+        ]);
+
+        return $this->executeChannelUpdate($validated['transaction_ids'], (int) $validated['user_id']);
+    }
+
+    private function authorizeChannelUpdate()
+    {
+        $currentUser = auth()->user();
+        if (
+            !$currentUser
+            || !empty(getRestrictedOnlineRole($currentUser))
+            || !hasFeatureAccess('sales.update_channel', ['General Manager', 'administrator', 'HO', 'Koordinator', 'koordinator'], $currentUser)
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak. Anda tidak memiliki izin untuk mengubah akun / channel transaksi penjualan.',
+            ], 403);
+        }
+
+        return null;
+    }
+
+    private function executeChannelUpdate(array $rawTransactionIds, int $newUserId)
+    {
+        $transactionIds = collect($rawTransactionIds)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+
+        if (empty($transactionIds)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pilih minimal 1 transaksi yang valid.',
+            ], 422);
+        }
+
+        $activePharmacyId = (int) getActivePharmacyId();
+
+        return DB::transaction(function () use ($transactionIds, $newUserId, $activePharmacyId) {
+            $targetUser = User::with('roles')->findOrFail($newUserId);
+            $transactions = MedicineTransactions::whereIn('id', $transactionIds)
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            foreach ($transactionIds as $txId) {
+                $trx = $transactions->get($txId);
+                if (!$trx) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Transaksi #{$txId} tidak ditemukan.",
+                    ], 404);
+                }
+                if ($activePharmacyId > 0 && (int) $trx->pharmacy_id !== $activePharmacyId) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Transaksi ' . ($trx->transaction_code ?: "#{$txId}") . ' bukan milik cabang aktif saat ini.',
+                    ], 403);
+                }
+                if ((int) $trx->status !== 1) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Transaksi ' . ($trx->transaction_code ?: "#{$txId}") . ' belum berstatus selesai.',
+                    ], 422);
+                }
+                $txTypeUpper = strtoupper(trim((string) $trx->transaction_type));
+                if (in_array($txTypeUpper, ['RETUR', 'RETUR JUAL', 'RETUR KREDIT', 'RETUR TUNAI'], true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Baris retur ' . ($trx->transaction_code ?: "#{$txId}") . ' tidak dapat diubah channel-nya dari menu ini.',
+                    ], 422);
+                }
+            }
+
+            // Perbarui header transaksi dan seluruh item keranjang tanpa menyentuh timestamps/pembayaran/saldo Kas & Bank.
+            DB::table('medicine_transactions')
+                ->whereIn('id', $transactionIds)
+                ->update(['user_id' => $newUserId]);
+
+            DB::table('medicine_cart')
+                ->whereIn('transaction_id', $transactionIds)
+                ->update(['user_id' => $newUserId]);
+
+            $channelInfo = MedicineTransactions::resolveChannelInfo(null, $targetUser);
+            $channelLabel = $channelInfo['label'] ?? 'Kasir (Offline)';
+            $firstCode = $transactions->get($transactionIds[0])?->transaction_code ?: ('#' . $transactionIds[0]);
+
+            return response()->json([
+                'success' => true,
+                'message' => count($transactionIds) === 1
+                    ? "Akun / channel transaksi {$firstCode} berhasil dipindahkan ke {$channelLabel} ({$targetUser->name})."
+                    : count($transactionIds) . " transaksi berhasil dipindahkan ke {$channelLabel} ({$targetUser->name}).",
+                'data' => [
+                    'updated_count' => count($transactionIds),
+                    'transaction_ids' => $transactionIds,
+                    'user_id' => $targetUser->id,
+                    'user_name' => $targetUser->name,
+                    'channel_key' => $channelInfo['key'] ?? 'kasir',
+                    'channel_label' => $channelLabel,
                 ],
             ]);
         });

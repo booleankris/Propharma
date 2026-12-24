@@ -339,6 +339,8 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
     Route::get('/data/pending', [SalesDataController::class, 'pending'])->name('salesdata.pending');
     Route::get('/sales/transaction/{id}/items', [SalesDataController::class, 'transactionItems']);
     Route::post('/data/sales/{id}/update-payment', [SalesDataController::class, 'updatePayment'])->name('salesdata.update-payment');
+    Route::post('/data/sales/bulk-update-channel', [SalesDataController::class, 'bulkUpdateChannel'])->name('salesdata.bulk-update-channel');
+    Route::post('/data/sales/{id}/update-channel', [SalesDataController::class, 'updateChannel'])->name('salesdata.update-channel');
 
     // Medicine Order History
     Route::get('/medicineorderhistory', [MedicineOrderHistoryController::class, 'index'])

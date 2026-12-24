@@ -107,6 +107,11 @@ class PermissionCatalog
                         'description' => 'Mengubah metode bayar (Cash/QRIS/Transfer/Debit/Kredit) pada transaksi penjualan yang sudah selesai.',
                         'roles' => ['General Manager', 'administrator'],
                     ],
+                    'sales.update_channel' => [
+                        'label' => 'Ubah Akun / Channel Penjualan',
+                        'description' => 'Memindahkan akun pembuat & channel transaksi (Kasir/Online WA/Shopee/Grab/Digital) secara satuan atau massal tanpa mengubah metode pembayaran atau saldo kas/bank.',
+                        'roles' => ['General Manager', 'administrator', 'HO', 'Koordinator', 'koordinator'],
+                    ],
                     'sales.retur' => [
                         'label' => 'Retur Penjualan & Data Retur',
                         'description' => 'Proses retur penjualan dari pelanggan (/retur) dan lihat daftar retur penjualan (/data/retur).',

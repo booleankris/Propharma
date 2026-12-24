@@ -280,6 +280,29 @@
             border-color: #fdba74;
         }
 
+        .btn-edit-channel {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 6px;
+            border-radius: 6px;
+            border: 0.5px solid #c7d2fe;
+            background: #eef2ff;
+            color: #4338ca;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all .12s;
+            line-height: 1.4;
+        }
+
+        .btn-edit-channel:hover {
+            background: #e0e7ff;
+            color: #3730a3;
+            border-color: #a5b4fc;
+        }
+
         /* ── Qty badge ── */
         .qty-badge {
             display: inline-block;
@@ -581,10 +604,40 @@
                             </div>
                         </div>
                     </div>
+                    @if (!empty($canEditChannel))
+                        <div id="bulk-channel-bar" class="hidden mb-3 px-3.5 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/80 flex flex-wrap items-center justify-between gap-2.5">
+                            <div class="flex flex-wrap items-center gap-2 text-xs text-indigo-900">
+                                <span class="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-indigo-600 text-white font-semibold text-[11px]" id="bulk-selected-count">0</span>
+                                <span class="font-medium">transaksi dipilih</span>
+                                <span id="bulk-selected-channels-summary" class="text-[11px] text-indigo-700 font-mono"></span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button type="button" id="btn-open-bulk-channel" onclick="openBulkChannelModal()"
+                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                                        <circle cx="8.5" cy="7" r="4"></circle>
+                                        <polyline points="17 11 19 13 23 9"></polyline>
+                                    </svg>
+                                    <span>Ubah Akun / Channel Massal</span>
+                                </button>
+                                <button type="button" onclick="clearSalesRowSelections()"
+                                    class="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-100/60 text-indigo-700 text-xs font-medium transition-colors">
+                                    Batal Pilih
+                                </button>
+                            </div>
+                        </div>
+                    @endif
                     <div class="overflow-x-auto">
                         <table id="table-data" class="w-full">
                             <thead>
                                 <tr>
+                                    @if (!empty($canEditChannel))
+                                        <th class="text-center !px-2">
+                                            <input type="checkbox" id="select-all-sales-rows" title="Pilih semua transaksi di halaman ini"
+                                                class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer">
+                                        </th>
+                                    @endif
                                     <th>#</th>
                                     <th>Waktu</th>
                                     <th>Nomor</th>
@@ -684,8 +737,22 @@
                             </button>
                         </div>
 
-                        @if (!empty($canEditPayment))
+                        @if (!empty($canEditChannel))
                             <div class="mt-2.5">
+                                <button type="button" id="btn-detail-edit-channel"
+                                    class="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-all shadow-xs">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                                        <circle cx="8.5" cy="7" r="4"></circle>
+                                        <polyline points="17 11 19 13 23 9"></polyline>
+                                    </svg>
+                                    <span>Ubah Akun / Channel</span>
+                                </button>
+                            </div>
+                        @endif
+
+                        @if (!empty($canEditPayment))
+                            <div class="mt-2">
                                 <button type="button" id="btn-detail-edit-payment"
                                     class="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-semibold transition-all shadow-xs">
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -702,6 +769,96 @@
 
             </div>
         </div>
+
+        @if (!empty($canEditChannel))
+            {{-- Modal Ubah Akun / Channel Penjualan (Satuan & Massal, tanpa ubah pembayaran / saldo Kas & Bank) --}}
+            <div id="modalEditChannel" class="fixed inset-0 z-50 hidden overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+                <div class="bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-md overflow-hidden transform transition-all">
+                    <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-indigo-50/70 to-purple-50/60">
+                        <div class="flex items-center gap-2.5">
+                            <div class="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                                    <circle cx="8.5" cy="7" r="4"></circle>
+                                    <polyline points="17 11 19 13 23 9"></polyline>
+                                </svg>
+                            </div>
+                            <div>
+                                <h3 class="text-sm font-semibold text-gray-800" id="channel_modal_title">Ubah Akun / Channel Penjualan</h3>
+                                <p class="text-[11px] text-gray-500">Memindahkan header transaksi &amp; item keranjang sekaligus secara aman</p>
+                            </div>
+                        </div>
+                        <button type="button" onclick="closeEditChannelModal()" class="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                        </button>
+                    </div>
+
+                    <form id="formEditChannel" class="p-5 space-y-4">
+                        <div id="channel_single_summary" class="p-3 bg-gray-50 rounded-xl border border-gray-100 text-[12px] space-y-1.5">
+                            <div class="flex justify-between items-center gap-2">
+                                <div>
+                                    <span class="text-gray-400 block text-[10px] uppercase font-medium">No. Transaksi</span>
+                                    <span id="channel_display_code" class="font-mono font-semibold text-gray-700">—</span>
+                                </div>
+                                <div class="text-right">
+                                    <span class="text-gray-400 block text-[10px] uppercase font-medium">Channel Saat Ini</span>
+                                    <span id="channel_display_current" class="font-semibold text-gray-700">—</span>
+                                </div>
+                            </div>
+                            <div class="pt-1.5 border-t border-gray-200/70 flex justify-between items-center text-[11px] text-gray-600">
+                                <span id="channel_display_patient">—</span>
+                                <span id="channel_display_payment" class="font-mono font-medium">—</span>
+                            </div>
+                            <div id="channel_mixed_warning" class="hidden mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] leading-snug">
+                                Header transaksi dan item keranjang saat ini menggunakan akun berbeda. Menyimpan perubahan akan menyamakan keduanya ke akun tujuan.
+                            </div>
+                        </div>
+
+                        <div id="channel_bulk_summary" class="hidden p-3 bg-indigo-50/70 rounded-xl border border-indigo-100 text-[12px] space-y-2">
+                            <div class="flex justify-between items-center">
+                                <span class="font-semibold text-indigo-900">Transaksi Dipilih (<span id="channel_bulk_count">0</span>)</span>
+                                <span id="channel_bulk_breakdown" class="text-[11px] font-mono text-indigo-700">—</span>
+                            </div>
+                            <div id="channel_bulk_list" class="max-h-28 overflow-y-auto space-y-1 pr-1 text-[11px]"></div>
+                        </div>
+
+                        <div>
+                            <label for="channel_edit_user_id" class="block text-xs font-semibold text-gray-700 mb-1.5">Pindahkan ke Akun / Channel Tujuan</label>
+                            <select id="channel_edit_user_id" name="user_id" required class="select2-modal w-full text-xs rounded-lg border border-gray-300 px-3 py-2 bg-white text-gray-800">
+                                @foreach ($cashiers ?? [] as $groupName => $userList)
+                                    <optgroup label="{{ $groupName }}">
+                                        @foreach ($userList as $cashier)
+                                            @php
+                                                $meta = ($cashierChannelMeta ?? [])[(string) $cashier->id] ?? null;
+                                                $chLabel = $meta['channel_label'] ?? 'Kasir (Offline)';
+                                            @endphp
+                                            <option value="{{ $cashier->id }}">{{ $cashier->name }} ({{ $cashier->username }}) — {{ $chLabel }}</option>
+                                        @endforeach
+                                    </optgroup>
+                                @endforeach
+                            </select>
+                            <div id="channel_target_preview" class="mt-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] flex items-center justify-between gap-2">
+                                <span class="text-slate-500">Channel hasil simpan:</span>
+                                <span id="channel_target_badge" class="font-semibold text-indigo-700">—</span>
+                            </div>
+                        </div>
+
+                        <div class="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-800 leading-snug">
+                            <strong>Aman untuk Keuangan:</strong> Perubahan ini hanya memindahkan kepemilikan akun &amp; channel (LIPH Online, Data Penjualan, &amp; Statistik Kasir). Metode pembayaran, Split Bill, piutang, stok, dan saldo Kas &amp; Bank <strong>tidak diubah</strong>.
+                        </div>
+
+                        <div class="pt-3 border-t border-gray-100 flex items-center justify-end gap-2">
+                            <button type="button" onclick="closeEditChannelModal()" class="px-4 py-2 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors">
+                                Batal
+                            </button>
+                            <button type="submit" id="btnSubmitEditChannel" class="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition-colors flex items-center gap-1.5">
+                                <span>Simpan Akun / Channel</span>
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        @endif
 
         @if (!empty($canEditPayment))
             {{-- Modal Edit Pembayaran & Kasir (Khusus General Manager) --}}
@@ -739,13 +896,22 @@
                             </div>
                         </div>
 
+                        <div id="edit_payment_split_notice" class="hidden p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] leading-snug"></div>
+                        <div id="edit_payment_kredit_notice" class="hidden p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 text-[11px] leading-snug">
+                            Transaksi Resep Kredit (UK) pembayarannya dikelola melalui Piutang Penjualan di modul Finance sehingga metode pembayaran tetap <strong>KREDIT</strong>.
+                        </div>
+
                         <div>
                             <label for="edit_user_id" class="block text-xs font-semibold text-gray-700 mb-1.5">Kasir / Pembuat Transaksi</label>
                             <select id="edit_user_id" name="user_id" required class="select2-modal w-full text-xs rounded-lg border border-gray-300 px-3 py-2 bg-white text-gray-800">
                                 @foreach ($cashiers ?? [] as $groupName => $userList)
                                     <optgroup label="{{ $groupName }}">
                                         @foreach ($userList as $cashier)
-                                            <option value="{{ $cashier->id }}">{{ $cashier->name }} ({{ $cashier->username }})</option>
+                                            @php
+                                                $meta = ($cashierChannelMeta ?? [])[(string) $cashier->id] ?? null;
+                                                $chLabel = $meta['channel_label'] ?? 'Kasir (Offline)';
+                                            @endphp
+                                            <option value="{{ $cashier->id }}">{{ $cashier->name }} ({{ $cashier->username }}) — {{ $chLabel }}</option>
                                         @endforeach
                                     </optgroup>
                                 @endforeach
@@ -760,6 +926,7 @@
                                 <option value="QRIS">QRIS</option>
                                 <option value="TRANSFER">TRANSFER BANK</option>
                                 <option value="DEBIT">KARTU DEBIT</option>
+                                <option value="EDC">EDC</option>
                                 <option value="BELUM BAYAR">BELUM BAYAR</option>
                                 <option value="KREDIT">KREDIT</option>
                             </select>
@@ -851,6 +1018,9 @@
             });
 
             const printedKwitansi = new Set();
+            const canEditChannel = {{ !empty($canEditChannel) ? 'true' : 'false' }};
+            const canEditPayment = {{ !empty($canEditPayment) ? 'true' : 'false' }};
+
             // ── Main sales table ──────────────────────────────────────────────
             tableData = $('#table-data').DataTable({
                 responsive: true,
@@ -872,7 +1042,21 @@
                     search: '',
                     searchPlaceholder: 'Cari nomor, pasien, no. telp, kasir, obat...'
                 },
-                columns: [{
+                columns: [
+                    @if (!empty($canEditChannel))
+                    {
+                        data: null,
+                        orderable: false,
+                        searchable: false,
+                        className: 'text-center',
+                        render: (d) => {
+                            const trxId = String(d.transactions?.id || d.transaction_id || '');
+                            const checked = selectedChannelTxMap.has(trxId) ? 'checked' : '';
+                            return `<input type="checkbox" class="sales-row-checkbox rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer" data-trx-id="${trxId}" ${checked} onclick="event.stopPropagation();" onchange="toggleSalesRowSelection('${trxId}', this.checked)">`;
+                        }
+                    },
+                    @endif
+                    {
                         data: 'DT_RowIndex',
                         orderable: false,
                         searchable: false,
@@ -929,7 +1113,19 @@
                             const trxId = d.transactions?.id || d.transaction_id;
                             const trxType = d.type || '';
                             const printed = !!(d.kwitansi_printed_at || d.transactions?.kwitansi_printed_at || printedKwitansi.has(String(trxId)));
-                            const canEditPayment = {{ !empty($canEditPayment) ? 'true' : 'false' }};
+
+                            let editChannelBtnHtml = '';
+                            if (canEditChannel) {
+                                editChannelBtnHtml = `
+                                    <button class="btn-edit-channel" onclick="event.stopPropagation(); triggerEditChannelModal('${trxId}')" title="Ubah Akun / Channel Penjualan">
+                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                            <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                                            <circle cx="8.5" cy="7" r="4"/>
+                                            <polyline points="17 11 19 13 23 9"/>
+                                        </svg>Akun
+                                    </button>
+                                `;
+                            }
 
                             let editBtnHtml = '';
                             if (canEditPayment) {
@@ -938,7 +1134,7 @@
                                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
                                             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-                                        </svg>Edit
+                                        </svg>Bayar
                                     </button>
                                 `;
                             }
@@ -959,6 +1155,7 @@
                                         <line x1="16" y1="17" x2="8" y2="17"/>
                                     </svg><span>${printed ? 'Sudah Dicetak' : 'Kwitansi'}</span>
                                 </button>
+                                ${editChannelBtnHtml}
                                 ${editBtnHtml}
                             </div>`;
                         }
@@ -1025,9 +1222,16 @@
                 if (event.persisted) tableData.ajax.reload(null, false);
             });
             tableData.on('draw', function() {
+                if (typeof syncSelectAllCheckboxState === 'function') {
+                    syncSelectAllCheckboxState();
+                }
                 if (!currentSelectedTrxId) return;
-                const selected = tableData.rows().data().toArray().find(row => String(row.transaction_id) === String(currentSelectedTrxId));
-                if (selected) updateDetailKwitansi(selected);
+                const selected = tableData.rows().data().toArray().find(row => String(row.transactions?.id || row.transaction_id) === String(currentSelectedTrxId));
+                if (selected) {
+                    updateDetailKwitansi(selected);
+                    document.getElementById('detail-channel-badge').innerHTML = selected.channel || '';
+                    document.getElementById('detail-creator').textContent = selected.creator_name || '-';
+                }
             });
 
             $('#table-data tbody').on('click', 'tr', function() {
@@ -1068,11 +1272,314 @@
                 }
             });
 
+            $('#btn-detail-edit-channel').on('click', function() {
+                if (currentSelectedTrxId) {
+                    triggerEditChannelModal(currentSelectedTrxId);
+                }
+            });
+
             $('#btn-detail-edit-payment').on('click', function() {
                 if (currentSelectedTrxId) {
                     triggerEditPaymentModal(currentSelectedTrxId);
                 }
             });
+        });
+
+        // ── Ubah Akun / Channel Penjualan (Satuan & Massal) ──────────────────
+        const CASHIER_CHANNEL_META = @json($cashierChannelMeta ?? []);
+        const selectedChannelTxMap = new Map();
+        let activeChannelEditTrxIds = [];
+        let activeChannelEditIsBulk = false;
+
+        function escapeHtmlText(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function formatRupiahSimple(val) {
+            const num = Math.round(Number(val) || 0);
+            return 'Rp ' + num.toLocaleString('id-ID');
+        }
+
+        function findRowByTrxId(trxId) {
+            if (!tableData) return null;
+            const rows = tableData.rows().data().toArray();
+            return rows.find(r => String(r.transactions?.id || r.transaction_id) === String(trxId)) || null;
+        }
+
+        function toggleSalesRowSelection(trxId, checked) {
+            const key = String(trxId || '');
+            if (!key) return;
+            if (checked) {
+                if (!selectedChannelTxMap.has(key) && selectedChannelTxMap.size >= 100) {
+                    const cb = document.querySelector(`.sales-row-checkbox[data-trx-id="${key}"]`);
+                    if (cb) cb.checked = false;
+                    if (typeof iziToast !== 'undefined') {
+                        iziToast.warning({
+                            title: 'Batas Pilihan',
+                            message: 'Maksimal 100 transaksi dapat dipilih sekaligus per proses massal.',
+                            position: 'topRight',
+                            timeout: 2500
+                        });
+                    }
+                    return;
+                }
+                const row = findRowByTrxId(key);
+                selectedChannelTxMap.set(key, {
+                    id: key,
+                    code: row?.code || `#${key}`,
+                    channel_label: row?.channel_label || row?.channel_name || '-',
+                    name: row?.name || 'Umum',
+                    payment_method: row?.payment_method || '-',
+                    final_price: row?.final_price || '-',
+                    raw_effective_user_id: row?.raw_effective_user_id || row?.raw_user_id || row?.user_id || '',
+                });
+            } else {
+                selectedChannelTxMap.delete(key);
+            }
+            updateBulkChannelBar();
+            syncSelectAllCheckboxState();
+        }
+
+        function syncSelectAllCheckboxState() {
+            const master = document.getElementById('select-all-sales-rows');
+            if (!master) return;
+            const checkboxes = Array.from(document.querySelectorAll('.sales-row-checkbox'));
+            if (checkboxes.length === 0) {
+                master.checked = false;
+                master.indeterminate = false;
+                return;
+            }
+            const checkedCount = checkboxes.filter(cb => cb.checked).length;
+            master.checked = checkedCount === checkboxes.length;
+            master.indeterminate = checkedCount > 0 && checkedCount < checkboxes.length;
+        }
+
+        function updateBulkChannelBar() {
+            const bar = document.getElementById('bulk-channel-bar');
+            const countEl = document.getElementById('bulk-selected-count');
+            const summaryEl = document.getElementById('bulk-selected-channels-summary');
+            if (!bar) return;
+
+            const total = selectedChannelTxMap.size;
+            if (total === 0) {
+                bar.classList.add('hidden');
+                return;
+            }
+
+            bar.classList.remove('hidden');
+            if (countEl) countEl.textContent = String(total);
+
+            if (summaryEl) {
+                const counts = {};
+                selectedChannelTxMap.forEach((item) => {
+                    const label = item.channel_label || 'Lainnya';
+                    counts[label] = (counts[label] || 0) + 1;
+                });
+                summaryEl.textContent = Object.entries(counts)
+                    .map(([label, n]) => `${label}: ${n}`)
+                    .join(' • ');
+            }
+        }
+
+        function clearSalesRowSelections() {
+            selectedChannelTxMap.clear();
+            document.querySelectorAll('.sales-row-checkbox').forEach(cb => {
+                cb.checked = false;
+            });
+            updateBulkChannelBar();
+            syncSelectAllCheckboxState();
+        }
+
+        $(document).on('change', '#select-all-sales-rows', function() {
+            const shouldCheck = this.checked;
+            const checkboxes = Array.from(document.querySelectorAll('.sales-row-checkbox'));
+            for (const cb of checkboxes) {
+                const trxId = cb.dataset.trxId;
+                if (shouldCheck && !selectedChannelTxMap.has(trxId) && selectedChannelTxMap.size >= 100) {
+                    cb.checked = false;
+                    if (typeof iziToast !== 'undefined') {
+                        iziToast.warning({
+                            title: 'Batas Pilihan',
+                            message: 'Maksimal 100 transaksi dapat dipilih sekaligus.',
+                            position: 'topRight',
+                            timeout: 2500
+                        });
+                    }
+                    break;
+                }
+                cb.checked = shouldCheck;
+                toggleSalesRowSelection(trxId, shouldCheck);
+            }
+            syncSelectAllCheckboxState();
+        });
+
+        function updateTargetChannelPreview() {
+            const select = document.getElementById('channel_edit_user_id');
+            const badgeEl = document.getElementById('channel_target_badge');
+            if (!select || !badgeEl) return;
+            const meta = CASHIER_CHANNEL_META[String(select.value || '')];
+            if (!meta) {
+                badgeEl.textContent = '—';
+                return;
+            }
+            badgeEl.textContent = `${meta.channel_label} (Role: ${meta.roles_label})`;
+        }
+
+        function initChannelSelect2(preselectUserId) {
+            const sel = $('#channel_edit_user_id');
+            if (!sel.length) return;
+            if (preselectUserId) {
+                sel.val(String(preselectUserId));
+            }
+            if (typeof $.fn.select2 !== 'undefined') {
+                if (sel.hasClass('select2-hidden-accessible')) {
+                    sel.trigger('change.select2');
+                } else {
+                    sel.select2({
+                        dropdownParent: $('#modalEditChannel'),
+                        width: '100%',
+                        placeholder: '-- Pilih Akun / Channel --'
+                    });
+                }
+            }
+            updateTargetChannelPreview();
+        }
+
+        $(document).on('change', '#channel_edit_user_id', updateTargetChannelPreview);
+
+        function triggerEditChannelModal(trxId) {
+            const found = findRowByTrxId(trxId);
+            if (!found) return;
+            openSingleChannelModal(found);
+        }
+
+        function openSingleChannelModal(data) {
+            const modal = document.getElementById('modalEditChannel');
+            if (!modal || !data) return;
+
+            const trxId = String(data.transactions?.id || data.transaction_id);
+            activeChannelEditTrxIds = [trxId];
+            activeChannelEditIsBulk = false;
+
+            document.getElementById('channel_modal_title').textContent = 'Ubah Akun / Channel Penjualan';
+            document.getElementById('channel_single_summary').classList.remove('hidden');
+            document.getElementById('channel_bulk_summary').classList.add('hidden');
+
+            document.getElementById('channel_display_code').textContent = data.code || `#${trxId}`;
+            document.getElementById('channel_display_current').textContent = `${data.channel_label || data.channel_name || '-'} (${data.creator_name || '-'})`;
+            document.getElementById('channel_display_patient').textContent = `${data.type || '-'} • ${data.name || 'Umum'}`;
+            document.getElementById('channel_display_payment').textContent = `${data.payment_method || '-'} • ${data.final_price || '-'}`;
+
+            const mixedWarn = document.getElementById('channel_mixed_warning');
+            if (mixedWarn) {
+                if (data.has_mixed_channel_users) {
+                    mixedWarn.classList.remove('hidden');
+                } else {
+                    mixedWarn.classList.add('hidden');
+                }
+            }
+
+            modal.classList.remove('hidden');
+            const initialUserId = data.raw_effective_user_id || data.raw_user_id || data.user_id || '';
+            initChannelSelect2(initialUserId);
+        }
+
+        function openBulkChannelModal() {
+            const modal = document.getElementById('modalEditChannel');
+            if (!modal || selectedChannelTxMap.size === 0) return;
+
+            const items = Array.from(selectedChannelTxMap.values());
+            activeChannelEditTrxIds = items.map(item => item.id);
+            activeChannelEditIsBulk = true;
+
+            document.getElementById('channel_modal_title').textContent = `Ubah Akun / Channel Massal (${items.length} Transaksi)`;
+            document.getElementById('channel_single_summary').classList.add('hidden');
+            document.getElementById('channel_bulk_summary').classList.remove('hidden');
+
+            document.getElementById('channel_bulk_count').textContent = String(items.length);
+            const counts = {};
+            items.forEach((item) => {
+                const label = item.channel_label || 'Lainnya';
+                counts[label] = (counts[label] || 0) + 1;
+            });
+            document.getElementById('channel_bulk_breakdown').textContent = Object.entries(counts)
+                .map(([label, n]) => `${label}: ${n}`)
+                .join(' • ');
+
+            const listEl = document.getElementById('channel_bulk_list');
+            listEl.innerHTML = items.map((item, idx) => `
+                <div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white border border-indigo-100/80 text-gray-700">
+                    <span class="font-mono font-semibold text-gray-800">${idx + 1}. ${escapeHtmlText(item.code)}</span>
+                    <span class="truncate text-gray-500">${escapeHtmlText(item.name)}</span>
+                    <span class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">${escapeHtmlText(item.channel_label)}</span>
+                </div>
+            `).join('');
+
+            modal.classList.remove('hidden');
+            initChannelSelect2(items[0]?.raw_effective_user_id || '');
+        }
+
+        function closeEditChannelModal() {
+            const modal = document.getElementById('modalEditChannel');
+            if (modal) {
+                modal.classList.add('hidden');
+                if (typeof $.fn.select2 !== 'undefined' && $('#channel_edit_user_id').data('select2')) {
+                    $('#channel_edit_user_id').select2('close');
+                }
+            }
+        }
+
+        $(document).on('submit', '#formEditChannel', function(e) {
+            e.preventDefault();
+            if (!activeChannelEditTrxIds.length) return;
+
+            const newUserId = $('#channel_edit_user_id').val();
+            if (!newUserId) return;
+
+            const btn = $('#btnSubmitEditChannel');
+            const originalText = btn.html();
+            btn.prop('disabled', true).html('<span>Menyimpan...</span>');
+
+            const isBulkRequest = activeChannelEditIsBulk || activeChannelEditTrxIds.length > 1;
+            const url = isBulkRequest
+                ? '{{ route('salesdata.bulk-update-channel') }}'
+                : `/data/sales/${activeChannelEditTrxIds[0]}/update-channel`;
+            const payload = isBulkRequest
+                ? { transaction_ids: activeChannelEditTrxIds, user_id: newUserId }
+                : { user_id: newUserId };
+
+            axios.post(url, payload)
+                .then(res => {
+                    closeEditChannelModal();
+                    activeChannelEditTrxIds.forEach(id => selectedChannelTxMap.delete(String(id)));
+                    updateBulkChannelBar();
+                    syncSelectAllCheckboxState();
+                    iziToast.success({
+                        title: 'Berhasil',
+                        message: res.data?.message || 'Akun / channel transaksi berhasil diperbarui.',
+                        position: 'topRight',
+                        timeout: 3000
+                    });
+                    if (tableData) {
+                        tableData.ajax.reload(null, false);
+                    }
+                })
+                .catch(err => {
+                    const msg = err.response?.data?.message || 'Gagal memperbarui akun / channel transaksi.';
+                    iziToast.error({
+                        title: 'Gagal',
+                        message: msg,
+                        position: 'topRight',
+                        timeout: 4000
+                    });
+                })
+                .finally(() => {
+                    btn.prop('disabled', false).html(originalText);
+                });
         });
 
         // ── Modal Edit Pembayaran & Kasir (General Manager) ──────────────────
@@ -1081,7 +1588,7 @@
             const select = document.getElementById('edit_bank_name');
             if (!wrap) return;
 
-            const nonCashMethods = ['QRIS', 'TRANSFER', 'DEBIT'];
+            const nonCashMethods = ['QRIS', 'TRANSFER', 'DEBIT', 'EDC'];
             if (nonCashMethods.includes((method || '').toUpperCase())) {
                 wrap.classList.remove('hidden');
                 if (select) select.required = true;
@@ -1094,6 +1601,18 @@
             }
         }
 
+        function resolveMatchingBankOption(bankSelect, rawBank) {
+            if (!bankSelect || !rawBank) return '';
+            const clean = (s) => String(s || '').trim().replace(/^(rekening|bank)\s+/i, '').toUpperCase();
+            const targetClean = clean(rawBank);
+            for (const opt of bankSelect.options) {
+                if (opt.value && (opt.value === rawBank || clean(opt.value) === targetClean)) {
+                    return opt.value;
+                }
+            }
+            return '';
+        }
+
         function openEditPaymentModal(data) {
             if (!data) return;
             const modal = document.getElementById('modalEditPayment');
@@ -1104,26 +1623,48 @@
             document.getElementById('edit_display_code').textContent = data.code || '—';
             document.getElementById('edit_display_total').textContent = data.final_price || '—';
 
-            // Set user_id / kasir
+            // Set user_id / kasir (prioritaskan effective_user jika sebelumnya transaksi campuran)
             const cashierSelect = document.getElementById('edit_user_id');
-            const rawUserId = data.raw_user_id || data.user_id;
+            const rawUserId = data.raw_effective_user_id || data.raw_user_id || data.user_id;
             if (cashierSelect && rawUserId) {
                 $(cashierSelect).val(rawUserId);
             }
 
-            // Set payment method
+            // Set payment method & proteksi transaksi KREDIT / info Split Bill
             const paymentSelect = document.getElementById('edit_payment_method');
-            const rawMethod = (data.raw_payment_method || data.transactions?.payment_method || 'CASH').toUpperCase();
+            const rawTxType = String(data.raw_transaction_type || data.transactions?.transaction_type || data.type || '').toUpperCase().trim();
+            const isCreditTx = ['KREDIT', 'RESEP KREDIT', 'UK'].includes(rawTxType);
+            const rawMethod = isCreditTx ? 'KREDIT' : (data.raw_payment_method || data.transactions?.payment_method || 'CASH').toUpperCase();
+
+            const kreditNotice = document.getElementById('edit_payment_kredit_notice');
+            if (kreditNotice) {
+                kreditNotice.classList.toggle('hidden', !isCreditTx);
+            }
             if (paymentSelect) {
+                Array.from(paymentSelect.options).forEach((opt) => {
+                    opt.disabled = isCreditTx && opt.value !== 'KREDIT';
+                });
                 paymentSelect.value = rawMethod;
             }
+
+            const splitNotice = document.getElementById('edit_payment_split_notice');
+            if (splitNotice) {
+                if (!isCreditTx && data.is_split_bill) {
+                    splitNotice.classList.remove('hidden');
+                    splitNotice.innerHTML = `<strong>Split Bill Aktif</strong> (Bank ${formatRupiahSimple(data.split_bank_amount)} | Tunai ${formatRupiahSimple(data.split_cash_amount)}). Jika hanya mengubah kasir, biarkan metode pembayaran &amp; bank tetap sama agar rincian Split Bill tidak ter-reset.`;
+                } else {
+                    splitNotice.classList.add('hidden');
+                    splitNotice.innerHTML = '';
+                }
+            }
+
             toggleBankVisibility(rawMethod);
 
             // Set bank
             const bankSelect = document.getElementById('edit_bank_name');
             const rawBank = data.raw_bank_name || data.transactions?.transfer_bank_name || '';
-            if (bankSelect && rawBank) {
-                bankSelect.value = rawBank;
+            if (bankSelect) {
+                bankSelect.value = resolveMatchingBankOption(bankSelect, rawBank);
             }
 
             modal.classList.remove('hidden');
