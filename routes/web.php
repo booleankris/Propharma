@@ -310,6 +310,10 @@ Route::middleware(['auth', 'role:General Manager|Kasir|Gudang PMI|HO|administrat
 
     // Data Pasien & Kunjungan Pasien (Dapat diakses juga oleh Koordinator & General Manager)
     Route::middleware(['role:HO|operator|Operator|administrator|Koordinator|koordinator|General Manager'])->group(function () {
+        Route::get('patients/duplicates', [PatientsController::class, 'getDuplicates'])->name('patients.duplicates');
+        Route::get('patients/merge-search', [PatientsController::class, 'mergeSearch'])->name('patients.mergeSearch');
+        Route::post('patients/merge-duplicates', [PatientsController::class, 'mergeDuplicates'])->name('patients.mergeDuplicates');
+        Route::post('patients/bulk-status', [PatientsController::class, 'bulkStatus'])->name('patients.bulkStatus');
         Route::patch('patients/{patient}/toggle-status', [PatientsController::class, 'toggleStatus'])->name('patients.toggle-status');
         Route::resource('patients', PatientsController::class)->except(['show']);
 
@@ -789,6 +793,10 @@ Route::get('/debtors/search', [SalesController::class, 'searchDebtors'])
 Route::get('/patients/search', [SalesController::class, 'searchPatients'])
     ->middleware('auth')
     ->name('patients.search');
+
+Route::post('/patients/activate-existing', [SalesController::class, 'activateExistingPatient'])
+    ->middleware('auth')
+    ->name('patients.activateExisting');
 
 Route::get('/doctors/search', [SalesController::class, 'searchDoctors'])
     ->middleware('auth')

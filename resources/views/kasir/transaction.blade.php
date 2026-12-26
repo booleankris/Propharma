@@ -3913,10 +3913,15 @@
             li.className = 'cursor-pointer px-4 py-3 hover:bg-gray-100';
             li.dataset.id = it.id;
 
+            const isInactive = it.status !== undefined && it.status !== null && Number(it.status) !== 1;
+            const statusTag = isInactive
+                ? '<span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200 align-middle">Non-Aktif</span>'
+                : '';
+
             li.innerHTML = `
                     <div class="flex items-start justify-between gap-2">
                         <div>
-                            <div class="font-bold font-poppins text-[#E91E63] capitalize">${escapeHtml(it.name)}</div>
+                            <div class="font-bold font-poppins ${isInactive ? 'text-gray-600' : 'text-[#E91E63]'} capitalize">${escapeHtml(it.name)}${statusTag}</div>
                             <div class="text-xs pb-1 text-gray-500">
                                 <b>Kode:</b> ${escapeHtml(it.code)}
                             </div>
@@ -5005,10 +5010,15 @@
             li.className = 'cursor-pointer px-4 py-3 hover:bg-gray-100';
             li.dataset.id = it.id;
 
+            const isInactive = it.status !== undefined && it.status !== null && Number(it.status) !== 1;
+            const statusTag = isInactive
+                ? '<span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200 align-middle">Non-Aktif</span>'
+                : '';
+
             li.innerHTML = `
                     <div class="flex items-start justify-between gap-2">
                         <div>
-                            <div class="font-bold font-poppins text-[#E91E63] capitalize">${escapeHtml(it.name)}</div>
+                            <div class="font-bold font-poppins ${isInactive ? 'text-gray-600' : 'text-[#E91E63]'} capitalize">${escapeHtml(it.name)}${statusTag}</div>
                             <div class="text-xs pb-1 text-gray-500">
                                 <b>Kode:</b> ${escapeHtml(it.code)}
                             </div>
@@ -6849,7 +6859,17 @@
             })
             .then(response => {
                 if (response.data.existing) {
-                    alert(response.data.message || "Pasien sudah terdaftar, otomatis dipilih.");
+                    const existingMsg = response.data.message || "Pasien sudah terdaftar, otomatis dipilih.";
+                    if (typeof iziToast !== 'undefined') {
+                        iziToast.info({
+                            title: 'Menggunakan Pasien Lama',
+                            message: existingMsg,
+                            position: 'topRight',
+                            timeout: 3500
+                        });
+                    } else {
+                        alert(existingMsg);
+                    }
                     selectPatientAndClose(response.data.patient);
                 } else if (response.data.needs_confirmation) {
                     showPatientConfirmation(response.data);
@@ -6962,10 +6982,30 @@
                 <span class="text-xs bg-blue-600 text-white px-2.5 py-1 rounded-lg font-semibold shadow-sm group-hover:bg-blue-700">Pilih Pasien Ini (${escapeHtml(labelCode)})</span>
             `;
             btn.addEventListener('click', () => {
-                selectPatientAndClose(pat);
+                if (pat.status !== undefined && pat.status !== null && Number(pat.status) !== 1) {
+                    btn.disabled = true;
+                    axios.post("{{ route('patients.activateExisting') }}", {
+                        patient_id: pat.id
+                    }, {
+                        headers: {
+                            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content
+                        }
+                    }).then((res) => {
+                        selectPatientAndClose(res.data?.patient || pat);
+                    }).catch(() => {
+                        selectPatientAndClose(pat);
+                    });
+                } else {
+                    selectPatientAndClose(pat);
+                }
             });
             suggestionsList.appendChild(btn);
         });
+
+        const forceBtn = document.getElementById('forceCreatePatientBtn');
+        if (forceBtn) {
+            forceBtn.classList.toggle('hidden', isExact || isPhoneMatch);
+        }
 
         confirmModal.classList.remove('hidden');
     }

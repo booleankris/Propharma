@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Master;
 
 use App\Http\Controllers\Controller;
 use App\Models\Patients;
+use App\Support\PatientMatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -291,5 +292,456 @@ class PatientsController extends Controller
             'success' => true,
             'message' => 'Data pasien berhasil dihapus.',
         ]);
+    }
+
+    /**
+     * Cari pasien untuk memilih Pasien Tujuan pada dialog Gabung Data Pasien manual.
+     */
+    public function mergeSearch(Request $request)
+    {
+        $q = trim((string) $request->query('q', ''));
+        $excludeIds = array_values(array_unique(array_filter(array_map('intval', (array) $request->query('exclude_ids', [])))));
+
+        $txCounts = $this->loadTransactionCounts();
+
+        $query = Patients::select(['id', 'code', 'name', 'address', 'city', 'phone', 'birth', 'status']);
+        if (!empty($excludeIds)) {
+            $query->whereNotIn('id', $excludeIds);
+        }
+        if ($q !== '') {
+            $query->where(function ($w) use ($q) {
+                $w->where('name', 'like', "%{$q}%")
+                    ->orWhere('code', 'like', "%{$q}%")
+                    ->orWhere('phone', 'like', "%{$q}%")
+                    ->orWhere('address', 'like', "%{$q}%")
+                    ->orWhere('city', 'like', "%{$q}%");
+            });
+        }
+
+        $patients = $query
+            ->orderByRaw('CASE WHEN COALESCE(status, 0) = 1 THEN 0 ELSE 1 END ASC')
+            ->orderByDesc('id')
+            ->limit(25)
+            ->get()
+            ->each(function ($p) use ($txCounts) {
+                $p->tx_count = $txCounts[$p->id] ?? 0;
+            })
+            ->sort(fn ($a, $b) => [
+                ((int) $b->status === 1) ? 1 : 0,
+                $b->tx_count,
+                $a->id,
+            ] <=> [
+                ((int) $a->status === 1) ? 1 : 0,
+                $a->tx_count,
+                $b->id,
+            ])
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data'    => $patients,
+        ]);
+    }
+
+    /**
+     * Pindai duplikat pasien secara efisien (O(N) berbasis bucket hash & telefon).
+     */
+    public function getDuplicates(Request $request)
+    {
+        $search = trim((string) $request->query('q', ''));
+        $txCounts = $this->loadTransactionCounts();
+
+        $patients = Patients::select(['id', 'code', 'name', 'address', 'city', 'phone', 'birth', 'status'])
+            ->orderBy('id')
+            ->get()
+            ->each(function ($p) use ($txCounts) {
+                $p->tx_count = $txCounts[$p->id] ?? 0;
+            })
+            ->reject(fn ($p) => PatientMatcher::isPlaceholderName($p->name))
+            ->values();
+
+        $byId = [];
+        $exactBuckets = [];
+        $samePhoneBuckets = [];
+        $coreBuckets = [];
+        $parsedById = [];
+        $metaById = [];
+
+        foreach ($patients as $p) {
+            $id = (int) $p->id;
+            $byId[$id] = $p;
+
+            $strictKey = PatientMatcher::strictNameKey($p->name);
+            $normPhone = PatientMatcher::normalizePhone($p->phone ?? '');
+            $validPhone = PatientMatcher::isValidPhone($normPhone) ? $normPhone : '';
+            $strippedCore = $this->stripLeadingPatientPrefixes($p->name);
+
+            $parsedById[$id] = PatientMatcher::parseName($p->name);
+            $metaById[$id] = [
+                'strictKey'    => $strictKey,
+                'validPhone'   => $validPhone,
+                'strippedCore' => $strippedCore,
+            ];
+
+            if ($validPhone !== '' && $strictKey !== '') {
+                $exactBuckets[$strictKey . '|' . $validPhone][] = $id;
+            }
+            if ($validPhone !== '') {
+                $samePhoneBuckets[$validPhone][] = $id;
+            }
+            if (strlen($strippedCore) >= 5) {
+                $coreBuckets[$strippedCore][] = $id;
+            }
+        }
+
+        // Union-Find antar ID pasien yang terdeteksi duplikat / mirip
+        $parent = [];
+        foreach (array_keys($byId) as $id) {
+            $parent[$id] = $id;
+        }
+        $find = function (int $x) use (&$parent, &$find): int {
+            return $parent[$x] === $x ? $x : ($parent[$x] = $find($parent[$x]));
+        };
+        $union = function (int $a, int $b) use (&$parent, &$find): void {
+            $ra = $find($a);
+            $rb = $find($b);
+            if ($ra !== $rb) {
+                $parent[$rb] = $ra;
+            }
+        };
+
+        foreach ($exactBuckets as $ids) {
+            if (count($ids) > 1) {
+                $first = $ids[0];
+                foreach (array_slice($ids, 1) as $other) {
+                    $union($first, $other);
+                }
+            }
+        }
+
+        foreach ($samePhoneBuckets as $ids) {
+            $cnt = count($ids);
+            if ($cnt < 2) {
+                continue;
+            }
+            for ($i = 0; $i < $cnt; $i++) {
+                for ($j = $i + 1; $j < $cnt; $j++) {
+                    if (PatientMatcher::isFuzzyNameMatch($parsedById[$ids[$i]], $parsedById[$ids[$j]])) {
+                        $union($ids[$i], $ids[$j]);
+                    }
+                }
+            }
+        }
+
+        foreach ($coreBuckets as $ids) {
+            if (count($ids) > 1) {
+                $first = $ids[0];
+                foreach (array_slice($ids, 1) as $other) {
+                    // Jangan gabungkan otomatis bila dua pasien berbeda nomor telepon valid
+                    $pFirst = $metaById[$first]['validPhone'];
+                    $pOther = $metaById[$other]['validPhone'];
+                    if ($pFirst !== '' && $pOther !== '' && $pFirst !== $pOther) {
+                        continue;
+                    }
+                    $union($first, $other);
+                }
+            }
+        }
+
+        $clusters = [];
+        foreach (array_keys($byId) as $id) {
+            $root = $find($id);
+            $clusters[$root][] = $id;
+        }
+
+        $groups = [];
+        $exactCount = 0;
+        $fuzzyCount = 0;
+        $needle = mb_strtolower($search);
+
+        foreach ($clusters as $memberIds) {
+            if (count($memberIds) < 2) {
+                continue;
+            }
+
+            $members = array_map(fn ($id) => $byId[$id], $memberIds);
+
+            if ($needle !== '') {
+                $matched = false;
+                foreach ($members as $m) {
+                    $haystack = mb_strtolower(
+                        ($m->name ?? '') . ' ' . ($m->code ?? '') . ' ' . ($m->phone ?? '') . ' ' . ($m->address ?? '')
+                    );
+                    if (str_contains($haystack, $needle)) {
+                        $matched = true;
+                        break;
+                    }
+                }
+                if (!$matched) {
+                    continue;
+                }
+            }
+
+            // Canonical default: status Aktif lebih dulu, lalu transaksi terbanyak, lalu ID terkecil
+            usort($members, function ($a, $b) {
+                $cmpActive = (((int) $b->status === 1) ? 1 : 0) <=> (((int) $a->status === 1) ? 1 : 0);
+                if ($cmpActive !== 0) {
+                    return $cmpActive;
+                }
+                $cmpTx = $b->tx_count <=> $a->tx_count;
+                if ($cmpTx !== 0) {
+                    return $cmpTx;
+                }
+                return $a->id <=> $b->id;
+            });
+
+            $strictKeys = array_unique(array_map(fn ($m) => $metaById[$m->id]['strictKey'], $members));
+            $validPhones = array_unique(array_map(fn ($m) => $metaById[$m->id]['validPhone'], $members));
+            $isExact = count($strictKeys) === 1
+                && count($validPhones) === 1
+                && $validPhones[0] !== '';
+
+            if ($isExact) {
+                $exactCount++;
+            } else {
+                $fuzzyCount++;
+            }
+
+            $groups[] = [
+                'type'      => $isExact ? 'EXACT' : 'FUZZY',
+                'canonical' => $members[0],
+                'members'   => $members,
+            ];
+        }
+
+        usort($groups, function ($a, $b) {
+            if ($a['type'] !== $b['type']) {
+                return $a['type'] === 'EXACT' ? -1 : 1;
+            }
+            return count($b['members']) <=> count($a['members']);
+        });
+
+        $totalGroups = count($groups);
+        $maxReturned = 100;
+        $truncated = $totalGroups > $maxReturned;
+
+        return response()->json([
+            'success'      => true,
+            'total_groups' => $totalGroups,
+            'exact_count'  => $exactCount,
+            'fuzzy_count'  => $fuzzyCount,
+            'truncated'    => $truncated,
+            'groups'       => array_slice($groups, 0, $maxReturned),
+        ]);
+    }
+
+    /**
+     * Gabungkan 1 atau beberapa pasien duplikat ke 1 pasien tujuan:
+     * pindahkan seluruh transaksi (aktif & arsip) terlebih dulu, lengkapi profil kosong, lalu hapus duplikat.
+     */
+    public function mergeDuplicates(Request $request)
+    {
+        $validated = $request->validate([
+            'canonical_id'       => 'required|integer|exists:patients,id',
+            'duplicate_ids'      => 'required|array|min:1|max:200',
+            'duplicate_ids.*'    => 'required|integer|exists:patients,id',
+            'activate_canonical' => 'nullable|boolean',
+        ]);
+
+        $canonicalId = (int) $validated['canonical_id'];
+        $dupIds = array_values(array_unique(array_filter(
+            array_map('intval', $validated['duplicate_ids']),
+            fn ($id) => $id > 0 && $id !== $canonicalId
+        )));
+
+        if (empty($dupIds)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pilih minimal 1 pasien duplikat yang berbeda dari pasien tujuan.',
+            ], 422);
+        }
+
+        $activateCanonical = $request->has('activate_canonical')
+            ? $request->boolean('activate_canonical')
+            : true;
+
+        $movedTxCount = 0;
+        $deletedCount = 0;
+
+        DB::transaction(function () use ($canonicalId, $dupIds, $activateCanonical, &$movedTxCount, &$deletedCount) {
+            $canonical = Patients::whereKey($canonicalId)->lockForUpdate()->firstOrFail();
+            $duplicates = Patients::whereIn('id', $dupIds)->orderBy('id')->lockForUpdate()->get();
+
+            if ($duplicates->isEmpty()) {
+                return;
+            }
+
+            // 1. Pindahkan seluruh referensi patient_id SEBELUM menghapus baris duplikat (FK ON DELETE CASCADE)
+            if (Schema::hasTable('medicine_transactions')) {
+                $movedTxCount += (int) DB::table('medicine_transactions')
+                    ->whereIn('patient_id', $dupIds)
+                    ->update(['patient_id' => $canonicalId]);
+            }
+
+            if (Schema::hasTable('medicine_transactions_archive')) {
+                $movedTxCount += (int) DB::table('medicine_transactions_archive')
+                    ->whereIn('patient_id', $dupIds)
+                    ->update(['patient_id' => $canonicalId]);
+            }
+
+            // 2. Lengkapi field profil yang masih kosong pada pasien tujuan dari data duplikat
+            $fill = [];
+            foreach (['code', 'address', 'city', 'birth'] as $field) {
+                if ($this->isBlankPatientField($canonical->$field ?? null)) {
+                    foreach ($duplicates as $dup) {
+                        if (!$this->isBlankPatientField($dup->$field ?? null)) {
+                            $fill[$field] = $dup->$field;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            $canonicalPhoneValid = PatientMatcher::isValidPhone($canonical->phone ?? '');
+            if ($this->isBlankPatientField($canonical->phone ?? null) || !$canonicalPhoneValid) {
+                foreach ($duplicates as $dup) {
+                    if (PatientMatcher::isValidPhone($dup->phone ?? '')) {
+                        $fill['phone'] = $dup->phone;
+                        break;
+                    }
+                }
+                if (!isset($fill['phone']) && $this->isBlankPatientField($canonical->phone ?? null)) {
+                    foreach ($duplicates as $dup) {
+                        if (!$this->isBlankPatientField($dup->phone ?? null)) {
+                            $fill['phone'] = $dup->phone;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ($activateCanonical && Schema::hasColumn('patients', 'status') && (int) ($canonical->status ?? 0) !== 1) {
+                $fill['status'] = 1;
+            }
+
+            if (!empty($fill)) {
+                $canonical->update($fill);
+            }
+
+            // 3. Pastikan tidak ada lagi transaksi yang merujuk ID duplikat sebelum hapus
+            if (Schema::hasTable('medicine_transactions')) {
+                $remaining = DB::table('medicine_transactions')->whereIn('patient_id', $dupIds)->count();
+                if ($remaining > 0) {
+                    throw new \RuntimeException("Masih terdapat {$remaining} transaksi merujuk pasien duplikat.");
+                }
+            }
+            if (Schema::hasTable('medicine_transactions_archive')) {
+                $remainingArch = DB::table('medicine_transactions_archive')->whereIn('patient_id', $dupIds)->count();
+                if ($remainingArch > 0) {
+                    throw new \RuntimeException("Masih terdapat {$remainingArch} transaksi arsip merujuk pasien duplikat.");
+                }
+            }
+
+            $deletedCount = (int) Patients::whereIn('id', $dupIds)->delete();
+        });
+
+        $canonicalFresh = Patients::find($canonicalId);
+
+        return response()->json([
+            'success'        => true,
+            'status'         => true,
+            'message'        => "Berhasil menggabungkan {$deletedCount} pasien duplikat ke {$canonicalFresh?->name}. {$movedTxCount} transaksi dipindahkan.",
+            'moved_tx_count' => $movedTxCount,
+            'deleted_count'  => $deletedCount,
+            'canonical'      => $canonicalFresh,
+            'summary'        => $this->getSummaryStats(),
+        ]);
+    }
+
+    /**
+     * Ubah status Aktif/Non-Aktif banyak pasien sekaligus dari Master Data Pasien.
+     */
+    public function bulkStatus(Request $request)
+    {
+        $validated = $request->validate([
+            'patient_ids'   => 'required|array|min:1|max:200',
+            'patient_ids.*' => 'required|integer|exists:patients,id',
+            'status'        => 'required|in:0,1',
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $validated['patient_ids'])));
+        $newStatus = (int) $validated['status'];
+
+        $updatedCount = DB::transaction(function () use ($ids, $newStatus) {
+            return (int) Patients::whereIn('id', $ids)->update(['status' => $newStatus]);
+        });
+
+        return response()->json([
+            'success'       => true,
+            'status'        => $newStatus,
+            'updated_count' => $updatedCount,
+            'message'       => "{$updatedCount} pasien berhasil " . ($newStatus === 1 ? 'diaktifkan.' : 'dinonaktifkan.'),
+            'summary'       => $this->getSummaryStats(),
+        ]);
+    }
+
+    private function loadTransactionCounts(): array
+    {
+        $counts = [];
+        if (Schema::hasTable('medicine_transactions')) {
+            $counts = DB::table('medicine_transactions')
+                ->whereNotNull('patient_id')
+                ->selectRaw('patient_id, COUNT(*) as c')
+                ->groupBy('patient_id')
+                ->pluck('c', 'patient_id')
+                ->map(fn ($v) => (int) $v)
+                ->all();
+        }
+        if (Schema::hasTable('medicine_transactions_archive')) {
+            $arch = DB::table('medicine_transactions_archive')
+                ->whereNotNull('patient_id')
+                ->selectRaw('patient_id, COUNT(*) as c')
+                ->groupBy('patient_id')
+                ->pluck('c', 'patient_id')
+                ->map(fn ($v) => (int) $v)
+                ->all();
+            foreach ($arch as $pid => $c) {
+                $counts[$pid] = ($counts[$pid] ?? 0) + $c;
+            }
+        }
+
+        return $counts;
+    }
+
+    private function isBlankPatientField(?string $value): bool
+    {
+        return in_array(trim((string) $value), ['', '-', '0'], true);
+    }
+
+    private function stripLeadingPatientPrefixes(?string $name): string
+    {
+        $s = mb_strtoupper((string) $name);
+        $s = preg_replace('/[^A-Z0-9]+/u', ' ', $s);
+        $tokens = array_values(array_filter(explode(' ', $s), fn ($t) => $t !== ''));
+
+        $prefixes = [
+            'OL' => true, 'ONLINE' => true, 'OP' => true,
+            'TN' => true, 'TUAN' => true,
+            'NY' => true, 'NYONYA' => true,
+            'NN' => true, 'NONA' => true,
+            'AN' => true, 'ANAK' => true,
+            'BY' => true, 'BAYI' => true,
+            'SDR' => true, 'SAUDARA' => true,
+            'SDRI' => true, 'SAUDARI' => true,
+            'MR' => true, 'MRS' => true, 'MS' => true,
+        ];
+
+        $idx = 0;
+        $count = count($tokens);
+        while ($idx < $count - 1 && isset($prefixes[$tokens[$idx]])) {
+            $idx++;
+        }
+
+        return implode('', array_slice($tokens, $idx));
     }
 }

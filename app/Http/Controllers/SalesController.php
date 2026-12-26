@@ -717,8 +717,20 @@ class SalesController extends Controller
     public function searchPatients(Request $request)
     {
         $q = trim($request->get('q', ''));
+        $hasStatus = Schema::hasColumn('patients', 'status');
 
-        $items = Patients::select(['id', 'code', 'name', 'address', 'city', 'phone', 'birth', 'status'])
+        $columns = ['id', 'code', 'name', 'address', 'city', 'phone', 'birth'];
+        if ($hasStatus) {
+            $columns[] = 'status';
+        }
+
+        $query = Patients::select($columns);
+
+        if ($hasStatus) {
+            $query->where('status', 1);
+        }
+
+        $items = $query
             ->where(function ($query) use ($q) {
                 $query
                     ->where('code', 'like', "%{$q}%")
@@ -726,7 +738,7 @@ class SalesController extends Controller
                     ->orWhere('phone', 'like', '%' . $q . '%');
             })
             ->orderByRaw('CASE WHEN code LIKE ? THEN 0 ELSE 1 END, code ASC', [$q . '%'])
-            ->limit(10)
+            ->limit(15)
             ->get();
 
         return response()->json($items);
@@ -1075,24 +1087,37 @@ class SalesController extends Controller
             ], 422);
         }
 
-        $matches = \App\Support\PatientMatcher::findMatches(
-            $name,
-            $phone,
-            Patients::select(['id', 'code', 'name', 'address', 'city', 'phone', 'birth'])->get()
-        );
+        $hasStatus = Schema::hasColumn('patients', 'status');
+        $candidateCols = ['id', 'code', 'name', 'address', 'city', 'phone', 'birth'];
+        if ($hasStatus) {
+            $candidateCols[] = 'status';
+        }
 
-        // Jika nama sama persis atau no telepon sama persis -> minta konfirmasi jika belum force
-        if ($matches['exact'] && !$request->boolean('force')) {
-            $suggestions = array_values(array_unique(array_merge([$matches['exact']], $matches['similar']), SORT_REGULAR));
+        $candidatesQuery = Patients::select($candidateCols);
+        if ($hasStatus) {
+            $candidatesQuery->orderByRaw('CASE WHEN COALESCE(status, 0) = 1 THEN 0 ELSE 1 END ASC');
+        }
+        $candidates = $candidatesQuery->orderBy('id', 'asc')->get();
+
+        $matches = \App\Support\PatientMatcher::findMatches($name, $phone, $candidates);
+
+        // Jika nama sama persis atau no telepon sama persis -> pakai data lama (aktif/non-aktif) dan jangan buat baru
+        if ($matches['exact']) {
+            $existing = $this->reuseAndActivatePatient($matches['exact'], [
+                'phone'   => $phone,
+                'address' => $request->get('address'),
+                'city'    => $request->get('city'),
+                'birth'   => $request->get('birth'),
+            ], $hasStatus);
+
             return response()->json([
-                'success' => false,
-                'needs_confirmation' => true,
-                'is_exact' => true,
+                'success'        => true,
+                'existing'       => true,
+                'is_exact'       => true,
                 'is_phone_match' => $matches['is_phone_match'],
-                'match_reason' => $matches['match_reason'],
-                'message' => 'Data pasien "' . $matches['exact']->name . '" sudah ada di sistem (' . $matches['match_reason'] . ').',
-                'existing_patient' => $matches['exact'],
-                'suggestions' => $suggestions,
+                'match_reason'   => $matches['match_reason'],
+                'message'        => 'Pasien "' . $existing->name . '" sudah terdaftar sebelumnya (' . $matches['match_reason'] . '), otomatis menggunakan data lama.',
+                'patient'        => $existing,
             ]);
         }
 
@@ -1111,19 +1136,81 @@ class SalesController extends Controller
 
         $code = $this->generatePatientCode();
 
-        $patient = Patients::create([
+        $patientPayload = [
             'code' => $code,
             'name' => $name,
             'address' => $request->get('address') ?: '-',
             'phone' => $phone ?: '-',
             'city' => $request->get('city') ?: '-',
             'birth' => $request->get('birth') ?: '-',
-        ]);
+        ];
+        if ($hasStatus) {
+            $patientPayload['status'] = 1;
+        }
+
+        $patient = Patients::create($patientPayload);
 
         return response()->json([
             'success' => true,
             'patient' => $patient,
         ]);
+    }
+
+    /**
+     * Aktifkan pasien lama saat dipilih ulang dari modal konfirmasi duplikat kasir.
+     */
+    public function activateExistingPatient(Request $request)
+    {
+        $validated = $request->validate([
+            'patient_id' => 'required|integer|exists:patients,id',
+        ]);
+
+        $patient = Patients::findOrFail((int) $validated['patient_id']);
+        $hasStatus = Schema::hasColumn('patients', 'status');
+        if ($hasStatus && (int) ($patient->status ?? 0) !== 1) {
+            $patient->update(['status' => 1]);
+            $patient = $patient->fresh();
+        }
+
+        return response()->json([
+            'success' => true,
+            'patient' => $patient,
+        ]);
+    }
+
+    private function reuseAndActivatePatient(Patients $patient, array $incomingFields, bool $hasStatus): Patients
+    {
+        $updates = [];
+
+        if ($hasStatus && (int) ($patient->status ?? 0) !== 1) {
+            $updates['status'] = 1;
+        }
+
+        $isBlank = fn ($v) => in_array(trim((string) $v), ['', '-', '0'], true);
+
+        if ($isBlank($patient->code ?? null)) {
+            $updates['code'] = $this->generatePatientCode();
+        }
+
+        foreach (['address', 'city', 'birth'] as $field) {
+            $incoming = trim((string) ($incomingFields[$field] ?? ''));
+            if ($isBlank($patient->$field ?? null) && !$isBlank($incoming)) {
+                $updates[$field] = $incoming;
+            }
+        }
+
+        $incomingPhone = trim((string) ($incomingFields['phone'] ?? ''));
+        $existingHasValidPhone = \App\Support\PatientMatcher::isValidPhone($patient->phone ?? '');
+        if ((!$existingHasValidPhone || $isBlank($patient->phone ?? null)) && \App\Support\PatientMatcher::isValidPhone($incomingPhone)) {
+            $updates['phone'] = $incomingPhone;
+        }
+
+        if (!empty($updates)) {
+            $patient->update($updates);
+            $patient = $patient->fresh();
+        }
+
+        return $patient;
     }
 
     private function generateDoctorCode()
@@ -2776,15 +2863,41 @@ class SalesController extends Controller
 
         // If visitor name was entered and no patient_id was bound yet:
         if (!empty($visitorName) && empty($transaction->patient_id) && empty($patientId)) {
-            $patient = Patients::where('name', $visitorName)->first();
+            $hasStatus = Schema::hasColumn('patients', 'status');
+            $candidateCols = ['id', 'code', 'name', 'address', 'city', 'phone', 'birth'];
+            if ($hasStatus) {
+                $candidateCols[] = 'status';
+            }
+            $candidatesQuery = Patients::select($candidateCols);
+            if ($hasStatus) {
+                $candidatesQuery->orderByRaw('CASE WHEN COALESCE(status, 0) = 1 THEN 0 ELSE 1 END ASC');
+            }
+            $matches = \App\Support\PatientMatcher::findMatches(
+                $visitorName,
+                null,
+                $candidatesQuery->orderBy('id', 'asc')->get()
+            );
+
+            $patient = $matches['exact']
+                ? $this->reuseAndActivatePatient($matches['exact'], [], $hasStatus)
+                : Patients::where('name', $visitorName)->first();
+
+            if ($patient && $hasStatus && (int) ($patient->status ?? 0) !== 1) {
+                $patient->update(['status' => 1]);
+            }
+
             if (!$patient) {
-                $patient = Patients::create([
+                $visitorPatientPayload = [
                     'code' => $this->generatePatientCode(),
                     'name' => $visitorName,
                     'address' => '-',
                     'city' => '-',
                     'phone' => '-',
-                ]);
+                ];
+                if ($hasStatus) {
+                    $visitorPatientPayload['status'] = 1;
+                }
+                $patient = Patients::create($visitorPatientPayload);
             }
             $transaction->patient_id = $patient->id;
         } elseif (!empty($patientId)) {

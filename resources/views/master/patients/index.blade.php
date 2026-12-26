@@ -118,6 +118,28 @@
             border-color: #1e293b;
         }
 
+        .ui-btn--warning-soft {
+            background: #fffbeb;
+            border-color: #fde68a;
+            color: #b45309;
+        }
+
+        .ui-btn--warning-soft:hover:not(:disabled) {
+            background: #fef3c7;
+            border-color: #fcd34d;
+        }
+
+        .ui-btn--indigo-soft {
+            background: #eef2ff;
+            border-color: #c7d2fe;
+            color: #4338ca;
+        }
+
+        .ui-btn--indigo-soft:hover:not(:disabled) {
+            background: #e0e7ff;
+            border-color: #a5b4fc;
+        }
+
         .ui-btn--secondary {
             background: var(--ui-surface);
             border-color: var(--ui-border);
@@ -597,6 +619,35 @@
             color: #be123c;
         }
 
+        /* Native <dialog> modal with top-layer scroll containment */
+        dialog.ui-dialog {
+            margin: auto;
+            padding: 0;
+            border: 1px solid var(--ui-border);
+            border-radius: 20px;
+            width: min(94vw, 880px);
+            max-height: 88vh;
+            background: #ffffff;
+            color: var(--ui-text);
+            box-shadow: 0 25px 50px -12px rgba(15, 23, 42, .25);
+        }
+
+        dialog.ui-dialog[open] {
+            display: flex;
+            flex-direction: column;
+        }
+
+        dialog.ui-dialog:modal {
+            overscroll-behavior: contain;
+        }
+
+        dialog.ui-dialog::backdrop {
+            background: rgba(15, 23, 42, .55);
+            backdrop-filter: blur(2px);
+            overflow: hidden;
+            overscroll-behavior: contain;
+        }
+
         /* DataTables footer */
         #table-data_wrapper .dt-bottom {
             display: flex;
@@ -704,6 +755,20 @@
                     </div>
                 </div>
                 <div class="ui-header-actions">
+                    <button type="button" id="btnOpenDuplicates" class="ui-btn ui-btn--warning-soft">
+                        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+                        </svg>
+                        Gabung Duplikat
+                    </button>
+                    <button type="button" id="btnOpenManualMerge" class="ui-btn ui-btn--indigo-soft">
+                        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+                        </svg>
+                        Gabung Pasien
+                    </button>
                     <a href="{{ route('master.patient-transactions.index') }}" class="ui-btn ui-btn--secondary">
                         <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                             <path stroke-linecap="round" stroke-linejoin="round"
@@ -813,10 +878,34 @@
                         </div>
                     </search>
 
+                    <div id="bulkPatientBar" class="hidden flex flex-wrap items-center justify-between gap-2.5 px-5 py-3 bg-indigo-50/80 border-b border-indigo-200">
+                        <div class="flex items-center gap-2 text-xs text-indigo-950">
+                            <span id="bulkPatientCount" class="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-indigo-600 text-white font-bold tabular-nums">0</span>
+                            <span class="font-semibold">pasien terpilih</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" id="btnBulkMergePatients" class="ui-btn ui-btn--primary" style="height: 32px; padding: 0 12px; font-size: 12px; background: #4f46e5; border-color: #4f46e5;">
+                                Gabung ke 1 Pasien
+                            </button>
+                            <button type="button" id="btnBulkActivatePatients" class="ui-btn ui-btn--secondary" style="height: 32px; padding: 0 11px; font-size: 12px; color: #047857; border-color: #a7f3d0; background: #ecfdf5;">
+                                Aktifkan
+                            </button>
+                            <button type="button" id="btnBulkDeactivatePatients" class="ui-btn ui-btn--secondary" style="height: 32px; padding: 0 11px; font-size: 12px; color: #be123c; border-color: #fecdd3; background: #fff1f2;">
+                                Non-Aktifkan
+                            </button>
+                            <button type="button" id="btnBulkClearPatients" class="ui-btn ui-btn--secondary" style="height: 32px; padding: 0 11px; font-size: 12px;">
+                                Batal Pilih
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="ui-table-scroll" tabindex="0" role="region" aria-labelledby="patient-table-heading">
                         <table id="table-data">
                             <thead>
                                 <tr>
+                                    <th style="width: 38px; text-align: center;">
+                                        <input type="checkbox" id="selectAllPatients" class="rounded border-slate-300 text-indigo-600 cursor-pointer" title="Pilih semua pasien di halaman ini" aria-label="Pilih semua pasien di halaman ini">
+                                    </th>
                                     <th style="width: 48px; text-align: center;">#</th>
                                     <th style="width: 96px;">Kode</th>
                                     <th>Pasien</th>
@@ -934,6 +1023,101 @@
             </div>
         </div>
     </section>
+
+    {{-- Native Dialog: Gabung Duplikat Otomatis --}}
+    <dialog id="dupModal" class="ui-dialog" closedby="any" aria-labelledby="dupModalTitle">
+        <div class="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
+            <div>
+                <h2 id="dupModalTitle" class="text-base font-bold text-slate-900">Gabung Data Pasien Duplikat</h2>
+                <p class="mt-0.5 text-xs text-slate-500">
+                    Pilih pasien tujuan (utama) untuk memindahkan riwayat transaksi, melengkapi data kosong, lalu menghapus duplikat.
+                </p>
+            </div>
+            <button type="button" id="btnCloseDupModal" class="ui-icon-btn" aria-label="Tutup dialog" autofocus>
+                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+            </button>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 bg-slate-50/70 px-6 py-3">
+            <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+                <input id="dupSearchInput" type="search" class="ui-input" style="max-width: 260px; height: 32px; font-size: 12px;"
+                    placeholder="Filter nama / kode / No. HP (mis. NELLY)..." autocomplete="off">
+                <div id="dupSummary" class="text-xs font-medium text-slate-600">Memindai duplikat...</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="btnRefreshDuplicates" class="ui-btn ui-btn--secondary" style="height: 32px; padding: 0 11px; font-size: 12px;">
+                    Pindai Ulang
+                </button>
+                <button type="button" id="btnMergeAllExact" class="hidden ui-btn ui-btn--primary" style="height: 32px; padding: 0 12px; font-size: 12px; background: #059669; border-color: #059669;">
+                    Gabung Semua EXACT
+                </button>
+            </div>
+        </div>
+
+        <div id="dupModalBody" class="flex-1 overflow-y-auto px-6 py-4 space-y-4"></div>
+
+        <div class="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3">
+            <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input type="checkbox" id="dupActivateCanonical" checked class="rounded border-slate-300 text-emerald-600">
+                <span>Otomatis aktifkan pasien tujuan (Aktif) setelah digabung</span>
+            </label>
+            <button type="button" id="btnCloseDupFooter" class="ui-btn ui-btn--secondary">Tutup</button>
+        </div>
+    </dialog>
+
+    {{-- Native Dialog: Gabung Pasien Manual & Pindah Transaksi --}}
+    <dialog id="manualMergeModal" class="ui-dialog" closedby="any" aria-labelledby="manualMergeTitle">
+        <div class="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
+            <div>
+                <h2 id="manualMergeTitle" class="text-base font-bold text-slate-900">Gabung Data Pasien Manual</h2>
+                <p class="mt-0.5 text-xs text-slate-500">
+                    Pindahkan seluruh riwayat transaksi dari 1 atau beberapa pasien duplikat ke 1 pasien tujuan, lalu hapus data duplikatnya.
+                </p>
+            </div>
+            <button type="button" id="btnCloseManualModal" class="ui-icon-btn" aria-label="Tutup dialog" autofocus>
+                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+            </button>
+        </div>
+
+        <div class="px-6 py-3 border-b border-slate-100 bg-slate-50/70 space-y-2">
+            <label for="manualMergeSearchInput" class="block text-xs font-semibold text-slate-700">Cari &amp; Tambahkan Pasien (Sumber atau Pasien Tujuan)</label>
+            <div class="flex items-center gap-2">
+                <input id="manualMergeSearchInput" type="search" class="ui-input" style="height: 36px; font-size: 12.5px;"
+                    placeholder="Ketik nama, kode, atau No. HP (mis. NELLY) untuk menambah pasien..." autocomplete="off">
+            </div>
+            <div id="manualMergeSearchResults" class="hidden max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white divide-y divide-slate-100"></div>
+        </div>
+
+        <div class="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                    Daftar Pasien yang Akan Digabung (<span id="manualMergeMemberCount">0</span>)
+                </div>
+                <span class="text-[11px] text-slate-500">Pilih 1 radio <strong>Pasien Tujuan</strong> (yang lain akan dipindahkan transaksinya &amp; dihapus)</span>
+            </div>
+
+            <div id="manualMergeMembers" class="space-y-2"></div>
+
+            <div id="manualMergeSummaryBox" class="hidden rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-950 space-y-1.5"></div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3">
+            <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input type="checkbox" id="manualActivateCanonical" checked class="rounded border-slate-300 text-emerald-600">
+                <span>Otomatis aktifkan Pasien Tujuan (status = Aktif)</span>
+            </label>
+            <div class="flex items-center gap-2">
+                <button type="button" id="btnCloseManualFooter" class="ui-btn ui-btn--secondary">Batal</button>
+                <button type="button" id="btnExecuteManualMerge" disabled class="ui-btn ui-btn--primary" style="background: #4f46e5; border-color: #4f46e5;">
+                    Gabungkan &amp; Pindahkan Transaksi
+                </button>
+            </div>
+        </div>
+    </dialog>
 @endsection
 
 @section('scripts')
@@ -946,13 +1130,23 @@
         let tableData;
         let currentStatusFilter = 'all';
         let selectedPatient = null;
+        let dupGroups = [];
+        const selectedPatientMap = new Map();
+        const manualMergeMap = new Map();
+        let manualCanonicalId = null;
 
         const form = document.getElementById('patientForm');
+        const dupDialog = document.getElementById('dupModal');
+        const manualMergeDialog = document.getElementById('manualMergeModal');
         const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
         const routes = {
             index: @json(route('patients.index')),
             store: @json(route('patients.store')),
             base: @json(url('patients')),
+            duplicates: @json(route('patients.duplicates')),
+            mergeDuplicates: @json(route('patients.mergeDuplicates')),
+            mergeSearch: @json(route('patients.mergeSearch')),
+            bulkStatus: @json(route('patients.bulkStatus')),
         };
 
         function escapeHtml(value) {
@@ -1200,6 +1394,17 @@
                 },
                 columns: [
                     {
+                        data: null,
+                        orderable: false,
+                        searchable: false,
+                        className: 'text-center',
+                        render: function (data, type, row) {
+                            const idStr = String(row.id);
+                            const checked = selectedPatientMap.has(idStr) ? 'checked' : '';
+                            return `<input type="checkbox" class="js-patient-checkbox rounded border-slate-300 text-indigo-600 cursor-pointer" data-id="${idStr}" ${checked} aria-label="Pilih ${escapeHtml(row.name)}">`;
+                        }
+                    },
+                    {
                         data: 'DT_RowIndex',
                         orderable: false,
                         searchable: false,
@@ -1331,14 +1536,607 @@
                 updateKpis(json.summary);
             });
 
-            // Re-apply row highlight after redraw
+            // Re-apply row highlight & checkbox state after redraw
             tableData.on('draw.dt', function () {
+                syncSelectAllPatientsState();
                 if (!selectedPatient) return;
                 $('#table-data tbody tr').each(function () {
                     const d = tableData.row(this).data();
                     if (d && Number(d.id) === Number(selectedPatient.id)) {
                         $(this).addClass('is-selected');
                     }
+                });
+            });
+
+            // ── Bulk Selection & Merge Helpers ───────────────────────────────
+            function normalizePatientRecord(row) {
+                return {
+                    id: Number(row.id),
+                    code: cleanField(row.code) || '—',
+                    name: cleanField(row.name) || 'Tanpa Nama',
+                    phone: cleanField(row.phone),
+                    city: cleanField(row.city),
+                    address: cleanField(row.address),
+                    status: Number(row.status) === 1 ? 1 : 0,
+                    tx_count: Number(row.tx_count || 0),
+                };
+            }
+
+            function updateBulkPatientBar() {
+                const bar = document.getElementById('bulkPatientBar');
+                const cnt = document.getElementById('bulkPatientCount');
+                if (!bar) return;
+                const total = selectedPatientMap.size;
+                bar.classList.toggle('hidden', total === 0);
+                if (cnt) cnt.textContent = String(total);
+            }
+
+            function syncSelectAllPatientsState() {
+                const master = document.getElementById('selectAllPatients');
+                if (!master) return;
+                const cbs = Array.from(document.querySelectorAll('.js-patient-checkbox'));
+                if (!cbs.length) {
+                    master.checked = false;
+                    master.indeterminate = false;
+                    return;
+                }
+                const checkedCount = cbs.filter((cb) => cb.checked).length;
+                master.checked = checkedCount === cbs.length;
+                master.indeterminate = checkedCount > 0 && checkedCount < cbs.length;
+            }
+
+            function clearPatientSelections() {
+                selectedPatientMap.clear();
+                document.querySelectorAll('.js-patient-checkbox').forEach((cb) => {
+                    cb.checked = false;
+                });
+                updateBulkPatientBar();
+                syncSelectAllPatientsState();
+            }
+
+            $('#table-data tbody').on('click', '.js-patient-checkbox', function (e) {
+                e.stopPropagation();
+            });
+
+            $('#table-data tbody').on('change', '.js-patient-checkbox', function () {
+                const idStr = String(this.dataset.id || '');
+                const tr = $(this).closest('tr');
+                const row = tableData.row(tr).data();
+                if (this.checked && row) {
+                    if (!selectedPatientMap.has(idStr) && selectedPatientMap.size >= 200) {
+                        this.checked = false;
+                        toast('warning', 'Maksimal 200 pasien dapat dipilih sekaligus.');
+                        return;
+                    }
+                    selectedPatientMap.set(idStr, normalizePatientRecord(row));
+                } else {
+                    selectedPatientMap.delete(idStr);
+                }
+                updateBulkPatientBar();
+                syncSelectAllPatientsState();
+            });
+
+            document.getElementById('selectAllPatients').addEventListener('change', function () {
+                const shouldCheck = this.checked;
+                const cbs = Array.from(document.querySelectorAll('.js-patient-checkbox'));
+                for (const cb of cbs) {
+                    const idStr = String(cb.dataset.id || '');
+                    const row = tableData.row($(cb).closest('tr')).data();
+                    if (shouldCheck && !selectedPatientMap.has(idStr) && selectedPatientMap.size >= 200) {
+                        cb.checked = false;
+                        toast('warning', 'Maksimal 200 pasien dapat dipilih sekaligus.');
+                        break;
+                    }
+                    cb.checked = shouldCheck;
+                    if (shouldCheck && row) {
+                        selectedPatientMap.set(idStr, normalizePatientRecord(row));
+                    } else {
+                        selectedPatientMap.delete(idStr);
+                    }
+                }
+                updateBulkPatientBar();
+                syncSelectAllPatientsState();
+            });
+
+            document.getElementById('btnBulkClearPatients').addEventListener('click', clearPatientSelections);
+
+            function submitBulkPatientStatus(nextStatus) {
+                const ids = Array.from(selectedPatientMap.keys()).map(Number).filter(Boolean);
+                if (!ids.length) return;
+                const label = Number(nextStatus) === 1 ? 'aktifkan' : 'nonaktifkan';
+
+                swal({
+                    title: `${Number(nextStatus) === 1 ? 'Aktifkan' : 'Non-Aktifkan'} ${ids.length} pasien?`,
+                    text: `Status ${ids.length} pasien terpilih akan diubah menjadi ${Number(nextStatus) === 1 ? 'Aktif' : 'Non-Aktif'}.`,
+                    icon: 'warning',
+                    buttons: ['Batal', `Ya, ${label}`],
+                }).then((confirmed) => {
+                    if (!confirmed) return;
+                    axios.post(routes.bulkStatus, {
+                        patient_ids: ids,
+                        status: Number(nextStatus)
+                    }, {
+                        headers: { 'X-CSRF-TOKEN': csrfToken }
+                    }).then((res) => {
+                        toast('success', res.data.message || 'Status pasien diperbarui.');
+                        clearPatientSelections();
+                        updateKpis(res.data.summary);
+                        tableData.ajax.reload(null, false);
+                    }).catch((err) => {
+                        toast('error', err.response?.data?.message || 'Gagal memperbarui status pasien.');
+                    });
+                });
+            }
+
+            document.getElementById('btnBulkActivatePatients').addEventListener('click', () => submitBulkPatientStatus(1));
+            document.getElementById('btnBulkDeactivatePatients').addEventListener('click', () => submitBulkPatientStatus(0));
+
+            // ── Light-dismiss helper for native dialogs ─────────────────────
+            function attachLightDismiss(dialogEl) {
+                if (!dialogEl || ('closedBy' in HTMLDialogElement.prototype)) return;
+                let pressedOutside = false;
+                const isOutside = (e) => {
+                    const r = dialogEl.getBoundingClientRect();
+                    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+                };
+                dialogEl.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
+                dialogEl.addEventListener('pointerup', (e) => {
+                    if (pressedOutside && isOutside(e)) dialogEl.close();
+                });
+            }
+            attachLightDismiss(dupDialog);
+            attachLightDismiss(manualMergeDialog);
+
+            // ── Auto Duplicate Scanner & Merge Modal ─────────────────────────
+            let dupSearchTimer = null;
+            function openDuplicatesModal() {
+                if (!dupDialog.open) dupDialog.showModal();
+                loadDuplicates();
+            }
+
+            function loadDuplicates() {
+                const body = document.getElementById('dupModalBody');
+                const summary = document.getElementById('dupSummary');
+                const btnAllExact = document.getElementById('btnMergeAllExact');
+                const q = document.getElementById('dupSearchInput')?.value?.trim() || '';
+
+                summary.textContent = 'Memindai duplikat...';
+                btnAllExact.classList.add('hidden');
+                body.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Memuat daftar pasien duplikat...</div>';
+
+                axios.get(routes.duplicates, { params: q ? { q } : {} })
+                    .then((res) => {
+                        dupGroups = res.data.groups || [];
+                        renderDuplicateGroups(res.data);
+                    })
+                    .catch(() => {
+                        body.innerHTML = '<div class="py-10 text-center text-xs text-rose-600">Gagal memuat data duplikat. Silakan coba lagi.</div>';
+                        summary.textContent = 'Terjadi kesalahan saat memindai.';
+                    });
+            }
+
+            function renderDuplicateGroups(meta = {}) {
+                const body = document.getElementById('dupModalBody');
+                const summary = document.getElementById('dupSummary');
+                const btnAllExact = document.getElementById('btnMergeAllExact');
+
+                if (!dupGroups.length) {
+                    summary.textContent = 'Bersih — 0 grup duplikat cocok.';
+                    btnAllExact.classList.add('hidden');
+                    body.innerHTML = `
+                        <div class="py-12 text-center">
+                            <p class="text-sm font-semibold text-slate-700">Tidak ditemukan pasien duplikat</p>
+                            <p class="mt-1 text-xs text-slate-400">Coba kata kunci filter lain atau gunakan tombol <strong>Gabung Pasien</strong> untuk gabung manual.</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                const exactCount = dupGroups.filter((g) => g.type === 'EXACT').length;
+                const fuzzyCount = dupGroups.filter((g) => g.type === 'FUZZY').length;
+                const truncText = meta.truncated ? ` (menampilkan ${dupGroups.length} dari ${meta.total_groups} grup — gunakan filter untuk menyaring)` : '';
+                summary.innerHTML = `Ditemukan <strong>${dupGroups.length}</strong> grup `
+                    + `(<span class="text-emerald-700 font-semibold">${exactCount} exact</span>, `
+                    + `<span class="text-amber-700 font-semibold">${fuzzyCount} mirip</span>)${escapeHtml(truncText)}.`;
+
+                if (exactCount > 0) {
+                    btnAllExact.textContent = `Gabung Semua EXACT (${exactCount} Grup)`;
+                    btnAllExact.classList.remove('hidden');
+                } else {
+                    btnAllExact.classList.add('hidden');
+                }
+
+                body.innerHTML = dupGroups.map((g, gIdx) => {
+                    const isExact = g.type === 'EXACT';
+                    const badgeClass = isExact
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200';
+                    const badgeLabel = isExact ? 'EXACT (PASTI SAMA)' : 'MIRIP (PERLU REVIEW)';
+
+                    const rows = g.members.map((m) => {
+                        const checked = Number(m.id) === Number(g.canonical.id) ? 'checked' : '';
+                        const safeName = escapeHtml(cleanField(m.name) || 'Tanpa Nama');
+                        const safeCode = escapeHtml(cleanField(m.code) || '-');
+                        const safePhone = escapeHtml(cleanField(m.phone));
+                        const safeAddress = escapeHtml([cleanField(m.city), cleanField(m.address)].filter(Boolean).join(' — '));
+                        const txCount = Number(m.tx_count || 0);
+                        const isActive = Number(m.status) === 1;
+
+                        return `
+                            <label class="flex items-start gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 cursor-pointer hover:bg-slate-50 transition">
+                                <input type="radio" name="canon_${gIdx}" value="${Number(m.id)}" ${checked} class="mt-1 accent-indigo-600">
+                                <div class="flex-1 min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="ui-code-badge">${safeCode}</span>
+                                        <span class="text-xs font-bold text-slate-900">${safeName}</span>
+                                        <span class="rounded-full px-2 py-0.5 text-[10.5px] font-semibold border ${isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}">${isActive ? 'Aktif' : 'Non-Aktif'}</span>
+                                        ${txCount > 0 ? `<span class="rounded-full bg-sky-50 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 border border-sky-200">${txCount} kunjungan</span>` : '<span class="text-[10.5px] text-slate-400">0 kunjungan</span>'}
+                                    </div>
+                                    <div class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                                        ${safePhone ? `<span>HP: <strong class="text-slate-700">${safePhone}</strong></span>` : ''}
+                                        ${safeAddress ? `<span>Alamat: ${safeAddress}</span>` : ''}
+                                    </div>
+                                </div>
+                            </label>
+                        `;
+                    }).join('');
+
+                    return `
+                        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badgeClass}">${badgeLabel}</span>
+                                    <span class="text-xs font-medium text-slate-500">${g.members.length} entri</span>
+                                </div>
+                                <button type="button"
+                                    class="ui-btn ui-btn--primary js-merge-single"
+                                    data-gidx="${gIdx}"
+                                    style="height: 32px; padding: 0 12px; font-size: 12px; background: #4f46e5; border-color: #4f46e5;">
+                                    Gabung Grup Ini
+                                </button>
+                            </div>
+                            <div class="space-y-2">${rows}</div>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            document.getElementById('btnOpenDuplicates').addEventListener('click', openDuplicatesModal);
+            document.getElementById('btnRefreshDuplicates').addEventListener('click', loadDuplicates);
+            document.getElementById('btnCloseDupModal').addEventListener('click', () => dupDialog.close());
+            document.getElementById('btnCloseDupFooter').addEventListener('click', () => dupDialog.close());
+            document.getElementById('dupSearchInput').addEventListener('input', function () {
+                clearTimeout(dupSearchTimer);
+                dupSearchTimer = setTimeout(loadDuplicates, 300);
+            });
+
+            document.getElementById('dupModalBody').addEventListener('click', function (e) {
+                const mergeBtn = e.target.closest('.js-merge-single');
+                if (!mergeBtn) return;
+
+                const gIdx = Number(mergeBtn.dataset.gidx);
+                const group = dupGroups[gIdx];
+                if (!group) return;
+
+                const checkedRadio = document.querySelector(`input[name="canon_${gIdx}"]:checked`);
+                const canonicalId = Number(checkedRadio ? checkedRadio.value : group.canonical.id);
+                const canonicalMember = group.members.find((m) => Number(m.id) === canonicalId) || group.canonical;
+                const duplicateIds = group.members.map((m) => Number(m.id)).filter((id) => id !== canonicalId);
+                const activateCanonical = document.getElementById('dupActivateCanonical')?.checked ?? true;
+
+                swal({
+                    title: 'Gabungkan grup pasien?',
+                    text: `${duplicateIds.length} pasien duplikat akan dipindahkan transaksinya ke "${cleanField(canonicalMember.name)}" lalu dihapus.`,
+                    icon: 'warning',
+                    buttons: ['Batal', 'Ya, Gabungkan'],
+                }).then((confirmed) => {
+                    if (!confirmed) return;
+
+                    mergeBtn.disabled = true;
+                    mergeBtn.textContent = 'Menggabungkan...';
+
+                    axios.post(routes.mergeDuplicates, {
+                        canonical_id: canonicalId,
+                        duplicate_ids: duplicateIds,
+                        activate_canonical: activateCanonical ? 1 : 0,
+                    }, {
+                        headers: { 'X-CSRF-TOKEN': csrfToken }
+                    }).then((res) => {
+                        toast('success', res.data.message || 'Pasien duplikat berhasil digabungkan.');
+                        duplicateIds.forEach((id) => selectedPatientMap.delete(String(id)));
+                        updateBulkPatientBar();
+                        dupGroups.splice(gIdx, 1);
+                        renderDuplicateGroups();
+                        updateKpis(res.data.summary);
+                        tableData.ajax.reload(null, false);
+                    }).catch((err) => {
+                        toast('error', err.response?.data?.message || 'Gagal menggabungkan data duplikat.');
+                        mergeBtn.disabled = false;
+                        mergeBtn.textContent = 'Gabung Grup Ini';
+                    });
+                });
+            });
+
+            document.getElementById('btnMergeAllExact').addEventListener('click', function () {
+                const exactGroups = dupGroups.filter((g) => g.type === 'EXACT');
+                if (!exactGroups.length) return;
+                const activateCanonical = document.getElementById('dupActivateCanonical')?.checked ?? true;
+
+                swal({
+                    title: `Gabung semua ${exactGroups.length} grup EXACT?`,
+                    text: 'Seluruh grup duplikat identik akan digabung ke pasien utama & transaksi dipindahkan.',
+                    icon: 'warning',
+                    buttons: ['Batal', 'Ya, Gabung Semua'],
+                }).then(async (confirmed) => {
+                    if (!confirmed) return;
+
+                    const btn = document.getElementById('btnMergeAllExact');
+                    btn.disabled = true;
+                    btn.textContent = 'Memproses...';
+
+                    let successCount = 0;
+                    for (const group of exactGroups) {
+                        const gIdx = dupGroups.indexOf(group);
+                        const checked = document.querySelector(`input[name="canon_${gIdx}"]:checked`);
+                        const canonicalId = Number(checked ? checked.value : group.canonical.id);
+                        const duplicateIds = group.members.map((m) => Number(m.id)).filter((id) => id !== canonicalId);
+
+                        try {
+                            await axios.post(routes.mergeDuplicates, {
+                                canonical_id: canonicalId,
+                                duplicate_ids: duplicateIds,
+                                activate_canonical: activateCanonical ? 1 : 0,
+                            }, {
+                                headers: { 'X-CSRF-TOKEN': csrfToken }
+                            });
+                            duplicateIds.forEach((id) => selectedPatientMap.delete(String(id)));
+                            successCount++;
+                        } catch (err) {
+                            // Continue remaining groups
+                        }
+                    }
+
+                    btn.disabled = false;
+                    updateBulkPatientBar();
+                    toast('success', `${successCount} grup duplikat EXACT berhasil digabungkan.`);
+                    loadDuplicates();
+                    tableData.ajax.reload(null, false);
+                });
+            });
+
+            // ── Manual Patient Merge Modal ───────────────────────────────────
+            let manualSearchTimer = null;
+            function openManualMergeModal(seedFromSelection = false) {
+                manualMergeMap.clear();
+                manualCanonicalId = null;
+                document.getElementById('manualMergeSearchInput').value = '';
+                document.getElementById('manualMergeSearchResults').classList.add('hidden');
+                document.getElementById('manualMergeSearchResults').innerHTML = '';
+
+                if (seedFromSelection) {
+                    selectedPatientMap.forEach((rec) => {
+                        manualMergeMap.set(String(rec.id), { ...rec });
+                    });
+                } else if (selectedPatient) {
+                    const rec = normalizePatientRecord(selectedPatient);
+                    manualMergeMap.set(String(rec.id), rec);
+                }
+
+                // Pilih default pasien tujuan: aktif lebih dulu, lalu kunjungan terbanyak
+                const sorted = Array.from(manualMergeMap.values()).sort((a, b) => {
+                    if (b.status !== a.status) return b.status - a.status;
+                    if (b.tx_count !== a.tx_count) return b.tx_count - a.tx_count;
+                    return a.id - b.id;
+                });
+                manualCanonicalId = sorted[0]?.id || null;
+
+                renderManualMergeState();
+                if (!manualMergeDialog.open) manualMergeDialog.showModal();
+            }
+
+            function renderManualMergeState() {
+                const container = document.getElementById('manualMergeMembers');
+                const countEl = document.getElementById('manualMergeMemberCount');
+                const summaryEl = document.getElementById('manualMergeSummaryBox');
+                const execBtn = document.getElementById('btnExecuteManualMerge');
+
+                const members = Array.from(manualMergeMap.values());
+                countEl.textContent = String(members.length);
+
+                if (!members.length) {
+                    container.innerHTML = `
+                        <div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-400">
+                            Belum ada pasien di daftar. Cari pasien lewat kotak pencarian di atas untuk menambahkan pasien duplikat &amp; pasien tujuan.
+                        </div>
+                    `;
+                    summaryEl.classList.add('hidden');
+                    execBtn.disabled = true;
+                    return;
+                }
+
+                if (!manualCanonicalId || !manualMergeMap.has(String(manualCanonicalId))) {
+                    manualCanonicalId = members[0].id;
+                }
+
+                container.innerHTML = members.map((m) => {
+                    const isCanon = Number(m.id) === Number(manualCanonicalId);
+                    const safeName = escapeHtml(m.name);
+                    const safeCode = escapeHtml(m.code || '—');
+                    const safePhone = escapeHtml(m.phone);
+                    const safeAddr = escapeHtml([m.city, m.address].filter(Boolean).join(' — '));
+                    const isActive = Number(m.status) === 1;
+
+                    return `
+                        <div class="flex items-start gap-3 rounded-xl border px-3.5 py-2.5 ${isCanon ? 'border-indigo-300 bg-indigo-50/60' : 'border-slate-200 bg-white'}">
+                            <input type="radio" name="manual_canonical_id" value="${m.id}" ${isCanon ? 'checked' : ''} class="mt-1 accent-indigo-600 cursor-pointer js-manual-canon-radio" title="Jadikan Pasien Tujuan">
+                            <div class="flex-1 min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="ui-code-badge">${safeCode}</span>
+                                    <span class="text-xs font-bold text-slate-900">${safeName}</span>
+                                    <span class="rounded-full px-2 py-0.5 text-[10px] font-bold border ${isCanon ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-amber-50 text-amber-800 border-amber-200'}">
+                                        ${isCanon ? 'PASIEN TUJUAN (SIMPAN)' : 'DUPLIKAT (PINDAH & HAPUS)'}
+                                    </span>
+                                    <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold border ${isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}">
+                                        ${isActive ? 'Aktif' : 'Non-Aktif'}
+                                    </span>
+                                    <span class="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 border border-sky-200">${m.tx_count} kunjungan</span>
+                                </div>
+                                <div class="mt-1 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
+                                    ${safePhone ? `<span>HP: ${safePhone}</span>` : ''}
+                                    ${safeAddr ? `<span>${safeAddr}</span>` : ''}
+                                </div>
+                            </div>
+                            <button type="button" class="ui-icon-btn js-manual-remove" data-id="${m.id}" title="Keluarkan dari daftar" aria-label="Keluarkan ${safeName}">
+                                &times;
+                            </button>
+                        </div>
+                    `;
+                }).join('');
+
+                const canon = manualMergeMap.get(String(manualCanonicalId));
+                const duplicates = members.filter((m) => Number(m.id) !== Number(manualCanonicalId));
+                const movedTx = duplicates.reduce((sum, m) => sum + Number(m.tx_count || 0), 0);
+
+                if (duplicates.length > 0 && canon) {
+                    summaryEl.classList.remove('hidden');
+                    summaryEl.innerHTML = `
+                        <div><strong>Ringkasan Gabung:</strong> Sebanyak <strong>${duplicates.length}</strong> pasien duplikat akan digabung ke <strong>${escapeHtml(canon.name)}</strong> (${escapeHtml(canon.code)}).</div>
+                        <div>Total <strong>${movedTx} kunjungan/transaksi</strong> dari duplikat akan dipindahkan ke pasien tujuan (total akhir menjadi <strong>${Number(canon.tx_count || 0) + movedTx} transaksi</strong>), lalu data duplikat dihapus permanen.</div>
+                    `;
+                    execBtn.disabled = false;
+                } else {
+                    summaryEl.classList.remove('hidden');
+                    summaryEl.innerHTML = '<div class="text-amber-800">Tambahkan minimal <strong>1 pasien lagi</strong> (gunakan pencarian di atas) untuk digabungkan.</div>';
+                    execBtn.disabled = true;
+                }
+            }
+
+            function runManualMergeSearch() {
+                const q = document.getElementById('manualMergeSearchInput').value.trim();
+                const box = document.getElementById('manualMergeSearchResults');
+                if (!q) {
+                    box.classList.add('hidden');
+                    box.innerHTML = '';
+                    return;
+                }
+                const excludeIds = Array.from(manualMergeMap.keys());
+                axios.get(routes.mergeSearch, { params: { q, exclude_ids: excludeIds } })
+                    .then((res) => {
+                        const list = res.data.data || [];
+                        if (!list.length) {
+                            box.innerHTML = '<div class="px-3 py-2.5 text-xs text-slate-400">Tidak ada pasien lain yang cocok.</div>';
+                            box.classList.remove('hidden');
+                            return;
+                        }
+                        box.innerHTML = list.map((raw) => {
+                            const p = normalizePatientRecord(raw);
+                            const payloadJson = escapeHtml(JSON.stringify(p));
+                            return `
+                                <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50">
+                                    <div class="min-w-0">
+                                        <span class="ui-code-badge">${escapeHtml(p.code)}</span>
+                                        <span class="font-semibold text-slate-800 ml-1">${escapeHtml(p.name)}</span>
+                                        <span class="text-[11px] text-slate-500 ml-1">(${p.tx_count} kunj • ${p.status === 1 ? 'Aktif' : 'Non-Aktif'}${p.phone ? ' • ' + escapeHtml(p.phone) : ''})</span>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 shrink-0">
+                                        <button type="button" class="ui-btn ui-btn--secondary js-manual-add-dup" data-patient="${payloadJson}" style="height: 26px; padding: 0 9px; font-size: 11px;">+ Duplikat</button>
+                                        <button type="button" class="ui-btn ui-btn--indigo-soft js-manual-add-canon" data-patient="${payloadJson}" style="height: 26px; padding: 0 9px; font-size: 11px;">Jadikan Tujuan</button>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('');
+                        box.classList.remove('hidden');
+                    });
+            }
+
+            document.getElementById('btnOpenManualMerge').addEventListener('click', () => openManualMergeModal(selectedPatientMap.size > 0));
+            document.getElementById('btnBulkMergePatients').addEventListener('click', () => openManualMergeModal(true));
+            document.getElementById('btnCloseManualModal').addEventListener('click', () => manualMergeDialog.close());
+            document.getElementById('btnCloseManualFooter').addEventListener('click', () => manualMergeDialog.close());
+
+            document.getElementById('manualMergeSearchInput').addEventListener('input', function () {
+                clearTimeout(manualSearchTimer);
+                manualSearchTimer = setTimeout(runManualMergeSearch, 250);
+            });
+
+            document.getElementById('manualMergeSearchResults').addEventListener('click', function (e) {
+                const addDup = e.target.closest('.js-manual-add-dup');
+                const addCanon = e.target.closest('.js-manual-add-canon');
+                const btn = addDup || addCanon;
+                if (!btn) return;
+                try {
+                    const rec = JSON.parse(btn.dataset.patient);
+                    manualMergeMap.set(String(rec.id), rec);
+                    if (addCanon || !manualCanonicalId) {
+                        manualCanonicalId = Number(rec.id);
+                    }
+                    renderManualMergeState();
+                    runManualMergeSearch();
+                } catch (_) {}
+            });
+
+            document.getElementById('manualMergeMembers').addEventListener('change', function (e) {
+                if (e.target.classList.contains('js-manual-canon-radio')) {
+                    manualCanonicalId = Number(e.target.value);
+                    renderManualMergeState();
+                }
+            });
+
+            document.getElementById('manualMergeMembers').addEventListener('click', function (e) {
+                const rm = e.target.closest('.js-manual-remove');
+                if (!rm) return;
+                const idStr = String(rm.dataset.id || '');
+                manualMergeMap.delete(idStr);
+                if (Number(manualCanonicalId) === Number(idStr)) {
+                    manualCanonicalId = null;
+                }
+                renderManualMergeState();
+                if (document.getElementById('manualMergeSearchInput').value.trim()) {
+                    runManualMergeSearch();
+                }
+            });
+
+            document.getElementById('btnExecuteManualMerge').addEventListener('click', function () {
+                const members = Array.from(manualMergeMap.values());
+                const canon = manualMergeMap.get(String(manualCanonicalId));
+                const dupIds = members.map((m) => Number(m.id)).filter((id) => id !== Number(manualCanonicalId));
+                if (!canon || !dupIds.length) return;
+
+                const activateCanonical = document.getElementById('manualActivateCanonical')?.checked ?? true;
+                swal({
+                    title: `Gabungkan ${dupIds.length} pasien ke ${canon.name}?`,
+                    text: 'Seluruh transaksi pasien duplikat akan dipindahkan ke pasien tujuan dan data duplikat dihapus.',
+                    icon: 'warning',
+                    buttons: ['Batal', 'Ya, Gabungkan'],
+                }).then((confirmed) => {
+                    if (!confirmed) return;
+
+                    const btn = document.getElementById('btnExecuteManualMerge');
+                    btn.disabled = true;
+                    btn.textContent = 'Memproses...';
+
+                    axios.post(routes.mergeDuplicates, {
+                        canonical_id: canon.id,
+                        duplicate_ids: dupIds,
+                        activate_canonical: activateCanonical ? 1 : 0,
+                    }, {
+                        headers: { 'X-CSRF-TOKEN': csrfToken }
+                    }).then((res) => {
+                        toast('success', res.data.message || 'Pasien berhasil digabungkan.');
+                        dupIds.forEach((id) => selectedPatientMap.delete(String(id)));
+                        if (selectedPatient && dupIds.includes(Number(selectedPatient.id))) {
+                            resetForm();
+                        }
+                        manualMergeDialog.close();
+                        updateBulkPatientBar();
+                        updateKpis(res.data.summary);
+                        tableData.ajax.reload(null, false);
+                    }).catch((err) => {
+                        toast('error', err.response?.data?.message || 'Gagal menggabungkan pasien.');
+                    }).finally(() => {
+                        btn.disabled = false;
+                        btn.textContent = 'Gabungkan & Pindahkan Transaksi';
+                    });
                 });
             });
 
