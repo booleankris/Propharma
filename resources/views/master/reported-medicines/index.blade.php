@@ -92,6 +92,167 @@
         .btn-download-export:hover {
             background: linear-gradient(135deg, #047857, #0f766e) !important;
         }
+
+        .badge-group {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: 9999px;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            text-transform: uppercase;
+            line-height: 1.2;
+        }
+
+        .badge-group-narko {
+            background-color: #ffe4e6;
+            color: #be123c;
+            border: 1px solid #fecdd3;
+        }
+
+        .badge-group-psiko {
+            background-color: #e0e7ff;
+            color: #3730a3;
+            border: 1px solid #c7d2fe;
+        }
+
+        .badge-group-other {
+            background-color: #f3f4f6;
+            color: #4b5563;
+            border: 1px solid #e5e7eb;
+        }
+
+        .group-tabs-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+
+        .btn-group-tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 14px;
+            border-radius: 12px;
+            border: 1px solid #e5e7eb;
+            background-color: #f9fafb;
+            color: #4b5563;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+
+        .btn-group-tab:hover {
+            background-color: #f3f4f6;
+            color: #111827;
+        }
+
+        .btn-group-tab .tab-pill {
+            padding: 1px 7px;
+            border-radius: 9999px;
+            font-size: 11px;
+            font-weight: 700;
+            background-color: #e5e7eb;
+            color: #374151;
+        }
+
+        .btn-group-tab.is-active[data-group="narkotika"] {
+            background-color: #e11d48;
+            border-color: #e11d48;
+            color: #ffffff;
+            box-shadow: 0 2px 4px rgba(225, 29, 72, 0.25);
+        }
+
+        .btn-group-tab.is-active[data-group="narkotika"] .tab-pill {
+            background-color: rgba(255, 255, 255, 0.22);
+            color: #ffffff;
+        }
+
+        .btn-group-tab.is-active[data-group="psikotropika"] {
+            background-color: #4f46e5;
+            border-color: #4f46e5;
+            color: #ffffff;
+            box-shadow: 0 2px 4px rgba(79, 70, 229, 0.25);
+        }
+
+        .btn-group-tab.is-active[data-group="psikotropika"] .tab-pill {
+            background-color: rgba(255, 255, 255, 0.22);
+            color: #ffffff;
+        }
+
+        .btn-group-tab.is-active[data-group="other"],
+        .btn-group-tab.is-active[data-group="all"] {
+            background-color: #1f2937;
+            border-color: #1f2937;
+            color: #ffffff;
+            box-shadow: 0 2px 4px rgba(31, 41, 55, 0.2);
+        }
+
+        .btn-group-tab.is-active[data-group="other"] .tab-pill,
+        .btn-group-tab.is-active[data-group="all"] .tab-pill {
+            background-color: rgba(255, 255, 255, 0.2);
+            color: #ffffff;
+        }
+
+        .btn-export-narko,
+        .btn-export-psiko,
+        .btn-export-other,
+        .btn-export-all {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 9px 14px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 700;
+            border: none;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            white-space: nowrap;
+        }
+
+        .btn-export-narko {
+            background: linear-gradient(135deg, #e11d48, #be123c) !important;
+            color: #ffffff !important;
+            box-shadow: 0 1px 3px rgba(225, 29, 72, 0.25) !important;
+        }
+
+        .btn-export-narko:hover {
+            background: linear-gradient(135deg, #be123c, #9f1239) !important;
+        }
+
+        .btn-export-psiko {
+            background: linear-gradient(135deg, #4f46e5, #4338ca) !important;
+            color: #ffffff !important;
+            box-shadow: 0 1px 3px rgba(79, 70, 229, 0.25) !important;
+        }
+
+        .btn-export-psiko:hover {
+            background: linear-gradient(135deg, #4338ca, #3730a3) !important;
+        }
+
+        .btn-export-other {
+            background-color: #f3f4f6 !important;
+            color: #374151 !important;
+            border: 1px solid #d1d5db !important;
+        }
+
+        .btn-export-all {
+            background-color: #ffffff !important;
+            color: #374151 !important;
+            border: 1px solid #d1d5db !important;
+        }
+
+        .btn-export-all:hover,
+        .btn-export-other:hover {
+            background-color: #f9fafb !important;
+            border-color: #9ca3af !important;
+        }
     </style>
 @endsection
 
@@ -117,8 +278,14 @@
                             rekapitulasi transaksi dalam format Excel multi-sheet.</p>
                     </div>
                 </div>
-                <div class="flex items-center gap-2">
-                    <span class="text-xs text-gray-500">Total Terdaftar:</span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="badge-group badge-group-narko" id="headerNarkoBadge">
+                        Narkotika: {{ number_format($groupCounts['narkotika']) }}
+                    </span>
+                    <span class="badge-group badge-group-psiko" id="headerPsikoBadge">
+                        Psikotropika: {{ number_format($groupCounts['psikotropika']) }}
+                    </span>
+                    <span class="text-xs text-gray-500">Total:</span>
                     <span id="totalBadge" class="px-3 py-1 bg-rose-500 text-white rounded-xl text-xs font-bold shadow-sm">
                         {{ number_format($totalReported) }} Obat
                     </span>
@@ -233,12 +400,13 @@
                             </div>
                             <span
                                 class="text-[11px] text-emerald-700 font-medium bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-100">
-                                Format Resmi
+                                Terpisah Narko &amp; Psiko
                             </span>
                         </div>
 
                         <form id="formExport" action="{{ route('reported-medicines.export') }}" method="GET"
                             target="_blank">
+                            <input type="hidden" name="group" id="exportGroup" value="{{ $defaultGroup }}">
                             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
                                 <div>
                                     <label class="block text-xs font-semibold text-gray-700 mb-1">Bulan Periode</label>
@@ -298,20 +466,38 @@
                                 </div>
                             </div>
 
-                            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-1">
+                            <div class="flex flex-col gap-3 pt-1">
                                 <p class="text-[11px] text-gray-500">
-                                    <i class="fas fa-info-circle text-blue-500 me-1"></i> Data diambil dari transaksi kasir
-                                    <strong>status selesai</strong> beserta data pasien & dokter.
+                                    <i class="fas fa-info-circle text-blue-500 me-1"></i> File Excel <strong>Narkotika</strong> dan <strong>Psikotropika</strong> diunduh terpisah dari transaksi kasir <strong>status selesai</strong>.
                                 </p>
-                                <button type="submit" id="btnExport"
-                                    class="btn-download-export py-2.5 px-6 rounded-xl text-white text-xs font-semibold transition-all flex items-center gap-2 shadow-sm whitespace-nowrap">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2"
-                                        viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round"
-                                            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                    </svg>
-                                    <span>Download Laporan (.xlsx)</span>
-                                </button>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" onclick="exportByGroup('narkotika')"
+                                        class="btn-export-narko">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2"
+                                            viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round"
+                                                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                        </svg>
+                                        <span>Narkotika (<span id="exportCountNarko">{{ number_format($groupCounts['narkotika']) }}</span>) (.xlsx)</span>
+                                    </button>
+                                    <button type="button" onclick="exportByGroup('psikotropika')"
+                                        class="btn-export-psiko">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2"
+                                            viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round"
+                                                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                        </svg>
+                                        <span>Psikotropika (<span id="exportCountPsiko">{{ number_format($groupCounts['psikotropika']) }}</span>) (.xlsx)</span>
+                                    </button>
+                                    <button type="button" id="btnExportOther" onclick="exportByGroup('other')"
+                                        class="btn-export-other" style="{{ $groupCounts['other'] > 0 ? '' : 'display:none;' }}">
+                                        <span>Lainnya (<span id="exportCountOther">{{ number_format($groupCounts['other']) }}</span>) (.xlsx)</span>
+                                    </button>
+                                    <button type="button" onclick="exportByGroup('all')"
+                                        class="btn-export-all">
+                                        <span>Semua (.xlsx)</span>
+                                    </button>
+                                </div>
                             </div>
                         </form>
                     </div>
@@ -325,8 +511,7 @@
                     class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-gray-100">
                     <div>
                         <h3 class="font-bold text-base text-gray-800">Daftar Obat yang Wajib Dilaporkan</h3>
-                        <p class="text-xs text-gray-500">Seluruh obat di tabel ini akan otomatis dibuatkan lembar kerja
-                            (tab sheet) pada laporan Excel untuk cabang terpilih.</p>
+                        <p class="text-xs text-gray-500">Daftar obat dan file Excel kini dipisahkan berdasarkan golongan Narkotika dan Psikotropika untuk cabang terpilih.</p>
                     </div>
                     <div>
                         <button type="button" onclick="reloadTable()"
@@ -339,6 +524,32 @@
                             <span>Segarkan Tabel</span>
                         </button>
                     </div>
+                </div>
+
+                {{-- Tab Pemisah Golongan: Narkotika & Psikotropika --}}
+                <div class="group-tabs-bar" id="groupTabsBar">
+                    <button type="button" class="btn-group-tab {{ $defaultGroup === 'narkotika' ? 'is-active' : '' }}"
+                        data-group="narkotika" onclick="selectGroupTab('narkotika')">
+                        <span>Narkotika</span>
+                        <span class="tab-pill" id="tabCountNarko">{{ number_format($groupCounts['narkotika']) }}</span>
+                    </button>
+                    <button type="button" class="btn-group-tab {{ $defaultGroup === 'psikotropika' ? 'is-active' : '' }}"
+                        data-group="psikotropika" onclick="selectGroupTab('psikotropika')">
+                        <span>Psikotropika</span>
+                        <span class="tab-pill" id="tabCountPsiko">{{ number_format($groupCounts['psikotropika']) }}</span>
+                    </button>
+                    <button type="button" id="tabBtnOther"
+                        class="btn-group-tab {{ $defaultGroup === 'other' ? 'is-active' : '' }}"
+                        data-group="other" onclick="selectGroupTab('other')"
+                        style="{{ $groupCounts['other'] > 0 ? '' : 'display:none;' }}">
+                        <span>Lainnya</span>
+                        <span class="tab-pill" id="tabCountOther">{{ number_format($groupCounts['other']) }}</span>
+                    </button>
+                    <button type="button" class="btn-group-tab {{ $defaultGroup === 'all' ? 'is-active' : '' }}"
+                        data-group="all" onclick="selectGroupTab('all')">
+                        <span>Semua</span>
+                        <span class="tab-pill" id="tabCountAll">{{ number_format($groupCounts['all']) }}</span>
+                    </button>
                 </div>
 
                 <div class="overflow-x-auto">
@@ -426,9 +637,49 @@
 
     <script>
         let table;
+        let activeGroup = '{{ $defaultGroup }}';
 
         function getSelectedBranchId() {
             return $('#branchSelector').val() || '{{ $selectedPharmacyId }}';
+        }
+
+        function formatCount(n) {
+            return Number(n || 0).toLocaleString('id-ID');
+        }
+
+        function syncGroupCounts(counts) {
+            if (!counts) return;
+            $('#totalBadge').text(formatCount(counts.all) + ' Obat');
+            $('#headerNarkoBadge').text('Narkotika: ' + formatCount(counts.narkotika));
+            $('#headerPsikoBadge').text('Psikotropika: ' + formatCount(counts.psikotropika));
+            $('#tabCountNarko').text(formatCount(counts.narkotika));
+            $('#tabCountPsiko').text(formatCount(counts.psikotropika));
+            $('#tabCountOther').text(formatCount(counts.other));
+            $('#tabCountAll').text(formatCount(counts.all));
+            $('#exportCountNarko').text(formatCount(counts.narkotika));
+            $('#exportCountPsiko').text(formatCount(counts.psikotropika));
+            $('#exportCountOther').text(formatCount(counts.other));
+
+            const hasOther = Number(counts.other || 0) > 0;
+            $('#tabBtnOther').toggle(hasOther);
+            $('#btnExportOther').toggle(hasOther);
+            if (!hasOther && activeGroup === 'other') {
+                selectGroupTab('narkotika');
+            }
+        }
+
+        function selectGroupTab(group) {
+            activeGroup = group || 'narkotika';
+            $('#groupTabsBar .btn-group-tab').removeClass('is-active');
+            $(`#groupTabsBar .btn-group-tab[data-group="${activeGroup}"]`).addClass('is-active');
+            if (table) {
+                table.ajax.reload();
+            }
+        }
+
+        function exportByGroup(group) {
+            $('#exportGroup').val(group || 'all');
+            document.getElementById('formExport').submit();
         }
 
         $(document).ready(function() {
@@ -463,7 +714,7 @@
                 minimumInputLength: 1
             });
 
-            // Initialize DataTables (Scoped to Selected Branch)
+            // Initialize DataTables (Scoped to Selected Branch & Active Group)
             table = $('#table-reported').DataTable({
                 processing: true,
                 serverSide: true,
@@ -471,6 +722,7 @@
                     url: "{{ route('reported-medicines.index') }}",
                     data: function(d) {
                         d.pharmacy_id = getSelectedBranchId();
+                        d.group = activeGroup;
                     }
                 },
                 columns: [{
@@ -541,10 +793,12 @@
                 }
             });
 
-            // Update Total Badge dynamically on DataTable reload
+            // Update Total & Group Badges dynamically on DataTable reload
             table.on('xhr.dt', function(e, settings, json, xhr) {
-                if (json && json.total_reported !== undefined) {
-                    $('#totalBadge').text(json.total_reported + ' Obat');
+                if (json && json.group_counts) {
+                    syncGroupCounts(json.group_counts);
+                } else if (json && json.total_reported !== undefined) {
+                    $('#totalBadge').text(formatCount(json.total_reported) + ' Obat');
                 }
             });
 
@@ -604,7 +858,11 @@
                         });
                         $('#selectMedicine').val(null).trigger('change');
                         $('#inputNotes').val('');
-                        table.ajax.reload(null, false);
+                        if (res.group && activeGroup !== 'all' && res.group !== activeGroup) {
+                            selectGroupTab(res.group);
+                        } else {
+                            table.ajax.reload(null, false);
+                        }
                     },
                     error: function(err) {
                         let msg = 'Gagal menambahkan obat.';

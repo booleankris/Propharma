@@ -67,9 +67,12 @@ class ReportedMedicineController extends Controller
             $pharmacyId = $canSwitch && $request->filled('pharmacy_id')
                 ? (int) $request->pharmacy_id
                 : $selectedPharmacyId;
+            $group = ReportedMedicine::normalizeGroup($request->input('group', ReportedMedicine::GROUP_ALL));
+            $groupCounts = ReportedMedicine::summaryForPharmacy($pharmacyId);
 
             $query = ReportedMedicine::with(['medicine.category', 'medicine.factory', 'user', 'pharmacy'])
                 ->where('reported_medicines.pharmacy_id', $pharmacyId)
+                ->filterGroup($group)
                 ->select('reported_medicines.*');
 
             // Stock calculation: Gudang (9) uses batches, Cabang uses etalase/pelayanan (medicine_transfer_items)
@@ -110,7 +113,14 @@ class ReportedMedicineController extends Controller
                     return $row->medicine ? $row->medicine->name : '<span class="text-danger">Obat Dihapus</span>';
                 })
                 ->addColumn('category', function ($row) {
-                    return $row->medicine?->category ? $row->medicine->category->name : '-';
+                    $catName = $row->medicine?->category ? $row->medicine->category->name : '-';
+                    $group = ReportedMedicine::resolveGroup($row->medicine);
+                    $badge = match ($group) {
+                        ReportedMedicine::GROUP_NARKOTIKA => '<span class="badge-group badge-group-narko">Narkotika</span>',
+                        ReportedMedicine::GROUP_PSIKOTROPIKA => '<span class="badge-group badge-group-psiko">Psikotropika</span>',
+                        default => '<span class="badge-group badge-group-other">Lainnya</span>',
+                    };
+                    return '<div style="display:flex; flex-direction:column; gap:3px; align-items:flex-start;">' . $badge . '<span>' . e($catName) . '</span></div>';
                 })
                 ->addColumn('unit', function ($row) {
                     return $row->medicine ? ($row->medicine->unit ?: '-') : '-';
@@ -142,16 +152,27 @@ class ReportedMedicineController extends Controller
                                 </button>
                             </div>';
                 })
-                ->rawColumns(['name', 'stock', 'notes', 'action'])
+                ->rawColumns(['name', 'category', 'stock', 'notes', 'action'])
                 ->with([
-                    'total_reported' => ReportedMedicine::where('pharmacy_id', $pharmacyId)->count(),
+                    'total_reported' => $groupCounts['all'],
+                    'group_counts' => $groupCounts,
                 ])
                 ->toJson();
         }
 
-        $totalReported = ReportedMedicine::where('reported_medicines.pharmacy_id', $selectedPharmacyId)->count();
+        $groupCounts = ReportedMedicine::summaryForPharmacy($selectedPharmacyId);
+        $totalReported = $groupCounts['all'];
+        if ($groupCounts['narkotika'] > 0) {
+            $defaultGroup = ReportedMedicine::GROUP_NARKOTIKA;
+        } elseif ($groupCounts['psikotropika'] > 0) {
+            $defaultGroup = ReportedMedicine::GROUP_PSIKOTROPIKA;
+        } elseif ($groupCounts['other'] > 0) {
+            $defaultGroup = ReportedMedicine::GROUP_OTHER;
+        } else {
+            $defaultGroup = ReportedMedicine::GROUP_NARKOTIKA;
+        }
 
-        return view('master.reported-medicines.index', compact('pharmacies', 'totalReported', 'selectedPharmacyId', 'canSwitch'));
+        return view('master.reported-medicines.index', compact('pharmacies', 'totalReported', 'groupCounts', 'defaultGroup', 'selectedPharmacyId', 'canSwitch'));
     }
 
     /**
@@ -170,7 +191,7 @@ class ReportedMedicineController extends Controller
         // Ambil ID obat yang sudah masuk daftar pelaporan pada cabang ini
         $alreadyReportedIds = ReportedMedicine::where('reported_medicines.pharmacy_id', $pharmacyId)->pluck('medicine_id')->toArray();
 
-        $query = Medicines::query()
+        $query = Medicines::with('category:id,name')
             ->where('status', 1)
             ->whereNotIn('id', $alreadyReportedIds);
 
@@ -183,7 +204,7 @@ class ReportedMedicineController extends Controller
             });
         }
 
-        $items = $query->orderBy('name', 'asc')->take(40)->get(['id', 'code', 'name', 'unit', 'stock']);
+        $items = $query->orderBy('name', 'asc')->take(40)->get(['id', 'code', 'name', 'unit', 'stock', 'type', 'medicine_category_id']);
 
         // Calculate branch stock for search result items
         $itemIds = $items->pluck('id');
@@ -219,11 +240,18 @@ class ReportedMedicineController extends Controller
             $branchStock = $pharmacyId === 9
                 ? (int) ($batchesStocks[$item->id] ?? 0)
                 : (int) ($counterStocks[$item->id] ?? 0);
+            $group = ReportedMedicine::resolveGroup($item);
+            $groupPrefix = match ($group) {
+                ReportedMedicine::GROUP_NARKOTIKA => '[Narkotika] ',
+                ReportedMedicine::GROUP_PSIKOTROPIKA => '[Psikotropika] ',
+                default => '',
+            };
             $results[] = [
                 'id' => $item->id,
-                'text' => $item->name . ' (' . ($item->code ?: 'No Code') . ')' . ($item->unit ? ' - ' . $item->unit : '') . ' [Stok Cabang: ' . number_format($branchStock) . ']',
+                'text' => $groupPrefix . $item->name . ' (' . ($item->code ?: 'No Code') . ')' . ($item->unit ? ' - ' . $item->unit : '') . ' [Stok Cabang: ' . number_format($branchStock) . ']',
                 'stock' => $branchStock,
                 'code' => $item->code,
+                'group' => $group,
             ];
         }
 
@@ -265,16 +293,18 @@ class ReportedMedicineController extends Controller
             ], 422);
         }
 
-        ReportedMedicine::create([
+        $created = ReportedMedicine::create([
             'pharmacy_id' => $request->pharmacy_id,
             'medicine_id' => $request->medicine_id,
             'user_id' => auth()->id(),
             'notes' => $request->notes,
         ]);
+        $created->loadMissing('medicine.category');
 
         return response()->json([
             'status' => 'success',
             'message' => 'Obat berhasil ditambahkan ke daftar wajib lapor cabang.',
+            'group' => ReportedMedicine::resolveGroup($created->medicine),
         ]);
     }
 
@@ -320,6 +350,7 @@ class ReportedMedicineController extends Controller
         $pharmacyId = $this->canSwitchBranch() && $request->filled('pharmacy_id')
             ? (int) $request->pharmacy_id
             : (int) (auth()->user()?->pharmacy_id ?: getActivePharmacyId());
+        $group = ReportedMedicine::normalizeGroup($request->input('group', ReportedMedicine::GROUP_ALL));
 
         $year = (int) $request->input('year', now()->year);
         $month = (int) $request->input('month', now()->month);
@@ -349,8 +380,15 @@ class ReportedMedicineController extends Controller
             }
         }
 
-        $fileName = "Pelaporan_Obat_{$monthName}_{$year}_{$pharmacyPart}.xlsx";
+        $groupFilePart = match ($group) {
+            ReportedMedicine::GROUP_NARKOTIKA => 'Narkotika_',
+            ReportedMedicine::GROUP_PSIKOTROPIKA => 'Psikotropika_',
+            ReportedMedicine::GROUP_OTHER => 'Lainnya_',
+            default => '',
+        };
 
-        return Excel::download(new ReportedMedicinesExport($startDate, $endDate, $pharmacyId), $fileName);
+        $fileName = "Pelaporan_Obat_{$groupFilePart}{$monthName}_{$year}_{$pharmacyPart}.xlsx";
+
+        return Excel::download(new ReportedMedicinesExport($startDate, $endDate, $pharmacyId, $group), $fileName);
     }
 }

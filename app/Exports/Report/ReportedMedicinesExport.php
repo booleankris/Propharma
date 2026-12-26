@@ -13,12 +13,14 @@ class ReportedMedicinesExport implements WithMultipleSheets
     protected $endDate;
     protected $pharmacyId;
     protected $pharmacyName;
+    protected $group;
 
-    public function __construct($startDate, $endDate, $pharmacyId = null)
+    public function __construct($startDate, $endDate, $pharmacyId = null, $group = ReportedMedicine::GROUP_ALL)
     {
         $this->startDate  = $startDate;
         $this->endDate    = $endDate;
         $this->pharmacyId = $pharmacyId;
+        $this->group      = ReportedMedicine::normalizeGroup($group);
 
         if ($pharmacyId) {
             $pharmacy = Pharmacies::find($pharmacyId);
@@ -31,11 +33,14 @@ class ReportedMedicinesExport implements WithMultipleSheets
     public function sheets(): array
     {
         $sheets = [];
-        $query = ReportedMedicine::with('medicine');
+        $query = ReportedMedicine::with(['medicine.category'])
+            ->filterGroup($this->group);
         if ($this->pharmacyId) {
             $query->where('reported_medicines.pharmacy_id', $this->pharmacyId);
         }
-        $reported = $query->get();
+        $reported = $query->get()
+            ->sortBy(fn ($item) => strtoupper((string) ($item->medicine?->name ?? '')), SORT_NATURAL)
+            ->values();
 
         $usedTitles = [];
 
@@ -66,15 +71,22 @@ class ReportedMedicinesExport implements WithMultipleSheets
             );
         }
 
-        // Jika belum ada obat wajib lapor yang terdaftar, buat satu sheet kosong informatif
+        // Jika belum ada obat wajib lapor yang terdaftar pada golongan ini, buat satu sheet kosong informatif
         if (empty($sheets)) {
+            $emptyTitle = match ($this->group) {
+                ReportedMedicine::GROUP_NARKOTIKA => 'BELUM ADA NARKOTIKA',
+                ReportedMedicine::GROUP_PSIKOTROPIKA => 'BELUM ADA PSIKOTROPIKA',
+                ReportedMedicine::GROUP_OTHER => 'BELUM ADA LAINNYA',
+                default => 'BELUM ADA OBAT',
+            };
+
             $sheets[] = new ReportedMedicineSheet(
                 null,
                 $this->startDate,
                 $this->endDate,
                 $this->pharmacyId,
                 $this->pharmacyName,
-                'BELUM ADA OBAT'
+                $emptyTitle
             );
         }
 
