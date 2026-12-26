@@ -180,28 +180,62 @@ class PatientsController extends Controller
             'status'  => 'nullable|in:0,1',
         ]);
 
+        $cleanName = preg_replace('/\s+/', ' ', trim($validated['name']));
+        $cleanPhone = $this->normalizeOptionalText($validated['phone'] ?? null);
+
+        $eval = PatientMatcher::evaluateNewPatient($cleanName, $cleanPhone);
+        if ($eval['decision'] === 'reject') {
+            if ($request->ajax() || $request->wantsJson()) {
+                return response()->json([
+                    'success'          => false,
+                    'blocked'          => true,
+                    'duplicate_reason' => 'same_name_and_phone',
+                    'message'          => $eval['message'],
+                    'existing_patient' => $eval['matches']['exact'],
+                ], 422);
+            }
+
+            return redirect()->back()
+                ->withInput()
+                ->withErrors(['name' => $eval['message']]);
+        }
+
         $code = $this->generatePatientCode();
 
         $patient = Patients::create([
             'code'    => $code,
-            'name'    => preg_replace('/\s+/', ' ', trim($validated['name'])),
+            'name'    => $cleanName,
             'address' => $this->normalizeOptionalText($validated['address'] ?? null),
             'city'    => $this->normalizeOptionalText($validated['city'] ?? null),
-            'phone'   => $this->normalizeOptionalText($validated['phone'] ?? null),
+            'phone'   => $cleanPhone,
             'birth'   => $this->normalizeOptionalText($validated['birth'] ?? null),
             'status'  => isset($validated['status']) ? (int) $validated['status'] : 1,
         ]);
 
+        $hasWarning = in_array($eval['decision'], ['allow_with_warning', 'confirm_similar'], true);
+
         if ($request->ajax() || $request->wantsJson()) {
-            return response()->json([
+            $payload = [
                 'success' => true,
                 'message' => 'Data pasien berhasil disimpan.',
                 'data'    => $patient,
-            ]);
+            ];
+            if ($hasWarning) {
+                $payload['warning'] = true;
+                $payload['warning_type'] = $eval['warning_type'];
+                $payload['warning_message'] = $eval['message'];
+            }
+
+            return response()->json($payload);
         }
 
-        return redirect()->route('patients.index')
+        $redirect = redirect()->route('patients.index')
             ->with('success', 'Data pasien berhasil disimpan.');
+        if ($hasWarning) {
+            $redirect->with('warning', $eval['message']);
+        }
+
+        return $redirect;
     }
 
     public function edit(Request $request, $id)

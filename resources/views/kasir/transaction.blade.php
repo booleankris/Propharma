@@ -12,6 +12,10 @@
             max-width: 100vw;
         }
 
+        .iziToast-wrapper {
+            z-index: 10000000 !important;
+        }
+
         .payment-option {
             position: relative;
         }
@@ -1636,6 +1640,9 @@
     class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[999999]">
     <div class="bg-white rounded-xl shadow-lg w-full max-w-lg p-6 relative" id="newPatientModalContent">
         <h3 class="text-lg font-semibold mb-4">Tambah Pasien Baru</h3>
+        <div id="newPatientErrorBox" role="alert"
+            class="hidden mb-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 leading-relaxed">
+        </div>
         <form id="newPatientForm" method="POST" class="space-y-3">
 
             <div>
@@ -6805,21 +6812,93 @@
     });
 
 
+    function clearNewPatientError() {
+        const box = document.getElementById('newPatientErrorBox');
+        if (box) {
+            box.classList.add('hidden');
+            box.innerHTML = '';
+        }
+    }
+
+    function showNewPatientError(message, existingPatient = null) {
+        const box = document.getElementById('newPatientErrorBox');
+        if (!box) {
+            if (typeof iziToast !== 'undefined') {
+                iziToast.error({ title: 'Tidak Diterima', message, position: 'topRight', timeout: 5000 });
+            } else {
+                alert(message);
+            }
+            return;
+        }
+
+        let html = `<div class="font-semibold">${escapeHtml(message)}</div>`;
+        if (existingPatient && existingPatient.id) {
+            const labelCode = (existingPatient.code && existingPatient.code !== '0')
+                ? existingPatient.code
+                : ('ID: ' + existingPatient.id);
+            html += `<div class="mt-2 flex items-center justify-between gap-2 pt-2 border-t border-red-200/80">
+                <span class="text-[11px] text-red-600">Pasien terdaftar: <b>${escapeHtml(existingPatient.name)}</b> (${escapeHtml(labelCode)})</span>
+                <button type="button" id="useDuplicateExistingBtn"
+                    class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold shadow-sm whitespace-nowrap">
+                    Pilih Pasien Ini
+                </button>
+            </div>`;
+        }
+
+        box.innerHTML = html;
+        box.classList.remove('hidden');
+
+        const useBtn = document.getElementById('useDuplicateExistingBtn');
+        if (useBtn && existingPatient) {
+            useBtn.addEventListener('click', () => {
+                if (existingPatient.status !== undefined && existingPatient.status !== null && Number(existingPatient.status) !== 1) {
+                    useBtn.disabled = true;
+                    axios.post("{{ route('patients.activateExisting') }}", {
+                        patient_id: existingPatient.id
+                    }, {
+                        headers: {
+                            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content
+                        }
+                    }).then((res) => {
+                        clearNewPatientError();
+                        selectPatientAndClose(res.data?.patient || existingPatient);
+                    }).catch(() => {
+                        clearNewPatientError();
+                        selectPatientAndClose(existingPatient);
+                    });
+                } else {
+                    clearNewPatientError();
+                    selectPatientAndClose(existingPatient);
+                }
+            });
+        }
+    }
+
     // Modals
     openNewPatientBtn.addEventListener('click', () => {
+        clearNewPatientError();
         newPatientModal.classList.remove('hidden');
         document.getElementById('patientName').focus();
     });
 
     // Close button
     closeNewPatientBtn.addEventListener('click', () => {
+        clearNewPatientError();
         newPatientModal.classList.add('hidden');
     });
 
     // Outside click
     newPatientModal.addEventListener('click', (e) => {
         if (!newPatientModalContent.contains(e.target)) {
+            clearNewPatientError();
             newPatientModal.classList.add('hidden');
+        }
+    });
+
+    ['patientName', 'patientPhone'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('input', clearNewPatientError);
         }
     });
 
@@ -6829,10 +6908,11 @@
     function submitPatientForm(force = false) {
         if (isSubmittingPatient) return;
 
+        clearNewPatientError();
         const patientNameInput = document.getElementById('patientName');
         const patientNameVal = patientNameInput ? patientNameInput.value.trim() : '';
         if (!patientNameVal) {
-            alert('Nama pasien tidak boleh kosong!');
+            showNewPatientError('Nama pasien tidak boleh kosong!');
             if (patientNameInput) patientNameInput.focus();
             return;
         }
@@ -6858,32 +6938,45 @@
                 }
             })
             .then(response => {
-                if (response.data.existing) {
-                    const existingMsg = response.data.message || "Pasien sudah terdaftar, otomatis dipilih.";
-                    if (typeof iziToast !== 'undefined') {
-                        iziToast.info({
-                            title: 'Menggunakan Pasien Lama',
-                            message: existingMsg,
-                            position: 'topRight',
-                            timeout: 3500
-                        });
-                    } else {
-                        alert(existingMsg);
-                    }
-                    selectPatientAndClose(response.data.patient);
-                } else if (response.data.needs_confirmation) {
+                if (response.data.needs_confirmation) {
                     showPatientConfirmation(response.data);
                 } else if (response.data.success) {
-                    alert("Pasien berhasil ditambahkan!");
+                    if (response.data.warning) {
+                        const warnMsg = response.data.warning_message || "Pasien bernama sama sudah ada (nomor telepon berbeda), data baru tetap disimpan.";
+                        if (typeof iziToast !== 'undefined') {
+                            iziToast.warning({
+                                title: 'Peringatan Nama Pasien Sama',
+                                message: warnMsg,
+                                position: 'topRight',
+                                timeout: 6000
+                            });
+                        }
+                    } else if (typeof iziToast !== 'undefined') {
+                        iziToast.success({
+                            title: 'Berhasil',
+                            message: 'Pasien berhasil ditambahkan!',
+                            position: 'topRight',
+                            timeout: 3000
+                        });
+                    }
                     selectPatientAndClose(response.data.patient);
                 } else {
-                    alert(response.data.message || "Gagal menambahkan pasien.");
+                    showNewPatientError(response.data.message || "Gagal menambahkan pasien.");
                 }
             })
             .catch(error => {
                 console.error(error);
-                let msg = error.response?.data?.message || "Terjadi kesalahan, coba lagi.";
-                alert(msg);
+                const msg = error.response?.data?.message || "Terjadi kesalahan, coba lagi.";
+                const existingPat = error.response?.data?.existing_patient || null;
+                showNewPatientError(msg, existingPat);
+                if (typeof iziToast !== 'undefined') {
+                    iziToast.error({
+                        title: error.response?.data?.blocked ? 'Data Ganda Ditolak' : 'Gagal',
+                        message: msg,
+                        position: 'topRight',
+                        timeout: 5000
+                    });
+                }
             })
             .finally(() => {
                 isSubmittingPatient = false;

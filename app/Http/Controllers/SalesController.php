@@ -1088,49 +1088,30 @@ class SalesController extends Controller
         }
 
         $hasStatus = Schema::hasColumn('patients', 'status');
-        $candidateCols = ['id', 'code', 'name', 'address', 'city', 'phone', 'birth'];
-        if ($hasStatus) {
-            $candidateCols[] = 'status';
-        }
+        $eval = \App\Support\PatientMatcher::evaluateNewPatient($name, $phone);
+        $matches = $eval['matches'];
 
-        $candidatesQuery = Patients::select($candidateCols);
-        if ($hasStatus) {
-            $candidatesQuery->orderByRaw('CASE WHEN COALESCE(status, 0) = 1 THEN 0 ELSE 1 END ASC');
-        }
-        $candidates = $candidatesQuery->orderBy('id', 'asc')->get();
-
-        $matches = \App\Support\PatientMatcher::findMatches($name, $phone, $candidates);
-
-        // Jika nama sama persis atau no telepon sama persis -> pakai data lama (aktif/non-aktif) dan jangan buat baru
-        if ($matches['exact']) {
-            $existing = $this->reuseAndActivatePatient($matches['exact'], [
-                'phone'   => $phone,
-                'address' => $request->get('address'),
-                'city'    => $request->get('city'),
-                'birth'   => $request->get('birth'),
-            ], $hasStatus);
-
+        // 1. Nama sama DAN nomor telepon sama -> JANGAN DITERIMA (termasuk saat force=1)
+        if ($eval['decision'] === 'reject') {
             return response()->json([
-                'success'        => true,
-                'existing'       => true,
-                'is_exact'       => true,
-                'is_phone_match' => $matches['is_phone_match'],
-                'match_reason'   => $matches['match_reason'],
-                'message'        => 'Pasien "' . $existing->name . '" sudah terdaftar sebelumnya (' . $matches['match_reason'] . '), otomatis menggunakan data lama.',
-                'patient'        => $existing,
-            ]);
+                'success'          => false,
+                'blocked'          => true,
+                'duplicate_reason' => 'same_name_and_phone',
+                'message'          => $eval['message'],
+                'existing_patient' => $matches['exact'],
+            ], 422);
         }
 
-        // Jika nama mirip (kemungkinan typo) -> minta konfirmasi jika belum force
-        if (!empty($matches['similar']) && !$request->boolean('force')) {
+        // 2. Nama mirip (kemungkinan typo tanpa nomor HP berbeda yang valid) -> konfirmasi jika belum force
+        if ($eval['decision'] === 'confirm_similar' && !$request->boolean('force')) {
             return response()->json([
-                'success' => false,
+                'success'            => false,
                 'needs_confirmation' => true,
-                'is_exact' => false,
-                'is_phone_match' => false,
-                'match_reason' => 'similar',
-                'message' => 'Pasien dengan nama serupa ditemukan di sistem.',
-                'suggestions' => $matches['similar'],
+                'is_exact'           => false,
+                'is_phone_match'     => false,
+                'match_reason'       => 'similar',
+                'message'            => 'Pasien dengan nama serupa ditemukan di sistem.',
+                'suggestions'        => $matches['similar'],
             ]);
         }
 
@@ -1150,10 +1131,21 @@ class SalesController extends Controller
 
         $patient = Patients::create($patientPayload);
 
-        return response()->json([
+        $responsePayload = [
             'success' => true,
             'patient' => $patient,
-        ]);
+        ];
+
+        if ($eval['decision'] === 'allow_with_warning') {
+            $responsePayload['warning'] = true;
+            $responsePayload['warning_type'] = $eval['warning_type'];
+            $responsePayload['warning_message'] = $eval['message'];
+            $responsePayload['warning_matches'] = !empty($matches['same_name'])
+                ? $matches['same_name']
+                : (!empty($matches['same_phone']) ? $matches['same_phone'] : $matches['similar']);
+        }
+
+        return response()->json($responsePayload);
     }
 
     /**
@@ -2878,8 +2870,9 @@ class SalesController extends Controller
                 $candidatesQuery->orderBy('id', 'asc')->get()
             );
 
-            $patient = $matches['exact']
-                ? $this->reuseAndActivatePatient($matches['exact'], [], $hasStatus)
+            $matchedVisitor = $matches['exact'] ?? ($matches['same_name'][0] ?? null);
+            $patient = $matchedVisitor
+                ? $this->reuseAndActivatePatient($matchedVisitor, [], $hasStatus)
                 : Patients::where('name', $visitorName)->first();
 
             if ($patient && $hasStatus && (int) ($patient->status ?? 0) !== 1) {

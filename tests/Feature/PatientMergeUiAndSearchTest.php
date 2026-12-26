@@ -218,10 +218,10 @@ class PatientMergeUiAndSearchTest extends TestCase
             ->assertJsonPath('summary.inactive', 0);
     }
 
-    public function test_cashier_search_hides_inactive_patients_and_add_patient_reuses_and_activates_exact_or_phone_match(): void
+    public function test_cashier_search_hides_inactive_patients_and_new_patient_matching_rules(): void
     {
         $legacy = Patients::create([
-            'code' => '0',
+            'code' => 'PT0010',
             'name' => 'NY. NELLY LAMA',
             'phone' => '0812111222',
             'address' => '-',
@@ -251,48 +251,74 @@ class PatientMergeUiAndSearchTest extends TestCase
 
         $initialCount = Patients::count();
 
-        // 2. Input pasien baru dengan nama sama seperti pasien Non-Aktif lama -> pakai yang lama, aktifkan, lengkapi field kosong, JANGAN buat baru
-        $reuseByName = $this->postJson('/addpatient', [
+        // 2. Nama sama DAN nomor telepon sama (termasuk +62/0 normalisasi & force=1) -> JANGAN DITERIMA (422)
+        $this->postJson('/addpatient', [
             'name' => 'nelly lama',
-            'phone' => '-',
-            'address' => 'Jl. Mawar No. 5',
+            'phone' => '+62812111222',
+            'force' => '1',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('blocked', true)
+            ->assertJsonPath('duplicate_reason', 'same_name_and_phone')
+            ->assertJsonPath('existing_patient.id', $legacy->id);
+
+        $this->assertSame($initialCount, Patients::count());
+
+        // Master Data Pasien store juga menolak nama sama + telepon sama (422)
+        $this->postJson('/patients', [
+            'name' => 'NY. NELLY AKTIF',
+            'phone' => '0812222333',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('blocked', true);
+
+        $this->assertSame($initialCount, Patients::count());
+
+        // 3. Nama sama TAPI nomor telepon berbeda -> DITERIMA (buat baru) + beri peringatan non-blocking
+        $sameNameDiffPhone = $this->postJson('/addpatient', [
+            'name' => 'nelly aktif',
+            'phone' => '0899887766',
+            'address' => 'Jl. Anggrek',
             'city' => 'Samarinda',
         ])
             ->assertOk()
             ->assertJsonPath('success', true)
-            ->assertJsonPath('existing', true)
-            ->assertJsonPath('is_exact', true)
-            ->assertJsonPath('patient.id', $legacy->id);
+            ->assertJsonPath('warning', true)
+            ->assertJsonPath('warning_type', 'same_name_different_phone');
 
-        $this->assertSame($initialCount, Patients::count());
-        $legacyFresh = $legacy->fresh();
-        $this->assertSame(1, (int) $legacyFresh->status);
-        $this->assertStringStartsWith('PT', (string) $legacyFresh->code);
-        $this->assertSame('Jl. Mawar No. 5', $legacyFresh->address);
-        $this->assertSame('Samarinda', $legacyFresh->city);
-        $this->assertSame('0812111222', $legacyFresh->phone);
+        $this->assertNotEmpty($sameNameDiffPhone->json('warning_message'));
+        $newDiffPhoneId = (int) $sameNameDiffPhone->json('patient.id');
+        $this->assertNotSame($active->id, $newDiffPhoneId);
+        $this->assertSame(1, (int) Patients::findOrFail($newDiffPhoneId)->status);
+        $this->assertSame($initialCount + 1, Patients::count());
 
-        // Setelah otomatis aktif, search kasir kini memunculkan pasien tersebut
-        $searchAfter = $this->getJson('/patients/search?q=NELLY')
-            ->assertOk()
-            ->json();
-        $this->assertCount(2, $searchAfter);
-
-        // 3. Input pasien dengan nama berbeda tapi No. HP sama (termasuk saat force=1) -> tetap pakai yang lama & jangan buat baru
+        // 4. Nama sama tanpa nomor telepon valid (dianggap berbeda dengan nomor telepon existing) -> tetap diterima + warning
         $this->postJson('/addpatient', [
-            'name' => 'TN. NAMA BERBEDA',
-            'phone' => '0812222333',
-            'force' => '1',
+            'name' => 'NELLY AKTIF',
+            'phone' => '-',
         ])
             ->assertOk()
             ->assertJsonPath('success', true)
-            ->assertJsonPath('existing', true)
-            ->assertJsonPath('is_phone_match', true)
-            ->assertJsonPath('patient.id', $active->id);
+            ->assertJsonPath('warning', true)
+            ->assertJsonPath('warning_type', 'same_name_different_phone');
 
-        $this->assertSame($initialCount, Patients::count());
+        $this->assertSame($initialCount + 2, Patients::count());
 
-        // 4. Nama mirip (typo) memunculkan saran konfirmasi, dan memilih saran non-aktif mengaktifkannya via activate-existing
+        // 5. Nama berbeda TAPI nomor telepon sama (misal keluarga 1 HP) -> diterima + catatan non-blocking
+        $diffNameSamePhone = $this->postJson('/addpatient', [
+            'name' => 'TN. NAMA BERBEDA',
+            'phone' => '0812222333',
+        ])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('warning', true)
+            ->assertJsonPath('warning_type', 'same_phone_different_name');
+
+        $this->assertNotSame($active->id, (int) $diffNameSamePhone->json('patient.id'));
+
+        // 6. Nama mirip (typo tanpa no HP berbeda valid) memunculkan konfirmasi, dan memilih saran non-aktif mengaktifkannya
         $similarRes = $this->postJson('/addpatient', [
             'name' => 'BUDI HARTONI',
             'phone' => '-',
@@ -313,16 +339,21 @@ class PatientMergeUiAndSearchTest extends TestCase
 
         $this->assertSame(1, (int) $inactiveSimilar->fresh()->status);
 
-        // 5. Tambah pasien benar-benar baru lewat endpoint kasir addPatient otomatis status = 1
-        $addRes = $this->postJson('/addpatient', [
-            'name' => 'NY. PASIEN BARU KASIR',
-            'phone' => '081987654321',
-            'address' => 'Jl. Baru',
-            'city' => 'Samarinda',
+        // 7. Tambah pasien baru lewat Master Data Pasien dengan nama sama & no HP berbeda -> diterima + warning
+        $masterWarnRes = $this->postJson('/patients', [
+            'name' => 'TN. PASIEN BARU MASTER',
+            'phone' => '081999111222',
         ])->assertOk()->assertJsonPath('success', true);
+        $this->assertNull($masterWarnRes->json('warning'));
 
-        $newId = (int) $addRes->json('patient.id');
-        $this->assertSame(1, (int) Patients::findOrFail($newId)->status);
+        $this->postJson('/patients', [
+            'name' => 'TN. PASIEN BARU MASTER',
+            'phone' => '081777666555',
+        ])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('warning', true)
+            ->assertJsonPath('warning_type', 'same_name_different_phone');
     }
 
     public function test_activate_all_patients_command_and_migration_activate_legacy_and_null_statuses(): void

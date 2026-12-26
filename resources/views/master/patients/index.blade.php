@@ -2278,6 +2278,9 @@
                     }
                 }).then((res) => {
                     toast('success', res.data.message || 'Data pasien berhasil disimpan.');
+                    if (res.data.warning && res.data.warning_message) {
+                        toast('warning', res.data.warning_message);
+                    }
                     resetForm();
                     tableData.ajax.reload(null, false);
                 }).catch((err) => {

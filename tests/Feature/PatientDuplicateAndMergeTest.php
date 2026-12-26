@@ -48,18 +48,24 @@ class PatientDuplicateAndMergeTest extends TestCase
 
         $list = [$p1, $p2];
 
-        // 1. Exact match by name
-        $resName = PatientMatcher::findMatches('Tn. Budi Santoso', null, $list);
-        $this->assertNotNull($resName['exact']);
-        $this->assertEquals($p1->id, $resName['exact']->id);
+        // 1. Exact match ONLY when BOTH name and valid phone match
+        $resExactBoth = PatientMatcher::findMatches('Tn. Budi Santoso', $uniquePhone, $list);
+        $this->assertNotNull($resExactBoth['exact']);
+        $this->assertEquals($p1->id, $resExactBoth['exact']->id);
 
-        // 2. Exact match by phone
-        $resPhone = PatientMatcher::findMatches('Budi S', $uniquePhone, $list);
-        $this->assertNotNull($resPhone['exact']);
-        $this->assertTrue($resPhone['is_phone_match']);
-        $this->assertEquals($p1->id, $resPhone['exact']->id);
+        // 2. Same name with different/missing phone -> placed in same_name (not exact block)
+        $resNameDiffPhone = PatientMatcher::findMatches('Tn. Budi Santoso', '081234567899', $list);
+        $this->assertNull($resNameDiffPhone['exact']);
+        $this->assertNotEmpty($resNameDiffPhone['same_name']);
+        $this->assertEquals($p1->id, $resNameDiffPhone['same_name'][0]->id);
 
-        // 3. Similar name (typo: Budi Santoso -> Budi Santosa)
+        // 3. Same phone with different name -> placed in same_phone (not exact block)
+        $resPhoneDiffName = PatientMatcher::findMatches('Budi S', $uniquePhone, $list);
+        $this->assertNull($resPhoneDiffName['exact']);
+        $this->assertNotEmpty($resPhoneDiffName['same_phone']);
+        $this->assertEquals($p1->id, $resPhoneDiffName['same_phone'][0]->id);
+
+        // 4. Similar name (typo: Budi Santoso -> Budi Santosa)
         $resFuzzy = PatientMatcher::findMatches('Budi Santosa', null, $list);
         $this->assertNull($resFuzzy['exact']);
         $this->assertNotEmpty($resFuzzy['similar']);
@@ -78,23 +84,39 @@ class PatientDuplicateAndMergeTest extends TestCase
             'city'    => 'Samarinda',
         ]);
 
-        // Request with exact same name -> automatically reuse existing patient (do not create new)
-        $responseExact = $this->actingAs($this->user)
+        // Request with SAME name AND SAME phone -> rejected (422), even with force=1
+        $responseExactBoth = $this->actingAs($this->user)
             ->postJson(route('transaction.addPatient'), [
                 'name'    => 'hendra wijaya',
-                'phone'   => '-',
+                'phone'   => $uniquePhone,
+                'address' => 'Jl. Berbeda',
+                'force'   => '1',
+            ]);
+
+        $responseExactBoth->assertStatus(422);
+        $responseExactBoth->assertJson([
+            'success' => false,
+            'blocked' => true,
+        ]);
+        $this->assertEquals($existing->id, $responseExactBoth->json('existing_patient.id'));
+
+        // Request with SAME name but DIFFERENT phone -> allowed with non-blocking warning
+        $responseSameNameDiffPhone = $this->actingAs($this->user)
+            ->postJson(route('transaction.addPatient'), [
+                'name'    => 'hendra wijaya',
+                'phone'   => '081234009988',
                 'address' => 'Jl. Baru',
             ]);
 
-        $responseExact->assertOk();
-        $responseExact->assertJson([
-            'success'  => true,
-            'existing' => true,
-            'is_exact' => true,
+        $responseSameNameDiffPhone->assertOk();
+        $responseSameNameDiffPhone->assertJson([
+            'success'      => true,
+            'warning'      => true,
+            'warning_type' => 'same_name_different_phone',
         ]);
-        $this->assertEquals($existing->id, $responseExact->json('patient.id'));
+        $this->assertNotEquals($existing->id, $responseSameNameDiffPhone->json('patient.id'));
 
-        // Request with same phone number -> automatically reuse existing patient (do not create new)
+        // Request with DIFFERENT name and SAME phone -> allowed with non-blocking note
         $responsePhone = $this->actingAs($this->user)
             ->postJson(route('transaction.addPatient'), [
                 'name'    => 'Hendra W',
@@ -104,13 +126,13 @@ class PatientDuplicateAndMergeTest extends TestCase
 
         $responsePhone->assertOk();
         $responsePhone->assertJson([
-            'success'        => true,
-            'existing'       => true,
-            'is_phone_match' => true,
+            'success'      => true,
+            'warning'      => true,
+            'warning_type' => 'same_phone_different_name',
         ]);
-        $this->assertEquals($existing->id, $responsePhone->json('patient.id'));
+        $this->assertNotEquals($existing->id, $responsePhone->json('patient.id'));
 
-        // Request with similar name (typo: Hendra Wijaya -> Hendra Wijoyo)
+        // Request with similar name (typo without distinct valid phone) -> asks confirmation
         $responseSimilar = $this->actingAs($this->user)
             ->postJson(route('transaction.addPatient'), [
                 'name'    => 'Hendra Wijoyo',
@@ -126,23 +148,7 @@ class PatientDuplicateAndMergeTest extends TestCase
         ]);
         $this->assertNotEmpty($responseSimilar->json('suggestions'));
 
-        // Exact name/phone match with force=1 STILL reuses existing patient instead of creating duplicate
-        $responseForceExact = $this->actingAs($this->user)
-            ->postJson(route('transaction.addPatient'), [
-                'name'    => 'Hendra Wijaya',
-                'phone'   => $uniquePhone,
-                'address' => 'Jl. Berbeda',
-                'force'   => '1',
-            ]);
-
-        $responseForceExact->assertOk();
-        $responseForceExact->assertJson([
-            'success'  => true,
-            'existing' => true,
-        ]);
-        $this->assertEquals($existing->id, $responseForceExact->json('patient.id'));
-
-        // Request with force=1 for genuinely distinct/similar typo creates a new patient
+        // Request with force=1 for similar typo creates a new patient
         $responseForce = $this->actingAs($this->user)
             ->postJson(route('transaction.addPatient'), [
                 'name'    => 'Hendra Wijoyo',
